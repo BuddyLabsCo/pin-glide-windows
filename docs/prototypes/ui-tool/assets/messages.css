@@ -1,54 +1,113 @@
-.native-frame:has(.sms-popup) { border: 0; outline: 1px solid #dfe5e3; outline-offset: -1px; }
+.native-frame:has(.sms-popup) {
+  border: 0;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px #19382f12, 0 3px 10px #19382f0d;
+}
 .sms-popup {
   display: flex;
   flex-direction: column;
+  gap: 8px;
   width: 380px;
   max-height: 240px;
-  padding: 0 14px 14px;
+  padding: 12px 16px;
+  color: #25322e;
 }
 .sms-header {
-  position: relative;
+  display: flex;
+  align-items: center;
   flex: none;
-  height: 42px;
-  margin-inline: -14px;
-  overflow: hidden;
+  gap: 7px;
+  height: 30px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
 }
-.sms-popup.has-otp .sms-header { height: 86px; }
+.sms-header img { flex: none; width: 24px; height: 24px; border-radius: 6px; }
+.sms-action {
+  display: flex;
+  flex: none;
+  height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sms-action:empty { display: none; }
+.sms-loading {
+  display: flex;
+  margin-left: auto;
+  align-items: center;
+  gap: 8px;
+  color: #006b60;
+  font-weight: 400;
+}
+.sms-loading::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  margin-inline: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -7px 0 #93ccc1, 7px 0 #93ccc1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sms-loading::before { animation: extracting 1.2s ease-in-out infinite; }
+}
+.still .sms-loading::before { animation: none; }
+@keyframes extracting {
+  0%, 100% { background: #93ccc1; box-shadow: -7px 0 currentColor, 7px 0 #93ccc1; }
+  33% { background: currentColor; box-shadow: -7px 0 #93ccc1, 7px 0 #93ccc1; }
+  66% { background: #93ccc1; box-shadow: -7px 0 #93ccc1, 7px 0 currentColor; }
+}
+.sms-code {
+  font: 600 30px/36px "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sms-body {
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
   overscroll-behavior: contain;
-  color: #25322e;
-  line-height: 20px;
+  line-height: 22px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: none;
 }
 .sms-device-name {
   flex: none;
-  margin-top: 8px;
-  border-top: 1px solid #dfe5e3;
-  padding-top: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #65716e;
-  font-size: 11px;
-  line-height: 16px;
+  color: #63736e;
+  font-size: 12px;
+  line-height: 18px;
 }
-.sms-copy {
-  position: absolute;
-  top: 42px;
-  right: 14px;
+.sms-device-name::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 11px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: linear-gradient(currentColor, currentColor) center bottom 1px / 3px 1px no-repeat;
+}
+.sms-action .sms-copy {
+  flex: none;
   width: 104px;
   height: 36px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
+  border: 1px solid #d8e1dd;
+  border-radius: 6px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
-.sms-copy:hover { background: #284e7912; }
+.sms-action .sms-copy:hover { background: #edf5f1; }
 .sms-copy:focus-visible, .sms-body:focus-visible { outline: 2px solid #4c8074; outline-offset: -2px; }
 .sms-motion-link { margin-inline-start: 12px; }
 .sms-motion-controls {

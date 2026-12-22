@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鹊信／AI 提取验证码</title>
+<link rel="stylesheet" href="assets/preview.css">
+<link rel="stylesheet" href="assets/settings.css">
+<link rel="stylesheet" href="assets/messages.css">
+<link rel="stylesheet" href="assets/ai.css">
+</head>
+<body>
+<nav class="feature-links" aria-label="预览页面">
+  <a href="welcome.html">首次使用</a>
+  <a href="main.html">配对后使用</a>
+  <a href="add-phone.html">添加设备</a>
+  <a href="settings.html">设置</a>
+  <a href="messages.html">短信与复制</a>
+  <a href="tray.html">托盘右键菜单</a>
+  <a href="ai.html" aria-current="page">AI 提取验证码</a>
+</nav>
+<main class="stage">
+  <section>
+    <h1>AI 提取验证码</h1>
+    <p>本地交互预览 · 仅使用示例数据，刷新后重置。</p>
+    <div class="native-frame">
+      <div class="caption"><span>鹊信</span><span aria-hidden="true">×</span></div>
+      <div id="settings">
+        <header>
+          <a id="back" aria-label="返回设置" href="settings.html">←</a>
+          <h2>设置</h2>
+        </header>
+        <div id="scroll">
+          <div id="general">
+            <img src="shots/settings-default.png" alt="界面语言、开机启动、复制验证码快捷键和弹窗显示时长">
+            <button id="open-ai" class="duration-setting ai-entry">AI 提取验证码<span></span></button>
+          </div>
+          <div id="options">
+            <div class="permission">
+              <label>用 AI 提取验证码<input type="checkbox" id="enabled" role="switch" aria-describedby="disclosure"></label>
+              <p id="disclosure">开启后，本机会筛选所有已配对设备的短信，将匹配的短信全文直接发给所选模型提供商。含年份或订单号的普通短信也可能匹配。</p>
+            </div>
+            <div id="providers" hidden>
+              <div class="source-row">
+                <label for="source">模型来源</label>
+                <select id="source">
+                  <option value="builtin">内置 · 百炼</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </div>
+              <form id="custom" autocomplete="off" hidden novalidate>
+                <label>Base URL<input required type="url" id="endpoint" placeholder="https://api.example.com/v1"></label>
+                <label>Model name<input required id="model" placeholder="模型名称"></label>
+                <div class="key-field"><label for="key">API Key</label>
+                  <span class="secret">
+                    <input required type="password" id="key" placeholder="输入密钥" autocomplete="new-password">
+                    <button type="button" id="reveal">显示</button>
+                  </span>
+                </div>
+                <label>Reasoning Effort<input id="effort" placeholder="选填，留空则省略"></label>
+                <div class="actions">
+                  <span id="feedback" role="status"></span>
+                  <button id="save" disabled>保存</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tools" id="edit-tools" hidden>
+      <button id="example">填入示例配置</button>
+      <label><input type="checkbox" id="fail-save">模拟保存失败</label>
+    </div>
+  </section>
+  <section>
+    <h2>短信弹窗</h2>
+    <p id="motion-status" role="status"></p>
+    <div class="tools">
+      <select id="sample" aria-label="短信示例">
+        <option value="otp">验证码</option>
+        <option value="order">订单号 · 无结果</option>
+        <option value="miss">普通短信 · 未匹配</option>
+        <option value="timeout">请求超时</option>
+        <option value="long">长短信</option>
+      </select>
+      <button id="send">接收短信</button>
+      <button id="batch">同时接收三条</button>
+    </div>
+    <div class="sms-work-area" aria-label="模拟屏幕工作区">
+      <div class="sms-stack" id="sms-stack"></div>
+    </div>
+    <div class="tools">
+      <label><input type="checkbox" id="reduce">减少动态效果</label>
+      <button id="clear">清空弹窗</button>
+      <a href="messages.html?state=sms-loading">查看提取中样式</a>
+    </div>
+  </section>
+</main>
+<script src="data/messages.js"></script>
+<script src="assets/device-names.js"></script>
+<script src="assets/messages.js"></script>
+<script src="assets/sms-stack.js"></script>
+<script src="assets/ai.js"></script>
+</body>
+</html>

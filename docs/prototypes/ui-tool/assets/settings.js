@@ -20,4 +20,8 @@ function renderDurationSetting(content, { durationTop, durationDraft, durationEr
     input.removeAttribute("aria-invalid");
   };
   content.append(setting);
+  const entry = document.querySelector("#ai-entry").content.firstElementChild.cloneNode(true);
+  entry.style.top = `${durationTop + 60}px`;
+  entry.search = location.search;
+  content.append(entry);
 }

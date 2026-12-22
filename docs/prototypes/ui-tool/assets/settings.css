@@ -26,3 +26,19 @@
 }
 #popup-duration[aria-invalid="true"] { border-color: #903d34; }
 .duration-unit { width: 14px; color: #65716e; font-size: 13px; }
+.stage .ai-entry {
+  text-decoration: none;
+  font-weight: 600;
+  color: #25322e;
+}
+.ai-entry:hover { background: #f9fcfb; }
+.ai-entry span { margin-left: auto; color: #65716e; font-size: 13px; font-weight: 400; }
+.ai-entry::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border: solid #53655d;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
