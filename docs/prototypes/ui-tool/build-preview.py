@@ -197,6 +197,20 @@ def build():
     subprocess.run(["slint-viewer", "--check", "--style", "fluent", str(source)], check=True)
     shots = ROOT / "shots"
     shots.mkdir(exist_ok=True)
+    # Loading is a UI state of the same SMS. The four delivery fixtures also feed Windows tests.
+    sample = next(item for item in CASES if item["key"] == "sms-otp")
+    with tempfile.TemporaryDirectory(prefix="pin-glide-ui-") as scratch:
+        props = Path(scratch) / "props.json"
+        render(source, "SmsWindow", {**sample["properties"], "loading": True, "otp": ""},
+               props, shots / "sms-loading.png")
+        for state, settings in {
+            "off": {},
+            "builtin": {"ai-enabled": True},
+            "custom": {"ai-enabled": True, "custom": True, "endpoint": "https://api.example.com/v1",
+                       "model-name": "demo-chat", "api-key": "demo-key", "effort": "low"},
+        }.items():
+            render(source, "SettingsWindow", {"ai-page": True, **settings}, props,
+                   shots / f"settings-ai-{state}.png")
     for item in CASES:
         with tempfile.TemporaryDirectory(prefix="pin-glide-ui-") as scratch:
             props = Path(scratch) / "props.json"
@@ -216,6 +230,9 @@ def build():
                 assert size == dimensions[item["component"]], output
             item["image"] = f"shots/{item['key']}.png"
             item["size"] = size
+            if item["key"] == "sms-otp":
+                loading = (shots / "sms-loading.png").read_bytes()
+                assert struct.unpack(">II", loading[16:24]) == (size[0], size[1] - 44)
             if item["component"] == "MainWindow":
                 props = item["properties"]
                 item["devices"] = props.get("device-names", ["我的设备", "备用设备"])

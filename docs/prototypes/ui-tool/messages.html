@@ -20,9 +20,17 @@
 <label for="state">预览状态</label>
 <select id="state"></select>
 <a class="sms-motion-link" href="messages-motion.html">弹窗动效演示</a>
+<a class="sms-motion-link" href="ai.html">AI 提取与并发弹窗</a>
 <div id="render"></div>
 </main>
 <script src="data/messages.js"></script>
+<script>
+const otpExample = window.UI_CASES.find(item => item.key === "sms-otp");
+window.UI_CASES.push({
+  ...otpExample, key: "sms-loading", title: "正在提取验证码", otp: "", loading: true,
+  image: "shots/sms-loading.png", size: [otpExample.size[0], otpExample.size[1] - 44],
+});
+</script>
 <script src="assets/device-names.js"></script>
 <script src="assets/messages.js"></script>
 <script src="assets/gallery.js"></script>

@@ -11,6 +11,7 @@ well as the gallery presets.
 | [Add a device](add-phone.html) | 440 × 560 | Shares the pairing layout and QR error treatments. The arrow to the left of the title goes back to the main window. |
 | [Main window](main.html) | 400 × 576 | Pair a new device above the list. The Settings icon sits at the top right. The device list scrolls separately from its heading. |
 | [Settings](settings.html) | 420 × 392 | The arrow to the left of the title returns to the main window. |
+| [AI extraction](ai.html) | 420 × 392 | Open the row below popup duration. The back arrow returns to Settings. |
 | [SMS popup](messages.html) | 380 wide, up to 240 high | Separate borderless window that grows with the message. The code and Copy code share a row when a code is available. |
 | [Tray context menu](tray.html) | Native menu | Open Pin Glide, Settings, then a separator and Exit. |
 
@@ -70,6 +71,23 @@ paired devices unusable.
   positive whole number of seconds. Invalid input shows an inline error.
   A save failure restores the last saved duration and shows an inline
   error asking the user to retry.
+- **AI extraction** defaults to off. The switch explains that the Receiver sends
+  matching SMS bodies in full to the selected provider for all paired Senders.
+  The first activation selects Built-in (Bailian). Later activations restore
+  the saved source.
+- **Custom** requires a valid HTTPS Base URL (HTTP is allowed for loopback),
+  a Model name and an API Key. Valid changes save immediately as a complete
+  configuration. Reasoning Effort accepts optional free text and clearing it
+  removes the previous value. Until the first valid configuration, show only
+  the original SMS. Later edits use the last saved configuration until valid.
+  Leaving the page, switching sources or turning AI off discards incomplete edits.
+- **API Key** starts masked. Hide it on explicit Hide, successful save or
+  leaving the page. A different scheme, host or effective port requires a new
+  key. A path change can reuse the key. Returning to the saved origin restores
+  the saved key in masked form.
+- **Save failure** keeps the current input or selection visible. Show a red
+  inline error next to the switch or source, or below the Custom fields.
+  A successful edit clears the corresponding error.
 
 ## SMS and tray
 
@@ -80,9 +98,22 @@ end in an ellipsis. Copy code attempts to copy the original full value and
 dismisses the popup. Clicking anywhere else in the popup also dismisses it.
 The popup shows the device name as the source.
 
+While extracting, three animated dots and the status appear at the right
+of the header. The original SMS remains readable. On success the status fades
+over 110 ms. Starting at 40 ms, the popup opens a 44 px row over 300 ms.
+The 30 px code fades up from 80 to 360 ms and the copy button slides in from
+150 to 370 ms. Short popups expand upward, keeping the body and device name
+anchored. At the height limit, only the text viewport shrinks. Reduced motion
+uses static dots and switches directly to the final layout.
+
+Each popup keeps its own deadline and stack order. Skipped messages show only
+the original. The status clears silently when extraction returns no code,
+times out, fails or is disabled. Dismissal, eviction and expiry cancel pending updates.
+
 Popups stack upward from the lower right, newest at the top. The stack shows
 at most five popups. When a new popup cannot fit within the work area or the
-five-popup limit, expire the oldest visible popup until the new one fits.
+five-popup limit, or a result needs more room, expire the oldest visible
+popup until the stack fits.
 Measure the space using the rendered popup heights and gaps.
 
 Review [popup motion](messages-motion.html) in a browser. A new popup fades in

@@ -7,7 +7,7 @@ window.UI_CASES = [
     "image": "shots/sms-otp.png",
     "size": [
       380,
-      169
+      168
     ],
     "sms": "\u3010\u9e4a\u4fe1\u3011\u8fd9\u662f\u4e00\u6761\u6d4b\u8bd5\u77ed\u4fe1\uff0c\u9a8c\u8bc1\u7801 482913\u3002\u8bf7\u52ff\u7528\u4e8e\u771f\u5b9e\u767b\u5f55\u3002",
     "otp": "482913"
@@ -20,7 +20,7 @@ window.UI_CASES = [
     "image": "shots/sms-no-otp.png",
     "size": [
       380,
-      125
+      124
     ],
     "sms": "\u3010\u9e4a\u4fe1\u3011\u60a8\u7684\u5305\u88f9\u5df2\u9001\u8fbe\u524d\u53f0\u3002\n\u8bf7\u4e8e 20:00 \u524d\u9886\u53d6\u3002",
     "otp": ""
@@ -46,7 +46,7 @@ window.UI_CASES = [
     "image": "shots/sms-long-code.png",
     "size": [
       380,
-      169
+      168
     ],
     "sms": "\u60a8\u7684\u539f\u59cb\u9a8c\u8bc1\u7801\u4e3a ABC-482913-xyz-LONG-ORIGINAL-VALUE\u3002",
     "otp": "ABC-482913-xyz-LONG-ORIGINAL-VALUE"

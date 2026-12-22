@@ -18,11 +18,13 @@
 </nav>
 <main class="stage">
 <div class="sms-motion-controls">
+<button type="button" id="play-extraction">播放验证码提取</button>
 <button type="button" id="play-new-message">播放新短信弹出</button>
 <button type="button" id="play-timeout">播放底部超时</button>
 <button type="button" id="play-middle">播放关闭中间</button>
 <button type="button" id="play-arrival">模拟新短信 · 空间不足</button>
 <button type="button" id="reset-stack">重置</button>
+<a href="ai.html">AI 提取与并发弹窗</a>
 </div>
 <p class="sms-motion-status" id="motion-status" role="status"></p>
 <div class="sms-work-area" aria-label="模拟屏幕工作区">
@@ -32,6 +34,7 @@
 <script src="data/messages.js"></script>
 <script src="assets/device-names.js"></script>
 <script src="assets/messages.js"></script>
+<script src="assets/sms-stack.js"></script>
 <script src="assets/messages-motion.js"></script>
 </body>
 </html>

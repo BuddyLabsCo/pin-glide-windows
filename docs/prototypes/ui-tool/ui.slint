@@ -1,4 +1,4 @@
-// Throwaway B-direction surfaces. No real connection, clipboard, tray, or keys.
+// Prototype surfaces with synthetic messages and credentials.
 // Logical content sizes. Native Windows chrome is outside these renders.
 import { Button, ComboBox, LineEdit, ScrollView, Switch, Palette } from "std-widgets.slint";
 import { WelcomeArt } from "../../../crates/windows-app/ui/welcome_art.slint";
@@ -586,6 +586,102 @@ component SettingCard inherits Rectangle {
     }
 }
 
+component AiSettings inherits VerticalLayout {
+    in-out property <bool> enabled;
+    in-out property <bool> custom;
+    in-out property <string> endpoint;
+    in-out property <string> model-name;
+    in-out property <string> api-key;
+    in-out property <string> effort;
+    in property <string> switch-error;
+    in property <string> source-error;
+    in property <string> feedback;
+    private property <bool> reveal: false;
+    callback model-edited();
+    spacing: 8px;
+    alignment: start;
+    Rectangle {
+        background: #fff; border-color: #deebe5; border-width: 1px; border-radius: 8px;
+        height: permission.preferred-height;
+        permission := VerticalLayout {
+            padding: 10px; padding-left: 14px; padding-right: 14px; spacing: 5px;
+            HorizontalLayout {
+                height: 20px;
+                Text { text: "用 AI 提取验证码"; color: #25322e; font-weight: 600; horizontal-stretch: 1; }
+                if root.switch-error != "" : Note {
+                    text: root.switch-error; font-size: 12px; color: #903d34; vertical-alignment: center;
+                }
+                Switch {
+                    width: 40px; checked <=> root.enabled; accessible-label: "用 AI 提取验证码";
+                }
+            }
+            Note {
+                text: "开启后，本机会筛选所有已配对设备的短信，将匹配的短信全文直接发给所选模型提供商。";
+                font-size: 12px; color: #53655d;
+            }
+        }
+    }
+    if root.enabled : Rectangle {
+        background: #fff; border-color: #deebe5; border-width: 1px; border-radius: 8px;
+        height: fields.preferred-height;
+        fields := VerticalLayout {
+            padding: 9px; padding-left: 14px; padding-right: 14px; spacing: 5px;
+            HorizontalLayout {
+                height: 32px;
+                Text { text: "模型来源"; color: #25322e; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                if root.source-error != "" : Note {
+                    text: root.source-error; font-size: 12px; color: #903d34; vertical-alignment: center;
+                }
+                ComboBox {
+                    width: 136px; model: ["内置 · 百炼", "自定义"]; accessible-label: "模型来源";
+                    current-index: root.custom ? 1 : 0;
+                    selected(value) => { root.custom = self.current-index == 1; }
+                }
+            }
+            if root.custom : VerticalLayout {
+                spacing: 5px;
+                HorizontalLayout {
+                    height: 30px;
+                    Text { width: 116px; text: "Base URL"; font-size: 13px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.endpoint; placeholder-text: "https://api.example.com/v1"; accessible-label: "Base URL";
+                        edited => { root.model-edited(); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 30px;
+                    Text { width: 116px; text: "Model name"; font-size: 13px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.model-name; placeholder-text: "模型名称"; accessible-label: "Model name";
+                        edited => { root.model-edited(); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 30px;
+                    Text { width: 116px; text: "API Key"; font-size: 13px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.api-key; placeholder-text: "输入密钥"; accessible-label: "API Key";
+                        input-type: root.reveal ? text : password;
+                        edited => { root.model-edited(); }
+                    }
+                    Button { width: 48px; text: root.reveal ? "隐藏" : "显示"; clicked => { root.reveal = !root.reveal; } }
+                }
+                HorizontalLayout {
+                    height: 30px;
+                    Text { width: 116px; text: "Reasoning Effort"; font-size: 13px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.effort; placeholder-text: "选填，留空则省略"; accessible-label: "Reasoning Effort";
+                        edited => { root.model-edited(); }
+                    }
+                }
+                if root.feedback != "" : Note {
+                    text: root.feedback; font-size: 12px; color: #903d34;
+                }
+            }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     title: "鹊信 · 设置";
     width: 420px; height: 392px;
@@ -601,17 +697,48 @@ export component SettingsWindow inherits Window {
     in property <bool> startup: true;
     in property <bool> capturing: false;
     in property <int> language-index: 0;
+    in-out property <bool> ai-page;
+    in-out property <bool> ai-enabled;
+    in-out property <bool> custom;
+    in-out property <string> endpoint;
+    in-out property <string> model-name;
+    in-out property <string> api-key;
+    in-out property <string> effort;
+    in property <string> switch-error;
+    in property <string> source-error;
+    in property <string> feedback;
+    callback model-edited();
     callback back();
     init => { Palette.color-scheme = ColorScheme.light; }
     VerticalLayout {
-        padding: 20px; spacing: 12px;
+        padding: 20px; padding-bottom: 10px;
+        padding-top: root.ai-page ? 16px : 20px;
+        spacing: root.ai-page ? 8px : 12px;
         HorizontalLayout {
             height: 32px;
             spacing: 10px;
-            BackButton { clicked => { root.back(); } }
-            Heading { text: "设置"; vertical-alignment: center; horizontal-stretch: 1; }
+            BackButton {
+                accessible-label: root.ai-page ? "返回设置" : "返回主窗口";
+                clicked => {
+                    if root.ai-page { root.ai-page = false; }
+                    else { root.back(); }
+                }
+            }
+            Heading { text: root.ai-page ? "AI 提取验证码" : "设置"; vertical-alignment: center; horizontal-stretch: 1; }
         }
-        ScrollView {
+        if root.ai-page : AiSettings {
+            enabled <=> root.ai-enabled;
+            custom <=> root.custom;
+            endpoint <=> root.endpoint;
+            model-name <=> root.model-name;
+            api-key <=> root.api-key;
+            effort <=> root.effort;
+            switch-error: root.switch-error;
+            source-error: root.source-error;
+            feedback: root.feedback;
+            model-edited => { root.model-edited(); }
+        }
+        if !root.ai-page : ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 width: parent.width;
@@ -664,6 +791,23 @@ export component SettingsWindow inherits Window {
                     }
                     Note { text: "秒"; width: 14px; vertical-alignment: center; }
                 }
+                Rectangle {
+                    height: 52px;
+                    SettingCard {
+                        label: "AI 提取验证码";
+                        Note {
+                            text: !root.ai-enabled ? "已关闭" : root.custom ? "自定义" : "内置 · 百炼";
+                            vertical-alignment: center;
+                        }
+                        Text { text: "›"; color: #53655d; vertical-alignment: center; font-size: 18px; }
+                    }
+                    TouchArea {
+                        accessible-role: button; accessible-label: "AI 提取验证码";
+                        accessible-action-default => { root.ai-page = true; }
+                        mouse-cursor: pointer;
+                        clicked => { root.ai-page = true; }
+                    }
+                }
             }
         }
     }
@@ -674,34 +818,54 @@ export component SmsWindow inherits Window {
     no-frame: true;
     width: 380px;
     height: min(240px, root.body-top + original-text.height + root.footer-height);
-    background: #ffffff;
+    background: transparent;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
     in property <string> otp: "482913";
     in property <string> sms: "\u{3010}\u{9e4a}\u{4fe1}\u{3011}\u{8fd9}\u{662f}\u{4e00}\u{6761}\u{6d4b}\u{8bd5}\u{77ed}\u{4fe1}\u{ff0c}\u{9a8c}\u{8bc1}\u{7801} 482913\u{3002}\u{8bf7}\u{52ff}\u{7528}\u{4e8e}\u{771f}\u{5b9e}\u{767b}\u{5f55}\u{3002}";
     in property <string> device-name: "我的设备";
-    private property <length> body-top: root.otp != "" ? 86px : 42px;
-    private property <length> footer-height: 47px;
+    in property <bool> loading;
+    private property <bool> has-code: !root.loading && root.otp != "";
+    private property <length> body-top: root.has-code ? 94px : 50px;
+    private property <length> footer-height: 38px;
     callback copy(string);
     callback close-popup();
     init => { Palette.color-scheme = ColorScheme.light; }
     Rectangle {
+        background: #fff; border-radius: 12px;
         border-width: 1px; border-color: #dfe5e3;
         TouchArea { clicked => { root.close-popup(); } }
         VerticalLayout {
-            x: 14px; y: 14px; width: root.width - 28px;
-            height: root.body-top - 22px; spacing: 8px;
+            x: 16px; y: 12px; width: root.width - 32px;
+            height: root.body-top - 20px; spacing: 8px;
             HorizontalLayout {
-                height: 20px; spacing: 4px;
-                Image { source: @image-url("../../../crates/windows-app/ui/assets/app-icon.png"); width: 20px; height: 20px; }
-                Text { text: "鹊信"; font-size: 13px; color: #25322e; vertical-alignment: center; }
+                height: 30px; spacing: 7px;
+                Rectangle {
+                    width: 24px;
+                    Image { source: @image-url("../../../crates/windows-app/ui/assets/app-icon.png"); width: 24px; height: 24px; }
+                }
+                Text { text: "鹊信"; font-size: 13px; font-weight: 600; color: #25322e; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
+                if root.loading : HorizontalLayout {
+                    spacing: 3px;
+                    for dot in 3 : Rectangle {
+                        width: 4px;
+                        Rectangle {
+                            width: 4px; height: 4px; border-radius: 2px;
+                            background: dot == 1 ? #006b60 : #93ccc1;
+                        }
+                    }
+                }
+                if root.loading : Text {
+                    text: "正在提取验证码"; font-size: 13px; color: #006b60; vertical-alignment: center;
+                }
             }
-            if root.otp != "" : HorizontalLayout {
+            if root.has-code : HorizontalLayout {
                 height: 36px; spacing: 12px;
                 Text {
                     horizontal-stretch: 1;
-                    text: root.otp; font-size: 30px; font-weight: 600; color: #25322e;
+                    text: root.otp; font-family: "Segoe UI"; font-size: 30px; font-weight: 600; color: #25322e;
+                    letter-spacing: 0.5px;
                     overflow: elide; vertical-alignment: center;
                 }
                 Button {
@@ -714,7 +878,7 @@ export component SmsWindow inherits Window {
             }
         }
         body := ScrollView {
-            x: 14px; y: root.body-top; width: root.width - 28px;
+            x: 16px; y: root.body-top; width: root.width - 32px;
             height: root.height - root.body-top - root.footer-height;
             content-height: original-text.height;
             horizontal-scrollbar-policy: always-off;
@@ -728,11 +892,20 @@ export component SmsWindow inherits Window {
                 clicked => { root.close-popup(); }
             }
         }
-        VerticalLayout {
-            x: 14px; y: root.height - root.footer-height + 8px; width: root.width - 28px;
-            height: 25px; spacing: 8px;
-            Separator { height: 1px; }
-            Note { height: 15px; text: root.device-name; font-size: 11px; overflow: elide; }
+        HorizontalLayout {
+            x: 16px; y: root.height - 30px; width: root.width - 32px;
+            height: 18px; spacing: 6px;
+            Rectangle {
+                width: 9px;
+                Rectangle {
+                    width: 9px; height: 13px; border-width: 1px; border-radius: 2px; border-color: #63736e;
+                    Rectangle { y: 10px; width: 3px; height: 1px; background: #63736e; }
+                }
+            }
+            Text {
+                text: root.device-name; color: #63736e; font-size: 12px; overflow: elide;
+                horizontal-stretch: 1; vertical-alignment: center;
+            }
         }
     }
 }

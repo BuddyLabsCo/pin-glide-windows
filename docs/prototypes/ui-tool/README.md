@@ -9,6 +9,33 @@ Open [index.html](index.html) directly in a browser. It opens the animated
 welcome screen. Choose Start to enter pairing. Each scenario has its own HTML
 page.
 
+## AI verification code extraction
+
+Open [AI settings and SMS popups](ai.html) directly, or follow the new row
+under popup duration in Settings. The dedicated page opens in the same
+420 × 392 window. Inspect the [loading state](messages.html?state=sms-loading)
+at your own pace. See [Define Windows UI changes for AI settings and SMS popups](https://github.com/BuddyLabsCo/pin-glide-windows/issues/62).
+
+Use the first button in the [motion demo](messages-motion.html) to replay
+extraction. The header status fades out as a large code and Copy code appear
+in a separate row above the SMS. Short popups grow upward. At the height
+limit, the body viewport shrinks instead. Reduced motion freezes the status
+dots and shows the result immediately.
+
+Turn on AI and receive three samples together. The two codes finish out of
+order and the order number returns to text alone. Try disabling AI mid-run,
+dismissing a card, or selecting the timeout sample. The demo uses the gallery's
+popup duration. Model responses are simulated locally. Use the sample values
+for Custom. Edits and saved values live in page memory until reload.
+
+Custom settings save immediately when all required fields are valid. Until
+the first valid configuration, new messages show their original text alone.
+Later incomplete edits leave the last valid configuration active. Select the
+save failure simulation and change a field, source or switch to see the inline
+error. Clear the simulation and edit again to retry.
+
+## Gallery
+
 The [screenshot archive](../shots/README.md) shows every gallery state and
 screens that appear after interacting with the prototype.
 
@@ -18,9 +45,10 @@ screens that appear after interacting with the prototype.
 | [pairing.html](pairing.html) | First pairing: QR, confirmation, first connection, completion |
 | [main.html](main.html) | After pairing: device list, pairing management and registration recovery |
 | [Add a device](add-phone.html) | Add a device: QR, expiry and completion |
-| [settings.html](settings.html) | Language, startup, shortcut, popup duration, field feedback |
-| [messages.html](messages.html) | SMS popups with or without a code, scrolling, and copying |
-| [messages-motion.html](messages-motion.html) | SMS arrival, bottom timeout, closing a middle popup, and making room for a new popup |
+| [settings.html](settings.html) | Language, startup, shortcut, popup duration, field feedback and AI settings entry |
+| [ai.html](ai.html) | AI settings, Custom validation and concurrent SMS processing |
+| [messages.html](messages.html) | SMS popups with a code, during extraction or with text alone, scrolling and copying |
+| [messages-motion.html](messages-motion.html) | Extraction, SMS arrival, bottom timeout, closing a middle popup and making room for a new popup |
 | [tray.html](tray.html) | Native tray menu with Open Pin Glide, Settings, and Exit |
 
 Use the state selector and the links between workflow screens. A state is
@@ -53,8 +81,11 @@ python docs/prototypes/ui-tool/build-preview.py
 
 The command compiles the source with `--style fluent`, renders every state and
 checks the logical dimensions, including the SMS popup's height cap. It writes
-`shots/` and a separate state-data file for each feature under `data/`.
-The HTML files are edited directly.
+`shots/` and a separate state-data file for each gallery under `data/`.
+The native AI settings and loading renders use the same window components
+with extra input properties. The browser handles configuration editing and
+the extraction timeline. The [browser screenshot archive](../shots/README.md)
+is captured separately.
 
 Edit each feature's HTML for its layout. Shared preview
 styles live in `assets/preview.css`; shared state navigation/rendering lives
