@@ -28,9 +28,11 @@ dismissing a card, or selecting the timeout sample. The demo uses the gallery's
 popup duration. Model responses are simulated locally. Use the sample values
 for Custom. Edits and saved values live in page memory until reload.
 
-The prototype pauses extraction before the first Custom save. Later edits use
-the last saved configuration until Save succeeds. Changing source or turning
-AI off discards unsaved edits.
+Custom settings save immediately when all required fields are valid. Until
+the first valid configuration, new messages show their original text alone.
+Later incomplete edits leave the last valid configuration active. Select the
+save failure simulation and change a field, source or switch to see the inline
+error. Clear the simulation and edit again to retry.
 
 ## Gallery
 

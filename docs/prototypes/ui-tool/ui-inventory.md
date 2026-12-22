@@ -73,13 +73,21 @@ paired devices unusable.
   error asking the user to retry.
 - **AI extraction** defaults to off. The switch explains that the Receiver sends
   matching SMS bodies in full to the selected provider for all paired Senders.
-  Ordinary messages with years or order numbers can match. The first activation
-  selects Built-in (Bailian). Later activations restore the saved source.
+  The first activation selects Built-in (Bailian). Later activations restore
+  the saved source.
 - **Custom** requires a valid HTTPS Base URL (HTTP is allowed for loopback),
-  a Model name and an API Key. Reveal or hide the masked key explicitly.
-  Reasoning Effort accepts optional free text. Save commits the fields together
-  and clears a previously saved effort when the field is empty. Invalid input
-  disables Save. A failed save preserves the previous configuration.
+  a Model name and an API Key. Valid changes save immediately as a complete
+  configuration. Reasoning Effort accepts optional free text and clearing it
+  removes the previous value. Until the first valid configuration, show only
+  the original SMS. Later edits use the last saved configuration until valid.
+  Leaving the page, switching sources or turning AI off discards incomplete edits.
+- **API Key** starts masked. Hide it on explicit Hide, successful save or
+  leaving the page. A different scheme, host or effective port requires a new
+  key. A path change can reuse the key. Returning to the saved origin restores
+  the saved key in masked form.
+- **Save failure** keeps the current input or selection visible. Show a red
+  inline error next to the switch or source, or below the Custom fields.
+  A successful edit clears the corresponding error.
 
 ## SMS and tray
 

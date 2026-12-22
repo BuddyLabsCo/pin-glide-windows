@@ -207,8 +207,7 @@ def build():
             "off": {},
             "builtin": {"ai-enabled": True},
             "custom": {"ai-enabled": True, "custom": True, "endpoint": "https://api.example.com/v1",
-                       "model-name": "demo-chat", "api-key": "demo-key", "effort": "low",
-                       "can-save": True, "feedback": "已保存"},
+                       "model-name": "demo-chat", "api-key": "demo-key", "effort": "low"},
         }.items():
             render(source, "SettingsWindow", {"ai-page": True, **settings}, props,
                    shots / f"settings-ai-{state}.png")

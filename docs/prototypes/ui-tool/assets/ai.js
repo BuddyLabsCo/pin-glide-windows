@@ -8,8 +8,10 @@ const model = byId("model");
 const apiKey = byId("key");
 const effort = byId("effort");
 const feedback = byId("feedback");
+const saveFailure = "保存失败，请重试。";
 let saved;
 let reuseKey = false;
+let keyOrigin;
 
 function canExtract() {
   return enabled.checked && (source.value === "builtin" || Boolean(saved));
@@ -17,7 +19,7 @@ function canExtract() {
 
 function updateStatus() {
   let status = "已关闭";
-  if (enabled.checked) status = canExtract() ? source.selectedOptions[0].text : "自定义待保存";
+  if (enabled.checked) status = canExtract() ? source.selectedOptions[0].text : "自定义待配置";
   byId("open-ai").querySelector("span").textContent = status;
   motionStatus.textContent = canExtract()
     ? status + " · 接收测试短信，点击弹窗关闭。"
@@ -25,7 +27,7 @@ function updateStatus() {
 }
 
 function displaySettings(general = false) {
-  maskKey();
+  if (general) restore();
   byId("general").hidden = !general;
   byId("options").hidden = general;
   settings.querySelector("h2").textContent = general ? "设置" : "AI 提取验证码";
@@ -47,18 +49,19 @@ byId("open-ai").onclick = () => displaySettings();
 function updateOptions() {
   byId("providers").hidden = !enabled.checked;
   form.hidden = !enabled.checked || source.value !== "custom";
-  byId("edit-tools").hidden = form.hidden || byId("options").hidden;
+  byId("edit-tools").hidden = byId("options").hidden;
+  byId("example").hidden = form.hidden;
   updateStatus();
 }
 
-function validEndpoint(value) {
-  if (!/^https?:\/\//i.test(value)) return false;
+function endpointOrigin(value) {
+  if (!/^https?:\/\//i.test(value)) return;
   try {
-    const { protocol, hostname } = new URL(value);
-    return protocol === "https:" || hostname === "localhost" || hostname === "[::1]" ||
-      /^127(?:\.\d+){3}$/.test(hostname);
+    const { protocol, hostname, origin } = new URL(value);
+    if (protocol === "https:" || hostname === "localhost" || hostname === "[::1]" ||
+        /^127(?:\.\d+){3}$/.test(hostname)) return origin;
   } catch {
-    return false;
+    return;
   }
 }
 
@@ -67,21 +70,41 @@ function report(message, error = false) {
   feedback.classList.toggle("error", error);
 }
 
-function validate() {
+function saveCustom() {
+  const address = endpoint.value.trim();
+  const origin = endpointOrigin(address);
+  if (origin !== keyOrigin && (keyOrigin || saved)) {
+    reuseKey = Boolean(saved && origin === endpointOrigin(saved.endpoint));
+    apiKey.value = "";
+    apiKey.placeholder = "输入密钥";
+    if (reuseKey) maskKey();
+  }
+  keyOrigin = origin;
   const fields = [
-    [endpoint, validEndpoint(endpoint.value.trim()), "请用 HTTPS 地址，本机回环地址可用 HTTP。"],
+    [endpoint, origin, "请用 HTTPS 地址，本机回环地址可用 HTTP。"],
     [model, model.value.trim(), "请输入模型名称。"],
     [apiKey, reuseKey || apiKey.value.trim(), "请输入 API Key。"],
   ];
   let error = "";
   for (const [input, valid, message] of fields) {
-    const invalid = !valid && (input.value || input.dataset.touched);
+    const invalid = !valid && (saved || input.value || input.dataset.touched);
     input.setAttribute("aria-invalid", Boolean(invalid));
     if (invalid && !error) error = message;
   }
-  byId("save").disabled = fields.some(([, valid]) => !valid);
-  if (error) report(error, true);
-  else report(saved ? "保存后应用于新短信" : "请填写兼容 OpenAI 的接口，保存后生效");
+  if (error) return report(error, true);
+  if (fields.some(([, valid]) => !valid)) return report("请填写兼容 OpenAI 的接口信息。");
+  const candidate = {
+    endpoint: address,
+    model: model.value.trim(),
+    key: reuseKey ? saved.key : apiKey.value,
+    effort: effort.value,
+  };
+  if (saved && Object.keys(candidate).every(key => candidate[key] === saved[key])) return report("");
+  if (byId("fail-save").checked) return report(saveFailure, true);
+  saved = candidate;
+  maskKey();
+  report("");
+  updateStatus();
 }
 
 function maskKey() {
@@ -95,13 +118,15 @@ function restore() {
   endpoint.value = saved?.endpoint ?? "";
   model.value = saved?.model ?? "";
   effort.value = saved?.effort ?? "";
-  apiKey.value = "";
+  keyOrigin = saved && endpointOrigin(saved.endpoint);
   reuseKey = Boolean(saved);
+  apiKey.value = "";
   maskKey();
-  for (const input of form.querySelectorAll("input")) delete input.dataset.touched;
-  validate();
-  if (saved) report("已保存");
-  updateOptions();
+  for (const input of form.querySelectorAll("input")) {
+    delete input.dataset.touched;
+    input.removeAttribute("aria-invalid");
+  }
+  report(saved ? "" : "请填写兼容 OpenAI 的接口信息。");
 }
 
 byId("reveal").onclick = () => {
@@ -110,42 +135,35 @@ byId("reveal").onclick = () => {
   apiKey.type = "text";
   byId("reveal").textContent = "隐藏";
 };
-form.oninput = event => {
+
+function editCustom(event) {
+  if (event.isComposing) return;
   if (event.target === apiKey) {
     reuseKey = false;
     apiKey.placeholder = "输入密钥";
   }
   event.target.dataset.touched = "true";
-  validate();
-};
-form.onsubmit = event => {
-  event.preventDefault();
-  validate();
-  if (byId("save").disabled) return;
-  if (byId("fail-save").checked) return report("保存失败，请重试。", true);
-  saved = {
-    endpoint: endpoint.value.trim(),
-    model: model.value.trim(),
-    key: reuseKey ? saved.key : apiKey.value,
-    effort: effort.value,
-  };
-  restore();
-};
+  saveCustom();
+}
+form.oninput = editCustom;
+form.addEventListener("compositionend", editCustom);
 byId("example").onclick = () => {
   endpoint.value = "https://api.example.com/v1";
+  keyOrigin = endpointOrigin(endpoint.value);
   model.value = "demo-chat";
   reuseKey = false;
   apiKey.value = "demo-key";
-  maskKey();
   effort.value = "low";
-  validate();
+  saveCustom();
 };
-source.onchange = restore;
-enabled.onchange = () => {
+source.onchange = enabled.onchange = event => {
+  const failed = byId("fail-save").checked;
+  byId(event.target.id + "-error").textContent = failed ? saveFailure : "";
+  if (!failed) restore();
   if (!enabled.checked) {
     for (const card of stack.children) card.dispatchEvent(new Event("cancel-extraction"));
   }
-  restore();
+  updateOptions();
 };
 
 const fixture = key => window.UI_CASES.find(item => item.key === key);

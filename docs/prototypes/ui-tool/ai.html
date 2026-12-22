@@ -37,18 +37,23 @@
           </div>
           <div id="options">
             <div class="permission">
-              <label>用 AI 提取验证码<input type="checkbox" id="enabled" role="switch" aria-describedby="disclosure"></label>
-              <p id="disclosure">开启后，本机会筛选所有已配对设备的短信，将匹配的短信全文直接发给所选模型提供商。含年份或订单号的普通短信也可能匹配。</p>
+              <div class="switch-row">
+                <label for="enabled">用 AI 提取验证码</label>
+                <span class="save-error" id="enabled-error" role="status"></span>
+                <input type="checkbox" id="enabled" role="switch" aria-describedby="disclosure enabled-error">
+              </div>
+              <p id="disclosure">开启后，本机会筛选所有已配对设备的短信，将匹配的短信全文直接发给所选模型提供商。</p>
             </div>
             <div id="providers" hidden>
               <div class="source-row">
                 <label for="source">模型来源</label>
-                <select id="source">
+                <span class="save-error" id="source-error" role="status"></span>
+                <select id="source" aria-describedby="source-error">
                   <option value="builtin">内置 · 百炼</option>
                   <option value="custom">自定义</option>
                 </select>
               </div>
-              <form id="custom" autocomplete="off" hidden novalidate>
+              <div id="custom" role="group" aria-label="自定义模型" aria-describedby="feedback" hidden>
                 <label>Base URL<input required type="url" id="endpoint" placeholder="https://api.example.com/v1"></label>
                 <label>Model name<input required id="model" placeholder="模型名称"></label>
                 <div class="key-field"><label for="key">API Key</label>
@@ -58,18 +63,15 @@
                   </span>
                 </div>
                 <label>Reasoning Effort<input id="effort" placeholder="选填，留空则省略"></label>
-                <div class="actions">
-                  <span id="feedback" role="status"></span>
-                  <button id="save" disabled>保存</button>
-                </div>
-              </form>
+                <span id="feedback" role="status"></span>
+              </div>
             </div>
           </div>
         </div>
       </div>
     </div>
-    <div class="tools" id="edit-tools" hidden>
-      <button id="example">填入示例配置</button>
+    <div class="tools" id="edit-tools">
+      <button id="example" hidden>填入示例配置</button>
       <label><input type="checkbox" id="fail-save">模拟保存失败</label>
     </div>
   </section>
