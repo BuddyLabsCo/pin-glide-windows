@@ -1,16 +1,30 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use pin_glide_wss::Receipt;
 use serde::Deserialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
+    task::JoinHandle,
+};
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 use super::{Service, SubscriptionError, websocket::Socket};
-use crate::{DeliveryStatus, delivery::Arrival, registration::ReceiverCredential};
+use crate::{
+    DeliveryStatus,
+    delivery::{Arrival, usable_correlation},
+    registration::ReceiverCredential,
+};
 
+mod processing;
+mod reconnect;
 #[cfg(test)]
 mod tests;
 mod transport;
+pub use processing::{OriginalTarget, hold_pending_delivery};
+pub use reconnect::{ConnectionLoop, Connectivity, ConnectivityEvents, ConnectivitySource};
 use transport::Transport;
 
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
@@ -54,6 +68,35 @@ pub struct DeliveryQueue {
     send: mpsc::Sender<QueuedDelivery>,
     delivery_capacity: Arc<Semaphore>,
     hold_capacity: Arc<Semaphore>,
+    readiness: OnceLock<Readiness>,
+    cancellation: OnceLock<DeliveryCancellation>,
+}
+
+#[derive(Clone)]
+struct Readiness {
+    changes: watch::Receiver<u64>,
+    requests: watch::Sender<u64>,
+    status: watch::Receiver<(u64, u64, DeliveryStatus)>,
+}
+
+impl Readiness {
+    fn current(&self) -> DeliveryStatus {
+        let (revision, request, status) = *self.status.borrow();
+        if request != *self.requests.borrow() {
+            DeliveryStatus::Connecting
+        } else if revision != *self.changes.borrow() {
+            DeliveryStatus::Unregistered
+        } else {
+            status
+        }
+    }
+
+    async fn changed(&mut self) -> bool {
+        tokio::select! {
+            changed = self.changes.changed() => changed.is_ok(),
+            changed = self.status.changed() => changed.is_ok(),
+        }
+    }
 }
 
 pub struct Deliveries(mpsc::Receiver<QueuedDelivery>);
@@ -72,9 +115,140 @@ impl DeliveryQueue {
                 send,
                 delivery_capacity: Arc::new(Semaphore::new(MAX_PENDING_DELIVERIES)),
                 hold_capacity: Arc::new(Semaphore::new(MAX_HELD_DELIVERIES)),
+                readiness: OnceLock::new(),
+                cancellation: OnceLock::new(),
             },
             Deliveries(receive),
         )
+    }
+
+    fn connected_status(&self) -> DeliveryStatus {
+        self.readiness
+            .get()
+            .map_or(DeliveryStatus::Unregistered, Readiness::current)
+    }
+
+    fn refresh_readiness(&self) -> DeliveryStatus {
+        if let Some(readiness) = self.readiness.get() {
+            readiness
+                .requests
+                .send_modify(|request| *request = request.wrapping_add(1));
+            DeliveryStatus::Connecting
+        } else {
+            DeliveryStatus::Unregistered
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancellation
+            .get()
+            .is_some_and(DeliveryCancellation::is_cancelled)
+    }
+
+    async fn cancelled(&self) {
+        if let Some(cancellation) = self.cancellation.get() {
+            cancellation.cancelled().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+pub struct DeliveryWorker {
+    queue: OnceLock<DeliveryQueue>,
+    task: Mutex<Option<JoinHandle<()>>>,
+    cancelled: DeliveryCancellation,
+}
+
+#[derive(Clone)]
+pub struct DeliveryCancellation(watch::Sender<bool>);
+
+impl DeliveryCancellation {
+    pub fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    pub async fn cancelled(&self) {
+        let _ = self.0.subscribe().wait_for(|stop| *stop).await;
+    }
+}
+
+impl Default for DeliveryWorker {
+    fn default() -> Self {
+        Self {
+            queue: OnceLock::new(),
+            task: Mutex::new(None),
+            cancelled: DeliveryCancellation(watch::channel(false).0),
+        }
+    }
+}
+
+impl DeliveryWorker {
+    fn start<F: Future<Output = ()> + 'static>(
+        &self,
+        process: impl FnOnce(Deliveries, DeliveryCancellation) -> F + Send + 'static,
+    ) -> &DeliveryQueue {
+        let mut task = self.task.lock().unwrap();
+        assert!(
+            task.is_none(),
+            "one authentication worker per delivery operation"
+        );
+        let (queue, deliveries) = DeliveryQueue::channel();
+        assert!(queue.cancellation.set(self.cancelled.clone()).is_ok());
+        assert!(self.queue.set(queue).is_ok());
+        let cancelled = self.cancelled.clone();
+        let runtime = tokio::runtime::Handle::current();
+        *task = Some(tokio::task::spawn_blocking(move || {
+            runtime.block_on(process(deliveries, cancelled));
+        }));
+        self.queue.get().unwrap()
+    }
+
+    pub fn cancellation(&self) -> DeliveryCancellation {
+        self.cancelled.clone()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.cancel();
+    }
+
+    pub async fn finish(&mut self, cancel: impl Future<Output = ()>) {
+        self.queue.take();
+        if let Some(task) = self.task.get_mut().unwrap().as_mut() {
+            // A denied reconnect may still have accepted deliveries to drain.
+            tokio::select! {
+                _ = &mut *task => {}
+                () = cancel, if !self.cancelled.is_cancelled() => {
+                    self.cancelled.cancel();
+                    let _ = task.await;
+                }
+            }
+            self.task.get_mut().unwrap().take();
+        }
+    }
+}
+
+impl Drop for DeliveryWorker {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl crate::Core {
+    pub async fn stop_delivery_when(
+        &self,
+        cancellation: &DeliveryCancellation,
+        stopping: impl Future<Output = ()>,
+    ) {
+        tokio::select! {
+            () = self.stopped() => {}
+            () = stopping => {}
+        }
+        cancellation.cancel();
     }
 }
 
@@ -153,6 +327,6 @@ fn receipt(header: &EventHeader) -> Result<Option<String>, SubscriptionError> {
 
 fn correlation(value: Option<&str>) -> Result<&str, SubscriptionError> {
     value
-        .filter(|id| !id.trim().is_empty())
+        .filter(|id| usable_correlation(id))
         .ok_or(SubscriptionError::Protocol)
 }

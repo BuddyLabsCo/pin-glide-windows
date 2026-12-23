@@ -22,6 +22,39 @@ use platform::storage;
 const UNKNOWN_JOURNAL: &str = r#"[{"Revoked":{"receiver_id":"other","generation":2}}]"#;
 
 #[test]
+fn readiness_requires_at_least_one_usable_pairing_key() {
+    let directory = tempdir().unwrap();
+    let platform = storage(&directory);
+    let store = RegistrationStore::from_storage(platform.clone());
+    let mut saved = json!({
+        "version": 4,
+        "receiver_id": "receiver",
+        "active_pairings": {
+            "lost": {"sender_id": "sender", "protected_key": [1, 2], "name": "Lost"},
+            "blank": {"sender_id": " \t", "protected_key": (platform.protect)(&[7; 32]).unwrap(), "name": "Blank"}
+        }
+    });
+    fs::write(store.path(), saved.to_string()).unwrap();
+    assert!(!store.has_pairings().unwrap());
+    assert_eq!(
+        store.connected_delivery_status("receiver"),
+        receiver_core::DeliveryStatus::Unregistered
+    );
+
+    saved["active_pairings"]["usable"] = json!({
+        "sender_id": "other",
+        "protected_key": (platform.protect)(&[7; 32]).unwrap(),
+        "name": "Usable"
+    });
+    fs::write(store.path(), saved.to_string()).unwrap();
+    assert!(store.has_pairings().unwrap());
+    assert_eq!(
+        store.connected_delivery_status("receiver"),
+        receiver_core::DeliveryStatus::Ready
+    );
+}
+
+#[test]
 fn a_rename_survives_restart_and_key_loss_stays_local_to_its_pairing() {
     let directory = tempdir().unwrap();
     let platform = storage(&directory);

@@ -68,9 +68,9 @@ pub(super) fn assert_delivery_receipts(delivery: &mut Socket, key: &[u8]) {
 }
 
 pub(super) fn assert_original(operation: &PairingOperation, core: &Core, path: &std::path::Path) {
-    let log = path.with_file_name("delivery-rejections.log");
+    let log = path.with_file_name("diagnostics.log");
     support::wait_for(
-        || fs::read(&log).is_ok_and(|diagnostics| diagnostics.ends_with(b"InvalidPlaintext\n")),
+        || fs::read(&log).is_ok_and(|diagnostics| diagnostics.ends_with(b" InvalidPlaintext\n")),
         "the delivery worker did not finish processing the fixture messages",
     );
     let mut originals = std::iter::from_fn(|| core.next_event()).filter_map(|event| match event {
@@ -86,7 +86,27 @@ pub(super) fn assert_original(operation: &PairingOperation, core: &Core, path: &
     assert!(originals.next().is_none());
     assert!(operation.latest_otp().is_none());
     assert_eq!(
-            fs::read(log).unwrap(),
-            b"InvalidEncoding\nInvalidEnvelope\nReceiverMismatch\nPairingKeyUnavailable\nAuthenticationFailed\nInvalidPlaintext\n",
-        );
+        fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let (timestamp, category) = line.split_once(' ').unwrap();
+                let timestamp = time::OffsetDateTime::parse(
+                    timestamp,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .unwrap();
+                assert_eq!(timestamp.offset(), time::UtcOffset::UTC);
+                category
+            })
+            .collect::<Vec<_>>(),
+        [
+            "InvalidEncoding",
+            "InvalidEnvelope",
+            "ReceiverMismatch",
+            "PairingKeyUnavailable",
+            "AuthenticationFailed",
+            "InvalidPlaintext"
+        ],
+    );
 }

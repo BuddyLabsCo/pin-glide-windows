@@ -27,14 +27,14 @@ crates/
 │   ├── process.rs      # Runtime, commands, snapshots, events and shutdown
 │   ├── storage.rs      # Per-user storage capabilities and atomic JSON writes
 │   ├── registration/   # Registration, Sender names, staged enrollment and cleanup
-│   ├── service/        # Shared HTTP and WSS client, Pairing sessions and Receipts
+│   ├── service/        # Shared HTTP and WSS client, Pairing sessions and Delivery worker
 │   ├── pairing/        # Pairing state, QR payload and key confirmation
 │   └── delivery/       # Decryption, message validation and latest OTP
 └── windows-app/
     ├── build.rs        # Compile the Slint UI
     ├── src/
     │   ├── main.rs     # Wire modules and start the app
-    │   ├── service/    # Confirmation, enrollment, delivery worker and reconnect
+    │   ├── service/    # Confirmation, enrollment and delivery host adapters
     │   ├── ui/         # View state, user actions and popup lifetime
     │   ├── platform/   # Clipboard, shortcut, tray, windows and startup
     │   └── storage/    # Windows preferences, Local AppData and DPAPI
@@ -83,21 +83,29 @@ within 500 lines.
   worker and its connection running during this operation.
 - The Core delivery transport captures arrival time and order, then attempts
   the Receipt before decryption. It handles heartbeat and Close frames.
-  The Windows delivery worker manages reconnects and authentication.
+  Core manages connection retries, power transitions, ordered delivery release,
+  and verified removal or revocation. Windows supplies the existing authenticated
+  connection. The Core worker authenticates and resolves the Sender, then submits
+  the targeted original event to Core's event receiver for the host to display.
   The same worker owns first enrollment and subsequent reconnects, or starts
   directly with the stored Receiver credential on launch. Windows power and
   connectivity notifications drive retry timing. A failed resume probe
   triggers an immediate replacement attempt. Keep control frames responsive
   during Receipt writes and authentication. Reserve space in the ordered
-  authentication queue before writing a Receipt. Keep that queue across
-  socket replacements. A denied reconnect stops new arrivals and drains
+  authentication queue before writing a Receipt. Core owns that queue, starts
+  and joins the authentication task, and manages its cancellation. Keep the
+  queue across socket replacements. A denied reconnect stops new arrivals and drains
   accepted work. Shutdown or verified revocation cancels the backlog. Hold deliveries for the in-flight add-Sender
   association with a separate capacity until its key is promoted or the
   attempt ends. Leave excess deliveries for that association unacknowledged
   and continue authenticating deliveries from active Pairings. Drain
   released deliveries before authenticating later arrivals for the same Pairing.
-  The tray tooltip shows Ready only while connected
-  with at least one active Pairing.
+  Core publishes Ready only while connected with at least one usable active
+  Pairing belonging to the authenticated Receiver. The authentication worker
+  refreshes readiness after upgrades, successful resume probes, registration
+  changes and successful authentication following an unavailable key check,
+  without delaying socket control frames. Cancellation and connectivity use
+  portable Core operations.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
@@ -177,8 +185,9 @@ within 500 lines.
   data. Uninstall removes app-owned data and registrations.
 - Keep SMS bodies in their popups and the latest OTP in memory. Keep both
   out of persistent storage and logs. Leave the OS clipboard alone on cleanup.
-- Write fixed delivery rejection categories to `Pin Glide/delivery-rejections.log`
-  under Local AppData. Reset the log at 16 KiB and keep the newest record.
+- Core writes UTC timestamps and fixed diagnostic categories to
+  `Pin Glide/diagnostics.log` under Local AppData. Reset before an append would
+  exceed 16 KiB and retain the triggering record. Failed writes do not interrupt reception.
 
 ## 5. Generated code
 

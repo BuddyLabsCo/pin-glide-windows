@@ -1,12 +1,16 @@
-use std::sync::mpsc;
+use std::{sync::mpsc, time::Duration};
 
-use tokio::sync::oneshot;
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout},
+};
 
 use super::*;
 use crate::{
     fixture::{acceptor, listen, socket, tls::accept_loopback_with_timeout},
     service::pairing_operation::tests::progress_channel,
 };
+use receiver_core::DeliveryStatus;
 
 #[tokio::test]
 async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
@@ -43,28 +47,26 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
     let store = crate::storage::registration_at(path);
     let (updates, _) = progress_channel();
     let mut status = updates.delivery.subscribe();
-    let (power, state) = watch::channel(Connectivity::default());
+    let power = ConnectivitySource::default();
+    let state = power.subscribe();
     let mut reconnect = Reconnect::new(
         &service,
         ReceiverCredential::new("fixture", TOKEN).unwrap(),
         &updates,
     );
-    reconnect.state = state;
+    reconnect.connection_loop = ConnectionLoop::new(state);
     let connection = reconnect.open(false).await.unwrap();
     timeout(Duration::from_secs(8), async {
         tokio::select! {
             () = reconnect.receive(&store, connection) => panic!("reconnect owner exited"),
             () = async {
-                status.wait_for(|status| *status == DeliveryStatus::Ready).await.unwrap();
-                power.send_modify(|state| state.suspended = true);
+                status.wait_for(|status| *status == DeliveryStatus::Unregistered).await.unwrap();
+                power.set_suspended(true);
                 status.wait_for(|status| *status == DeliveryStatus::Suspended).await.unwrap();
-                power.send_modify(|state| {
-                    state.suspended = false;
-                    state.resumes += 1;
-                });
+                power.set_suspended(false);
                 let elapsed = replaced.await.unwrap();
                 assert!(elapsed < Duration::from_millis(5700), "replacement took {elapsed:?}");
-                status.wait_for(|status| *status == DeliveryStatus::Ready).await.unwrap();
+                status.wait_for(|status| *status == DeliveryStatus::Unregistered).await.unwrap();
             } => {}
         }
     })
@@ -129,7 +131,9 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     .unwrap();
     let (mut updates, _) = progress_channel();
     let (send, mut originals) = tokio::sync::mpsc::unbounded_channel();
-    updates.notify_sms = std::sync::Arc::new(move |message| send.send(message.original).unwrap());
+    updates.original_target = receiver_core::service::delivery::OriginalTarget::Host(
+        std::sync::Arc::new(move |message| send.send(message.original).unwrap()),
+    );
     let inbox = updates.inbox.clone();
     let (blocked, held) = oneshot::channel();
     let (release, released) = mpsc::channel();
@@ -141,13 +145,14 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     });
     held.await.unwrap();
     let mut status = updates.delivery.subscribe();
-    let (power, state) = watch::channel(Connectivity::default());
+    let power = ConnectivitySource::default();
+    let state = power.subscribe();
     let mut reconnect = Reconnect::new(
         &service,
         ReceiverCredential::new("fixture", TOKEN).unwrap(),
         &updates,
     );
-    reconnect.state = state;
+    reconnect.connection_loop = ConnectionLoop::new(state);
     let connection = reconnect.open(false).await.unwrap();
     timeout(Duration::from_secs(4), async {
         tokio::select! {
@@ -155,12 +160,9 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
             () = async {
                 receipt_received.await.unwrap();
                 status.wait_for(|status| *status == DeliveryStatus::Ready).await.unwrap();
-                power.send_modify(|state| state.suspended = true);
+                power.set_suspended(true);
                 status.wait_for(|status| *status == DeliveryStatus::Suspended).await.unwrap();
-                power.send_modify(|state| {
-                    state.suspended = false;
-                    state.resumes += 1;
-                });
+                power.set_suspended(false);
                 replaced.await.unwrap();
                 release.send(()).unwrap();
                 let first = originals.recv().await.unwrap();

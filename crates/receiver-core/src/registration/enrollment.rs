@@ -203,6 +203,7 @@ impl RegistrationStore {
             };
             let pairing_id = active.promote(enrollment, pairing)?;
             replace_json(&self.path, &active)?;
+            self.changed();
             let _ = remove_file_if_present(&path);
             return Ok(Some(pairing_id));
         }
@@ -212,6 +213,7 @@ impl RegistrationStore {
             .then(|| active.promote(enrollment, pairing))
             .transpose()?;
         replace_json(&self.path, &active)?;
+        self.changed();
         Ok(pairing_id)
     }
 }

@@ -141,9 +141,9 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
         }
         deliver.send(2).unwrap();
         assert_eq!(receipts.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
-        let log = fixture_dir.path().join("delivery-rejections.log");
+        let log = fixture_dir.path().join("diagnostics.log");
         wait_for(
-            || std::fs::read(&log).is_ok_and(|log| log == b"InvalidPlaintext\n"),
+            || has_single_invalid_plaintext(&log),
             "the authentication queue did not pass the locked arrival",
         );
         assert!(operation.latest_otp().is_none());

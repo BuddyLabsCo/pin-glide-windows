@@ -200,40 +200,52 @@ fn unusable_local_credentials_require_explicit_replacement_and_keep_the_old_pair
 }
 
 #[test]
-fn startup_keeps_the_empty_receiver_connected_but_not_ready() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("registration.json");
-    std::fs::write(
-        &path,
-        json!({
-            "version": 4, "receiver_id": "receiver-1",
-            "protected_receiver_token": dpapi::protect(RECEIVER_TOKEN.as_bytes()),
-            "active_pairings": {},
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let (listener, service) = listen();
-    let (pong, ready) = mpsc::channel();
-    let (stop, stopped) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let mut socket = accept_delivery(accept(&acceptor(), &listener));
-        socket.send(Message::Ping(vec![17].into())).unwrap();
-        assert_eq!(socket.read().unwrap(), Message::Pong(vec![17].into()));
-        pong.send(()).unwrap();
-        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
-    });
-    let operation = PairingOperation::start_with_registration(
-        move || Some(service),
-        || {},
-        path,
-        PairingStart::Registered,
-    );
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(operation.delivery_status(), DeliveryStatus::Unregistered);
-    operation.shutdown();
-    stop.send(()).unwrap();
-    server.join().unwrap();
+fn startup_keeps_receivers_without_usable_pairings_connected_but_not_ready() {
+    for pairings in [
+        json!({}),
+        json!({"lost": {"sender_id": "sender", "protected_key": [1, 2], "name": "Lost"}}),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registration.json");
+        std::fs::write(
+            &path,
+            json!({
+                "version": 4, "receiver_id": "receiver-1",
+                "protected_receiver_token": dpapi::protect(RECEIVER_TOKEN.as_bytes()),
+                "active_pairings": pairings,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (listener, service) = listen();
+        let (pong, ready) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut socket = accept_delivery(accept(&acceptor(), &listener));
+            socket.send(Message::Ping(vec![17].into())).unwrap();
+            assert_eq!(socket.read().unwrap(), Message::Pong(vec![17].into()));
+            pong.send(()).unwrap();
+            stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let operation = PairingOperation::start_with_registration(
+            move || Some(service),
+            || {},
+            path,
+            PairingStart::Registered,
+        );
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        support::wait_for(
+            || {
+                let status = operation.delivery_status();
+                assert_ne!(status, DeliveryStatus::Ready);
+                status == DeliveryStatus::Unregistered
+            },
+            "connected Receiver did not finish checking its Pairings",
+        );
+        operation.shutdown();
+        stop.send(()).unwrap();
+        server.join().unwrap();
+    }
 }
 
 #[test]

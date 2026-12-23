@@ -6563,7 +6563,6 @@ dependencies = [
  "hpke",
  "i-slint-core",
  "native-tls",
- "pin-glide-wss",
  "qrcode",
  "quircs",
  "receiver-core",

@@ -1,5 +1,4 @@
 use std::{
-    fs,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -62,7 +61,7 @@ fn registered_login_receives_during_backend_failure() {
         register(directory, "Phone");
         let instance = platform::Instance::claim(false).unwrap().unwrap();
         let (listener, service) = listen();
-        let log = directory.join("delivery-rejections.log");
+        let log = directory.join("diagnostics.log");
         // SAFETY: this thread owns the native tray loop.
         let owner = unsafe { GetCurrentThreadId() };
         let (failed, attempts) = mpsc::channel::<Arc<Core>>();
@@ -88,7 +87,7 @@ fn registered_login_receives_during_backend_failure() {
                     assert_receipt(&mut socket, "sender-1", &id);
                 }
                 wait_for(
-                    || fs::read(&log).is_ok_and(|log| log == b"InvalidPlaintext\n"),
+                    || has_single_invalid_plaintext(&log),
                     "authentication stalled in the tray",
                 );
                 wait_for(
@@ -297,7 +296,7 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
             || matches!(operation.current(), PairingProgress::Completed { .. }),
             "missing enrollment",
         );
-        let log = directory.join("delivery-rejections.log");
+        let log = directory.join("diagnostics.log");
         let server = thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let (ready, running) = mpsc::channel();
@@ -315,10 +314,7 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
                     );
                     assert_receipt(&mut socket, "sender-1", &id);
                 }
-                wait_for(
-                    || fs::read(&log).is_ok_and(|log| log == b"InvalidPlaintext\n"),
-                    "missing rejection",
-                );
+                wait_for(|| has_single_invalid_plaintext(&log), "missing rejection");
             }));
             slint::quit_event_loop().unwrap();
             result.unwrap();

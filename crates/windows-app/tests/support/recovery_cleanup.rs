@@ -205,8 +205,9 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
     storage.unprotect = |blob| {
         let value = dpapi::unprotect(&json!(blob));
         if value == KEY {
-            KEY_READS.fetch_add(1, Ordering::SeqCst);
-            drop(LOOKUP.lock().unwrap());
+            if KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
+                drop(LOOKUP.lock().unwrap());
+            }
         } else if value == RECEIVER_TOKEN.as_bytes() {
             CREDENTIAL_READS.fetch_add(1, Ordering::SeqCst);
         }
@@ -226,7 +227,7 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
         send_sms(&mut socket, &sequence.to_string(), sequence);
     }
     wait_for(
-        || KEY_READS.load(Ordering::SeqCst) == 1,
+        || KEY_READS.load(Ordering::SeqCst) == 2,
         "authentication did not start",
     );
     core.stop();
@@ -240,7 +241,7 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
     drop(guard);
     shutdown.join().unwrap();
     drop(core);
-    assert_eq!(KEY_READS.load(Ordering::SeqCst), 1);
+    assert_eq!(KEY_READS.load(Ordering::SeqCst), 2);
     assert_eq!(CREDENTIAL_READS.load(Ordering::SeqCst), 1);
     assert_eq!(before_release, Err(mpsc::RecvTimeoutError::Timeout));
 }
@@ -263,8 +264,7 @@ fn rejected_reconnect_drains_acknowledged_originals_in_order() {
         let mut storage = windows_app::platform_storage(directory.path().to_owned());
         storage.unprotect = |blob| {
             let value = dpapi::unprotect(&json!(blob));
-            if value == KEY {
-                KEY_READS.fetch_add(1, Ordering::SeqCst);
+            if value == KEY && KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
                 drop(LOOKUP.lock().unwrap());
             }
             Ok(zeroize::Zeroizing::new(value))
@@ -283,7 +283,10 @@ fn rejected_reconnect_drains_acknowledged_originals_in_order() {
         let mut socket = accept_delivery(accept(&tls, &listener));
         send_sms(&mut socket, "first", 1);
         send_sms(&mut socket, "second", 2);
-        wait_for(|| KEY_READS.load(Ordering::SeqCst) == 1, "first key lookup");
+        wait_for(
+            || KEY_READS.load(Ordering::SeqCst) == 2,
+            "first authentication key lookup",
+        );
         drop(socket);
         let mut replacement = std::io::BufReader::new(accept(&tls, &listener));
         assert_eq!(
@@ -313,7 +316,7 @@ fn rejected_reconnect_drains_acknowledged_originals_in_order() {
             "acknowledged SMS lost after denied reconnect",
         );
         assert_eq!(bodies, ["first", "second"]);
-        assert_eq!(KEY_READS.load(Ordering::SeqCst), 2);
+        assert_eq!(KEY_READS.load(Ordering::SeqCst), 3);
         assert_eq!(fs::read_to_string(path).unwrap(), initial);
         operation.shutdown();
     }
@@ -364,11 +367,13 @@ fn cleanup_discards_queued_originals_only_for_the_affected_authority() {
             json!({"type":"verification_message"}),
         );
         assert_receipt(&mut socket, "sender-2", "invalid");
-        let log = directory.path().join("delivery-rejections.log");
+        let log = directory.path().join("diagnostics.log");
         wait_for(
             || {
-                fs::read_to_string(&log)
-                    .is_ok_and(|s| s == "InvalidPlaintext\n".repeat(round.into()))
+                fs::read_to_string(&log).is_ok_and(|s| {
+                    s.lines().count() == usize::from(round)
+                        && s.lines().all(|line| line.ends_with(" InvalidPlaintext"))
+                })
             },
             "authentication did not reach the invalid plaintext",
         );

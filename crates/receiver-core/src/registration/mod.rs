@@ -11,18 +11,22 @@ use zeroize::Zeroizing;
 
 use crate::{
     Storage,
-    delivery::{Arrival, Envelope, Inbox, Original},
+    delivery::{
+        Arrival, Envelope, Inbox, Original, ReceiveError, authenticate_original, usable_correlation,
+    },
     storage::replace_json,
 };
 
 mod diagnostics;
 pub use diagnostics::DeliveryRejection;
+mod changes;
 mod cleanup;
 pub use cleanup::Cleanup;
 mod enrollment;
 pub use enrollment::Enrollment;
 mod pairing_senders;
 pub use pairing_senders::PairingSenders;
+pub mod pending_add;
 mod sender_names;
 pub use sender_names::SenderNameError;
 
@@ -33,6 +37,9 @@ static WRITER: Mutex<()> = Mutex::new(());
 pub struct RegistrationStore {
     path: PathBuf,
     storage: Storage,
+    changes: changes::RegistrationChanges,
+    #[cfg(test)]
+    pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub struct PairingReference<'a> {
@@ -155,7 +162,13 @@ struct LegacyRegistration {
 
 impl RegistrationStore {
     pub fn new(path: PathBuf, storage: Storage) -> Self {
-        Self { path, storage }
+        Self {
+            changes: changes::for_path(&path),
+            #[cfg(test)]
+            before_parse: None,
+            path,
+            storage,
+        }
     }
 
     pub fn from_storage(storage: Storage) -> Self {
@@ -204,7 +217,7 @@ impl RegistrationStore {
         receiver_id: &str,
         completed: bool,
     ) -> io::Result<Option<String>> {
-        self.update(|next| {
+        let result = self.update(|next| -> io::Result<Option<String>> {
             if next.enrollment.is_some() {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
@@ -229,7 +242,11 @@ impl RegistrationStore {
                 },
             );
             Ok(Some(pairing_id))
-        })
+        })?;
+        if result.is_some() {
+            self.changed();
+        }
+        Ok(result)
     }
 
     pub fn receive(
@@ -240,15 +257,30 @@ impl RegistrationStore {
         envelope: Envelope<'_>,
         inbox: &Mutex<Inbox>,
     ) -> Result<(Original, String), DeliveryRejection> {
-        // Keep file I/O and key recovery outside the inbox lock used by removal events.
-        let target = self.delivery_target(receiver_id, envelope.pairing_id, sender_id);
+        let accepts = |pairing_id: &str| {
+            inbox
+                .lock()
+                .map(|inbox| inbox.accepts(pairing_id))
+                .map_err(|_| DeliveryRejection::InboxUnavailable)
+        };
+        let target = accepts(envelope.pairing_id)?
+            .then(|| self.delivery_target(receiver_id, envelope.pairing_id, sender_id))
+            .flatten();
         let (key, name) = target.unzip();
-        let mut inbox = inbox
-            .lock()
-            .map_err(|_| DeliveryRejection::InboxUnavailable)?;
-        let original = inbox
-            .receive(arrival, envelope, |_| key)
-            .map_err(DeliveryRejection::Receive)?;
+        // Decrypt and parse without holding the lock needed by verified removal.
+        let original = authenticate_original(
+            arrival,
+            envelope,
+            key,
+            #[cfg(test)]
+            self.before_parse.as_deref(),
+        )
+        .map_err(DeliveryRejection::Receive)?;
+        if !accepts(&original.pairing_id)? {
+            return Err(DeliveryRejection::Receive(
+                ReceiveError::PairingKeyUnavailable,
+            ));
+        }
         Ok((original, name.unwrap_or_default()))
     }
 
@@ -263,10 +295,14 @@ impl RegistrationStore {
             return None;
         }
         let pairing = stored.active_pairings.remove(pairing_id)?;
-        if pairing.sender_id != sender_id {
+        if pairing.sender_id != sender_id || !usable_correlation(sender_id) {
             return None;
         }
-        Some((pairing.key(&self.storage)?, pairing.name?))
+        let key = pairing.key(&self.storage);
+        if key.is_none() {
+            self.changed();
+        }
+        Some((key?, pairing.name?))
     }
 
     pub fn receiver_credential(&self) -> io::Result<ReceiverCredential> {
@@ -309,7 +345,7 @@ impl RegistrationStore {
     }
 
     pub fn delete_unreadable_pairing(&self, pairing_id: &str) -> io::Result<()> {
-        self.update(|next| {
+        self.update(|next| -> io::Result<()> {
             let pairing = next
                 .active_pairings
                 .get(pairing_id)
@@ -319,15 +355,13 @@ impl RegistrationStore {
             }
             next.active_pairings.remove(pairing_id);
             Ok(())
-        })
+        })?;
+        self.changed();
+        Ok(())
     }
 
     pub fn receiver_revoked(&self) -> bool {
         self.read().is_ok_and(|stored| stored.receiver_revoked)
-    }
-
-    pub fn has_pairings(&self) -> io::Result<bool> {
-        self.read().map(|stored| !stored.active_pairings.is_empty())
     }
 
     fn update<Value, Error>(

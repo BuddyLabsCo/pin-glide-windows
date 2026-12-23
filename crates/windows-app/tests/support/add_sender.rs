@@ -110,13 +110,14 @@ fn exercise_add_sender(existing: bool) {
     connected
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    assert_eq!(
-        delivery.delivery_status(),
-        if existing {
-            DeliveryStatus::Ready
-        } else {
-            DeliveryStatus::Unregistered
-        }
+    let expected = if existing {
+        DeliveryStatus::Ready
+    } else {
+        DeliveryStatus::Unregistered
+    };
+    wait_for(
+        || delivery.delivery_status() == expected,
+        "connected Receiver did not report its Pairing readiness",
     );
     let add = PairingOperation::start_with_registration(
         move || Some(service),

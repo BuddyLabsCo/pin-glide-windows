@@ -2,10 +2,10 @@ use std::{io, path::PathBuf};
 
 use receiver_core::Storage;
 pub(crate) use receiver_core::registration::{
-    Cleanup, DeliveryRejection, Enrollment, PairingReference, PairingSenders, RegistrationStore,
+    Enrollment, PairingReference, PairingSenders, RegistrationStore,
 };
 
-pub(crate) mod pending_add;
+pub(crate) use receiver_core::registration::pending_add;
 #[cfg(windows)]
 pub(crate) mod settings;
 #[cfg(all(test, windows))]

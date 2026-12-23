@@ -14,8 +14,8 @@ use receiver_core::{
 use tokio::sync::{oneshot, watch};
 
 use super::{
-    PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates, RegistrationStore,
-    Service, SmsReceiver, Worker, verify_and_save,
+    OriginalTarget, PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates,
+    RegistrationStore, Service, SmsReceiver, Worker, verify_and_save,
 };
 use crate::service::{
     DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
@@ -36,13 +36,16 @@ pub(super) fn spawn(
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let mut updates = ProgressUpdates {
         authentication: Default::default(),
-        cancel_authentication: watch::channel(false).0,
         snapshot: snapshot.clone(),
         delivery: delivery_updates,
         notify: notify.clone(),
         unlocked_epoch,
         inbox: Arc::clone(&inbox),
-        notify_sms,
+        original_target: core
+            .as_ref()
+            .map_or(OriginalTarget::Host(notify_sms), |core| {
+                OriginalTarget::Events(core.commands.clone())
+            }),
     };
     let window_store = store.clone();
     let worker = thread::Builder::new()
@@ -75,14 +78,10 @@ pub(super) fn spawn(
             };
             match (connect(), core.as_deref()) {
                 (Some(service), Some(core)) => {
-                    let cancelled = updates.cancel_authentication.clone();
-                    let cancel = async {
-                        tokio::select! {
-                            _ = stopping => {}
-                            _ = core.stopped() => {}
-                        }
-                        cancelled.send_replace(true);
-                    };
+                    let cancelled = updates.authentication.cancellation();
+                    let cancel = core.stop_delivery_when(&cancelled, async {
+                        let _ = stopping.await;
+                    });
                     core.run(async {
                         let mut cancel = std::pin::pin!(cancel);
                         if let Some((store, credential)) = registered {
@@ -102,15 +101,7 @@ pub(super) fn spawn(
                             )
                             .await;
                         }
-                        if let Some(mut worker) = updates.authentication.take() {
-                            // Keep shutdown responsive while draining accepted deliveries after a denied reconnect.
-                            tokio::select! {
-                                _ = &mut worker => {}
-                                () = cancel, if !*cancelled.borrow() => {
-                                    let _ = worker.await;
-                                }
-                            }
-                        }
+                        updates.authentication.finish(cancel).await;
                     });
                 }
                 _ => {

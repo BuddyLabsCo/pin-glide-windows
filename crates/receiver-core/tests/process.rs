@@ -7,6 +7,7 @@ use std::{
 use receiver_core::{
     Command, Core, DeliveryStatus, Event,
     delivery::{Arrival, Inbox, PopupClose},
+    registration::DeliveryRejection,
 };
 #[path = "support/storage.rs"]
 mod platform;
@@ -66,6 +67,94 @@ fn process_owns_state_and_disables_queued_events_on_shutdown() {
         unconfigured.snapshot().delivery,
         DeliveryStatus::Unconfigured
     );
+}
+
+#[test]
+fn originals_are_excluded_from_snapshots_and_files_and_locked_arrivals_stay_private() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage(&directory);
+    let key = [7u8; 32];
+    let registration = serde_json::json!({
+        "version": 4,
+        "receiver_id": "fixture-receiver",
+        "protected_receiver_token": (storage.protect)(b"fixture-secret-token").unwrap(),
+        "active_pairings": {
+            "phone": {"sender_id": "fixture-sender", "name": "Phone",
+                "protected_key": (storage.protect)(&key).unwrap()}
+        }
+    })
+    .to_string();
+    let path = directory.path().join("registration.json");
+    std::fs::write(&path, &registration).unwrap();
+    let core = Core::start(storage, true, || {}).unwrap();
+    let initial = core.snapshot();
+    let initial_registration = core.registration().snapshot().unwrap();
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    queue_original(
+        &core,
+        &inbox,
+        Arrival::capture(Some(2)),
+        "phone",
+        "Phone",
+        "fixture-private-body",
+    )
+    .unwrap();
+    let Some(Event::Original(message)) = core.next_event() else {
+        panic!("missing targeted original");
+    };
+    assert_eq!(message.original.body, "fixture-private-body");
+    inbox
+        .lock()
+        .unwrap()
+        .record_code(&message.original, "AB07TEST");
+    assert_eq!(inbox.lock().unwrap().latest(), Some("AB07TEST"));
+    let live_snapshots = format!(
+        "{:?} {:?}",
+        core.snapshot(),
+        core.registration().snapshot().unwrap()
+    );
+    core.commands.submit(Command::SessionLocked).unwrap();
+    assert!(!message.source.is_active());
+    queue_original(
+        &core,
+        &inbox,
+        Arrival::capture(None),
+        "phone",
+        "Phone",
+        "fixture-locked-body",
+    )
+    .unwrap();
+    assert!(core.next_event().is_none());
+    assert_eq!(core.snapshot(), initial);
+    assert_eq!(
+        core.registration().snapshot().unwrap(),
+        initial_registration
+    );
+    core.registration()
+        .record_delivery_rejection(DeliveryRejection::InvalidEnvelope)
+        .unwrap();
+    core.stop();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), registration);
+    let snapshots = format!("{initial:?} {initial_registration:?}");
+    let files = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()))
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(files.len(), 2);
+    for marker in [
+        "fixture-secret-token",
+        "fixture-private-body",
+        "fixture-locked-body",
+        "AB07TEST",
+        &format!("{key:?}"),
+        &serde_json::to_string(&key).unwrap(),
+    ] {
+        assert!(!snapshots.contains(marker));
+        assert!(!live_snapshots.contains(marker));
+        assert!(files.iter().all(|file| !file.contains(marker)));
+    }
 }
 
 #[test]

@@ -150,41 +150,16 @@ impl Inbox {
         envelope: Envelope<'_>,
         key_for_pairing: impl FnOnce(&str) -> Option<Zeroizing<[u8; 32]>>,
     ) -> Result<Original, ReceiveError> {
-        if envelope.crypto_version != 1 {
-            return Err(ReceiveError::UnsupportedCrypto);
-        }
-        let key = self
-            .accepts(envelope.pairing_id)
+        let key = (envelope.crypto_version == 1 && self.accepts(envelope.pairing_id))
             .then(|| key_for_pairing(envelope.pairing_id))
-            .flatten()
-            .ok_or(ReceiveError::PairingKeyUnavailable)?;
-        let nonce = <[u8; 12]>::try_from(decode(envelope.nonce)?)
-            .map_err(|_| ReceiveError::InvalidEncoding)?;
-        let ciphertext = decode(envelope.ciphertext)?;
-        let plaintext = Zeroizing::new(
-            Aes256Gcm::new((&*key).into())
-                .decrypt(&Nonce::from(nonce), ciphertext.as_slice())
-                .map_err(|_| ReceiveError::AuthenticationFailed)?,
-        );
-        let Plaintext::VerificationMessage {
-            sms_text,
-            received_at,
-        } = serde_json::from_slice(&plaintext).map_err(|_| ReceiveError::InvalidPlaintext)?;
-        let source_time = received_at
-            .as_ref()
-            .and_then(serde_json::Value::as_str)
-            .and_then(|stamp| OffsetDateTime::parse(stamp, &Rfc3339).ok())
-            .filter(|stamp| stamp.offset().is_utc())
-            .and_then(|stamp| {
-                SystemTime::UNIX_EPOCH.checked_add_signed(stamp - OffsetDateTime::UNIX_EPOCH)
-            })
-            .unwrap_or(arrival.time);
-        Ok(Original {
+            .flatten();
+        authenticate_original(
             arrival,
-            source_time,
-            pairing_id: envelope.pairing_id.into(),
-            body: sms_text,
-        })
+            envelope,
+            key,
+            #[cfg(test)]
+            None,
+        )
     }
 
     pub fn record_code(&mut self, original: &Original, code: &str) {
@@ -223,6 +198,53 @@ impl Inbox {
             ..Self::default()
         };
     }
+}
+
+pub(crate) fn authenticate_original(
+    arrival: Arrival,
+    envelope: Envelope<'_>,
+    key: Option<Zeroizing<[u8; 32]>>,
+    #[cfg(test)] before_parse: Option<&(dyn Fn() + Send + Sync)>,
+) -> Result<Original, ReceiveError> {
+    if envelope.crypto_version != 1 {
+        return Err(ReceiveError::UnsupportedCrypto);
+    }
+    let key = key.ok_or(ReceiveError::PairingKeyUnavailable)?;
+    let nonce =
+        <[u8; 12]>::try_from(decode(envelope.nonce)?).map_err(|_| ReceiveError::InvalidEncoding)?;
+    let ciphertext = decode(envelope.ciphertext)?;
+    let plaintext = Zeroizing::new(
+        Aes256Gcm::new((&*key).into())
+            .decrypt(&Nonce::from(nonce), ciphertext.as_slice())
+            .map_err(|_| ReceiveError::AuthenticationFailed)?,
+    );
+    #[cfg(test)]
+    if let Some(pause) = before_parse {
+        pause();
+    }
+    let Plaintext::VerificationMessage {
+        sms_text,
+        received_at,
+    } = serde_json::from_slice(&plaintext).map_err(|_| ReceiveError::InvalidPlaintext)?;
+    let source_time = received_at
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(|stamp| OffsetDateTime::parse(stamp, &Rfc3339).ok())
+        .filter(|stamp| stamp.offset().is_utc())
+        .and_then(|stamp| {
+            SystemTime::UNIX_EPOCH.checked_add_signed(stamp - OffsetDateTime::UNIX_EPOCH)
+        })
+        .unwrap_or(arrival.time);
+    Ok(Original {
+        arrival,
+        source_time,
+        pairing_id: envelope.pairing_id.into(),
+        body: sms_text,
+    })
+}
+
+pub(crate) fn usable_correlation(id: &str) -> bool {
+    !id.trim().is_empty()
 }
 
 fn decode(encoded: &str) -> Result<Vec<u8>, ReceiveError> {

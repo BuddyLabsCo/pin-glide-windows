@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::service::reconnect::Connectivity;
-use receiver_core::service::delivery::DeliveryConnection;
+use receiver_core::service::delivery::{ConnectivitySource, DeliveryConnection};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 #[tokio::test]
@@ -36,31 +35,25 @@ async fn checks_the_existing_socket_after_resume() {
     )
     .unwrap();
     let store = crate::storage::registration_at(path);
-    let (power, mut state) = watch::channel(Connectivity::default());
+    let power = ConnectivitySource::default();
+    let mut state = power.subscribe();
     let (updates, _progress) = progress_channel();
     let mut status = updates.delivery.subscribe();
     let authenticate = start_processing(&store, &updates, "fixture".into());
     let run = async {
         connection
-            .run(
-                &authenticate,
-                &mut ReceiverPower(&mut state),
-                &authenticate.queue,
-            )
+            .run(&authenticate, &mut state, authenticate.queue)
             .await
     };
     timeout(Duration::from_secs(5), async {
         tokio::select! {
             loss = run => panic!("socket ended before the resume check: {loss:?}"),
             () = async {
-                power.send_modify(|state| state.suspended = true);
+                power.set_suspended(true);
                 status.wait_for(|state| *state == DeliveryStatus::Suspended).await.unwrap();
-                power.send_modify(|state| {
-                    state.suspended = false;
-                    state.resumes += 1;
-                });
+                power.set_suspended(false);
                 pong.await.unwrap();
-                status.wait_for(|state| *state == DeliveryStatus::Ready).await.unwrap();
+                status.wait_for(|state| *state == DeliveryStatus::Unregistered).await.unwrap();
             } => {}
         }
     })

@@ -216,7 +216,10 @@ fn a_committed_receiver_starts_reception_even_if_a_new_attempt_starts_during_wak
         operation.current(),
         PairingProgress::Completed { .. }
     ));
-    assert_eq!(operation.delivery_status(), DeliveryStatus::Ready);
+    wait_for(
+        || operation.delivery_status() == DeliveryStatus::Ready,
+        "committed Receiver did not become Ready",
+    );
     assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
     operation.shutdown();
 }

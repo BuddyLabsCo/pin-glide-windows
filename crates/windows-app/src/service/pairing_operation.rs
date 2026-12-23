@@ -9,7 +9,10 @@ use receiver_core::{
     Command, Core, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
-    service::{ClaimedPairing, PairingAttempt},
+    service::{
+        ClaimedPairing, PairingAttempt,
+        delivery::{DeliveryWorker, OriginalTarget},
+    },
 };
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
@@ -66,9 +69,8 @@ pub(super) struct ProgressUpdates {
     notify: Arc<dyn Fn() + Send + Sync>,
     pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
-    pub(super) notify_sms: SmsReceiver,
-    pub(super) authentication: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
-    pub(super) cancel_authentication: watch::Sender<bool>,
+    pub(super) original_target: OriginalTarget,
+    pub(super) authentication: DeliveryWorker,
 }
 
 fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
@@ -178,7 +180,6 @@ impl PairingOperation {
         start: PairingStart,
     ) -> Self {
         let progress = core.commands.clone();
-        let receiver = core.commands.clone();
         worker::spawn(
             connect,
             Arc::new(move || {
@@ -186,9 +187,7 @@ impl PairingOperation {
             }),
             Some(core.registration().clone()),
             start,
-            Arc::new(move |message| {
-                let _ = receiver.submit(Command::Received(message));
-            }),
+            Arc::new(drop),
             Some(core.clone()),
             unlocked_epoch,
         )
@@ -239,13 +238,7 @@ impl PairingOperation {
     }
 
     pub fn delivery_status(&self) -> DeliveryStatus {
-        let status = *self.delivery.borrow();
-        if status == DeliveryStatus::Ready
-            && let Some(store) = &self.store
-        {
-            return super::reconnect::connected_status(store);
-        }
-        status
+        *self.delivery.borrow()
     }
 
     pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
