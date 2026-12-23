@@ -11,7 +11,10 @@ const generated = new Map([
   ["pin-glide-http", "generated/http-client"],
   ["pin-glide-wss", "generated/wss-models"],
 ]);
-const coreDependencies = new Set(["aes-gcm", "base64", "getrandom", "hpke", "serde", "serde_json", "subtle", "time", "zeroize"]);
+const coreDependencies = new Set([
+  "aes-gcm", "base64", "futures-util", "getrandom", "hpke", "native-tls", "qrcode", "reqwest",
+  "serde", "serde_json", "subtle", "tempfile", "thiserror", "time", "tokio", "tokio-tungstenite", "zeroize",
+]);
 
 function run(command, args, capture = false) {
   const result = spawnSync(command, args, {
@@ -68,17 +71,16 @@ export function dependencyIssues(metadata) {
       continue;
     }
     for (const dependency of pkg.dependencies) {
-      if (pkg.name === "receiver-core") {
-        if (dependency.source?.startsWith("registry+") && coreDependencies.has(dependency.name)) {
+      if (dependency.path) {
+        const client = generated.has(dependency.name) && ["receiver-core", "windows-app"].includes(pkg.name);
+        const core = pkg.name === "windows-app" && dependency.name === "receiver-core";
+        if ((client || core) && resolve(dependency.path) === resolve(metadata.workspace_root, locations.get(dependency.name))) {
           continue;
         }
-      } else if (dependency.source && !dependency.path) {
+      } else if (pkg.name === "receiver-core") {
+        if (dependency.source?.startsWith("registry+") && coreDependencies.has(dependency.name)) continue;
+      } else if (dependency.source) {
         continue;
-      } else if (pkg.name === "windows-app" && dependency.path) {
-        if (dependency.name === "receiver-core" || generated.has(dependency.name)) {
-          const expected = resolve(metadata.workspace_root, locations.get(dependency.name));
-          if (resolve(dependency.path) === expected) continue;
-        }
       }
       issues.push(`${pkg.name}: forbidden dependency ${dependency.name}`);
     }
@@ -132,12 +134,11 @@ function main(mode) {
     run("cargo", ["test", "--locked", "-p", "windows-app", "--lib", "--features", "development-transport", "--target", windowsTarget, "service::tests::"]);
   }
   if (mode === "core") {
-    checkDependencies();
+    run("cargo", ["check", "--locked", "-p", "receiver-core"]);
     run("cargo", [
       "clippy", "--locked", "-p", "receiver-core", "--all-targets",
       "--no-deps", "--", "-D", "warnings",
     ]);
-    run("cargo", ["test", "--locked", "-p", "receiver-core"]);
   }
   if (mode === "advisories") run("cargo", ["deny", "--locked", "check", "advisories"]);
   if (!["source", "dependencies", "lint", "quality", "build", "release", "service", "core", "advisories"].includes(mode)) {

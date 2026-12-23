@@ -1,4 +1,113 @@
-use crate::{platform, ui};
+use std::{cell::RefCell, sync::Arc};
+
+use receiver_core::{Core, Event};
+
+use crate::{
+    platform,
+    service::{PairingOperation, PairingStart, ReceivedSms, Service},
+    ui,
+};
+
+#[cfg(all(test, debug_assertions))]
+mod tests;
+
+struct Host {
+    core: Arc<Core>,
+    service: Option<Service>,
+    show_original: fn(ReceivedSms),
+    retiring: Vec<PairingOperation>,
+}
+
+thread_local! {
+    static PROCESS: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn current_core() -> Option<Arc<Core>> {
+    PROCESS.with_borrow(|host| Some(host.as_ref()?.core.clone()))
+}
+
+pub(crate) fn start_operation(start: PairingStart) -> Option<PairingOperation> {
+    PROCESS.with_borrow(|host| {
+        let host = host.as_ref()?;
+        let service = host.service.clone();
+        Some(PairingOperation::start_on(
+            &host.core,
+            platform::popup_epoch,
+            move || service,
+            start,
+        ))
+    })
+}
+
+pub(crate) fn retire(operation: PairingOperation) {
+    PROCESS.with_borrow_mut(|host| {
+        if let Some(host) = host {
+            for completed in host
+                .retiring
+                .extract_if(.., |previous| previous.worker_finished())
+            {
+                completed.shutdown();
+            }
+            host.retiring.push(operation);
+        }
+    });
+}
+
+pub(crate) fn dispatch() {
+    let Some((core, show_original)) = PROCESS.with_borrow(|host| {
+        let host = host.as_ref()?;
+        Some((host.core.clone(), host.show_original))
+    }) else {
+        return;
+    };
+    let fallback = platform::without_ui();
+    while let Some(event) = core.next_event() {
+        match event {
+            Event::State(snapshot) => platform::set_delivery_status(snapshot.delivery),
+            Event::Refresh if fallback => ui::update_delivery_status(),
+            Event::Refresh => ui::refresh_progress(),
+            Event::Original(_) if fallback => {}
+            Event::Original(message) => show_original(message),
+        }
+    }
+}
+
+pub(crate) struct Process;
+
+impl Process {
+    pub(crate) fn start(service: Option<Service>) -> std::io::Result<Self> {
+        let core = Core::start(
+            crate::storage::current_storage()?,
+            service.is_some(),
+            || {
+                if !platform::wake_fallback() {
+                    let _ = slint::invoke_from_event_loop(dispatch);
+                }
+            },
+        )?;
+        PROCESS.set(Some(Host {
+            core: Arc::new(core),
+            service,
+            show_original: ui::show_original,
+            retiring: Vec::new(),
+        }));
+        Ok(Self)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(core) = current_core() {
+            core.stop();
+        }
+        ui::close();
+        if let Some(host) = PROCESS.take() {
+            for operation in host.retiring {
+                operation.shutdown();
+            }
+        }
+    }
+}
 
 pub fn launch(explicit: bool) -> Result<(), Box<dyn std::error::Error>> {
     launch_app(explicit, ui::connect_service)
@@ -70,7 +179,7 @@ pub(crate) fn run_with_connection(
         &platform::Instance,
         windows_sys::Win32::Foundation::HWND,
     ) -> std::io::Result<platform::ActivationListener>,
-    connect: fn() -> Option<crate::service::Service>,
+    connect: impl FnOnce() -> Option<Service>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = platform::enable_per_monitor_dpi() {
         eprintln!("Could not set per-monitor DPI awareness: {error}");
@@ -85,20 +194,25 @@ pub(crate) fn run_with_connection(
             None
         }
     };
+    let _process = Process::start(connect())?;
     let mut backend_ready = false;
+    let mut pending_enrollment = ui::start_receiver();
     loop {
         let ui_result = (|| {
             if !backend_ready {
                 select_backend()?;
                 backend_ready = true;
             }
-            ui::resume_pairing(connect)?;
+            dispatch();
+            if pending_enrollment {
+                ui::resume_pairing()?;
+                pending_enrollment = false;
+            }
             if explicit {
                 ui::open();
             }
             slint::run_event_loop_until_quit()
         })();
-        ui::close();
         match ui_result {
             Ok(()) => return Ok(()),
             Err(error) => eprintln!("Could not run the Welcome interface: {error}"),

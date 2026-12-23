@@ -11,7 +11,7 @@ pub(super) fn serve(listener: TcpListener, release: Receiver<()>, qr: Receiver<V
     let mut rejected = BufReader::new(accept(&tls, &listener));
     assert_eq!(
         read_request_parts(&mut rejected).0,
-        "POST /v1/pairing-sessions HTTP/1.1\r\n"
+        "POST /v2/pairing-sessions HTTP/1.1\r\n"
     );
     release.recv_timeout(Duration::from_secs(8)).unwrap();
     write_response(rejected.get_mut(), "503 Service Unavailable", &json!({}));

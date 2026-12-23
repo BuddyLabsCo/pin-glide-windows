@@ -1,13 +1,14 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use qrcode::QrCode;
 use receiver_core::{
-    delivery::{Inbox, Sms},
+    Command, Core,
+    delivery::{Inbox, ReceivedSms, Sms},
     pairing::{PairingMaterial, PairingOutcome},
 };
 use reqwest::StatusCode;
@@ -19,7 +20,6 @@ use zeroize::Zeroizing;
 
 use super::{
     CompletionError, DeliveryStatus, PairingSession, Service, SessionState,
-    delivery::ReceivedSms,
     pairing_events::{PairingEvent, PairingEventError, PairingEvents},
     pairing_session_view,
     pairing_snapshot::{Claim, Snapshot},
@@ -29,7 +29,8 @@ use crate::storage::{PairingReference, RegistrationStore};
 #[cfg(test)]
 pub(crate) mod tests;
 mod worker;
-use worker::{drive, startup_status};
+#[cfg(test)]
+use worker::drive;
 
 #[derive(Clone)]
 pub enum PairingProgress {
@@ -59,19 +60,18 @@ pub enum PairingStart {
     AddSender,
 }
 
-#[derive(Clone)]
-pub(super) enum SmsReceiver {
-    Popup(fn(ReceivedSms)),
-    Observe(Arc<dyn Fn(Sms) + Send + Sync>),
-}
+type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
 
 pub(super) struct ProgressUpdates {
     snapshot: watch::Sender<PairingProgress>,
     pub(super) delivery: watch::Sender<DeliveryStatus>,
-    notify: fn(),
+    notify: Arc<dyn Fn() + Send + Sync>,
+    pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
     pub(super) notify_sms: SmsReceiver,
     pub(super) delivery_capacity: Arc<Semaphore>,
+    pub(super) authentication: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
+    pub(super) cancel_authentication: watch::Sender<bool>,
 }
 
 impl ProgressUpdates {
@@ -150,12 +150,37 @@ impl PairingOperation {
         path: PathBuf,
         receive: impl Fn(Sms) + Send + Sync + 'static,
     ) -> Self {
-        Self::spawn_worker(
+        worker::spawn(
             connect,
-            || {},
+            Arc::new(|| {}),
             Some(RegistrationStore::new(path)),
             PairingStart::Registered,
-            SmsReceiver::Observe(Arc::new(receive)),
+            Arc::new(move |message| receive(message.original.into())),
+            None,
+            || Some(0),
+        )
+    }
+
+    pub fn start_on(
+        core: &Arc<Core>,
+        unlocked_epoch: fn() -> Option<u64>,
+        connect: impl FnOnce() -> Option<Service> + Send + 'static,
+        start: PairingStart,
+    ) -> Self {
+        let progress = core.commands.clone();
+        let receiver = core.commands.clone();
+        worker::spawn(
+            connect,
+            Arc::new(move || {
+                let _ = progress.submit(Command::Refresh);
+            }),
+            Some(RegistrationStore::from_storage(core.storage().clone())),
+            start,
+            Arc::new(move |message| {
+                let _ = receiver.submit(Command::Received(message));
+            }),
+            Some(core.clone()),
+            unlocked_epoch,
         )
     }
 
@@ -166,79 +191,18 @@ impl PairingOperation {
         start: PairingStart,
         notify_sms: fn(ReceivedSms),
     ) -> Self {
-        Self::spawn_worker(
+        worker::spawn(
             connect,
-            notify,
+            Arc::new(notify),
             store,
             start,
-            SmsReceiver::Popup(notify_sms),
+            Arc::new(notify_sms),
+            None,
+            #[cfg(windows)]
+            crate::platform::popup_epoch,
+            #[cfg(not(windows))]
+            || Some(0),
         )
-    }
-
-    fn spawn_worker(
-        connect: impl FnOnce() -> Option<Service> + Send + 'static,
-        notify: fn(),
-        store: Option<RegistrationStore>,
-        start: PairingStart,
-        notify_sms: SmsReceiver,
-    ) -> Self {
-        let (snapshot, progress) = watch::channel(PairingProgress::Preparing);
-        let (delivery_updates, delivery) = watch::channel(DeliveryStatus::Unregistered);
-        let (stop, stopping) = oneshot::channel();
-        let inbox = Arc::new(Mutex::new(Inbox::default()));
-        let updates = ProgressUpdates {
-            snapshot: snapshot.clone(),
-            delivery: delivery_updates,
-            notify,
-            inbox: Arc::clone(&inbox),
-            notify_sms,
-            delivery_capacity: Arc::new(Semaphore::new(super::delivery::MAX_PENDING_DELIVERIES)),
-        };
-        let window_store = store.clone();
-        let worker = thread::Builder::new()
-            .name("pairing".into())
-            .spawn(move || {
-                if let Some(reason) = store
-                    .as_ref()
-                    .and_then(|store| startup_status(start, store))
-                {
-                    updates.delivery_status(reason);
-                    return;
-                }
-                match (
-                    connect(),
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build(),
-                ) {
-                    (Some(service), Ok(runtime)) => {
-                        runtime.block_on(drive(
-                            &service,
-                            &updates,
-                            stopping,
-                            SystemTime::now,
-                            store.as_ref(),
-                            start,
-                        ));
-                    }
-                    _ => {
-                        updates.delivery_status(DeliveryStatus::Unconfigured);
-                        updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
-                    }
-                }
-            });
-        let worker = worker.ok().map(|worker| (stop, worker));
-        if worker.is_none() {
-            snapshot.send_replace(PairingProgress::Finished(PairingOutcome::CreateFailed));
-            notify();
-        }
-        Self {
-            progress,
-            delivery,
-            worker,
-            inbox,
-            store: window_store,
-        }
     }
 
     #[cfg(windows)]
@@ -270,6 +234,13 @@ impl PairingOperation {
 
     pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
         Some(Zeroizing::new(self.inbox.lock().ok()?.latest()?.to_owned()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn worker_finished(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(|(_, worker)| worker.is_finished())
     }
 
     pub fn shutdown(mut self) {

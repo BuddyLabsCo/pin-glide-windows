@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     io::{BufReader, Write},
     net::TcpListener,
     process::Command,
@@ -23,7 +22,7 @@ use slint::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
-use super::{PAIRING, PairingStage, PairingWindow, Service};
+use super::{PAIRING, PairingStage, PairingWindow};
 use crate::{
     service::{
         pairing_operation::tests::{
@@ -34,14 +33,6 @@ use crate::{
     startup_tests::select_test_backend,
     ui::{self, WELCOME},
 };
-
-thread_local! {
-    static SERVICES: RefCell<Vec<Service>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(super) fn connect() -> Option<Service> {
-    SERVICES.with_borrow_mut(Vec::pop)
-}
 
 enum Step {
     FirstQr,
@@ -58,6 +49,10 @@ enum Step {
 fn closes_reopens_and_refreshes_the_pairing_view() {
     const CHILD: &str = "PIN_GLIDE_PAIRING_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::Builder::new()
+            .prefix("PinGlideTest-")
+            .tempdir()
+            .unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -65,6 +60,7 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
                 "--ignored",
             ])
             .env(CHILD, "1")
+            .env("PINGLIDE_TEST_DIRECTORY", directory.path())
             .status()
             .unwrap();
         assert!(
@@ -75,9 +71,8 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
     }
     select_test_backend().unwrap();
     let (listener, origin) = listen("localhost");
-    SERVICES.with_borrow_mut(|services| {
-        services.extend((0..2).map(|_| local_service(&listener, &origin, true)));
-    });
+    let service = local_service(&listener, &origin, true);
+    let process = crate::application::Process::start(Some(service)).unwrap();
     let created = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = mpsc::channel();
     let fixture = desktop_sessions(listener, Arc::clone(&created), stopped);
@@ -99,7 +94,7 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
     });
     slint::run_event_loop_until_quit().unwrap();
     timer.stop();
-    ui::close();
+    drop(process);
     stop.send(()).unwrap();
     fixture.join().unwrap();
 }
@@ -172,7 +167,7 @@ fn desktop_sessions(
             let mut creation = BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
             assert_eq!(
                 read_request(&mut creation),
-                "POST /v1/pairing-sessions HTTP/1.1\r\n"
+                "POST /v2/pairing-sessions HTTP/1.1\r\n"
             );
             created.fetch_add(1, Ordering::SeqCst);
             let expiry = OffsetDateTime::now_utc() + Duration::from_secs(lifetime);
@@ -191,7 +186,7 @@ fn desktop_sessions(
             drop(creation);
             let mut socket = accept_events(
                 acceptor.accept(accept_loopback(&listener)).unwrap(),
-                &format!("/v1/pairing-sessions/{session}/events"),
+                &format!("/v2/pairing-sessions/{session}/events"),
             );
             send_state(&mut socket, state);
             let _ = socket.read();
@@ -200,7 +195,7 @@ fn desktop_sessions(
                     BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
                 assert_eq!(
                     read_request(&mut request),
-                    "DELETE /v1/pairing-sessions/session-2 HTTP/1.1\r\n"
+                    "DELETE /v2/pairing-sessions/session-2 HTTP/1.1\r\n"
                 );
                 request
                     .get_mut()
@@ -214,4 +209,122 @@ fn desktop_sessions(
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );
     })
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
+    use crate::{application::Process, fixture as peer};
+    peer::in_test_process(|_| {
+        select_test_backend().unwrap();
+        let (listener, service) = peer::listen();
+        let process = Process::start(Some(service)).unwrap();
+        super::resume_pairing().unwrap();
+        let tls = peer::acceptor();
+        let accept = || peer::accept(&tls, &listener);
+        let waiting = peer::snapshot("previous", "awaiting_authorization", 30);
+        peer::accept_creation(accept(), &waiting);
+        let mut events = peer::accept_events(accept(), "previous");
+        peer::send_state(&mut events, waiting);
+        events.close(None).unwrap();
+        let mut delete = BufReader::new(accept());
+        let (request, headers, _) = peer::read_request_parts(&mut delete);
+        assert_eq!(request, "DELETE /v2/pairing-sessions/previous HTTP/1.1\r\n");
+        peer::assert_bearer(&headers);
+
+        let started = Instant::now();
+        PAIRING
+            .with_borrow(|view| view.as_ref().unwrap().window.clone_strong())
+            .invoke_refresh();
+        let mut replacement = BufReader::new(accept());
+        assert_eq!(
+            read_request(&mut replacement),
+            "POST /v2/pairing-sessions HTTP/1.1\r\n"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "refresh waited for DELETE"
+        );
+
+        let (exited, exit) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let result = exit.recv_timeout(Duration::from_millis(150));
+            peer::no_content(delete.get_mut());
+            assert_eq!(result, Err(mpsc::RecvTimeoutError::Timeout));
+            exit.recv_timeout(Duration::from_secs(3)).unwrap();
+        });
+        drop(process);
+        exited.send(()).unwrap();
+        server.join().unwrap();
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
+    use crate::{
+        application::Process, fixture::*, registration_fixture::register,
+        service::PairingOperation, startup_tests::wait_for, storage::RegistrationStore,
+    };
+    use slint::{ComponentHandle, Model};
+    use std::fs;
+    in_test_process(|directory| {
+        select_test_backend().unwrap();
+        let process_path = register(directory, "Phone B");
+        let mut other: serde_json::Value =
+            serde_json::from_slice(&fs::read(&process_path).unwrap()).unwrap();
+        let store = RegistrationStore::new(process_path.clone());
+        other["receiver_id"] = json!("receiver-B");
+        other["protected_receiver_token"] = json!(store.protect_token("token-B").unwrap());
+        fs::write(&process_path, other.to_string()).unwrap();
+        let (process_listener, process_service) = crate::fixture::listen();
+        process_listener.set_nonblocking(true).unwrap();
+        let _process = Process::start(Some(process_service)).unwrap();
+        let explicit = tempfile::tempdir().unwrap();
+        let (listener, service) = crate::fixture::listen();
+        let path = crate::registration_fixture::issued(explicit.path(), &listener);
+        let pairing = ui::open_pairing(false, move |notify, start| {
+            let service = service.clone();
+            PairingOperation::start_with_registration(
+                move || Some(service),
+                notify,
+                path.clone(),
+                start,
+            )
+        })
+        .unwrap();
+        let tls = crate::fixture::acceptor();
+        let _delivery = accept_delivery(accept(&tls, &listener));
+        wait_for(
+            || {
+                ui::refresh_progress();
+                pairing.get_stage() == crate::PairingStage::Completed
+            },
+            "explicit receiver did not complete enrollment",
+        );
+        pairing.set_sender_name("Phone A".into());
+        pairing.invoke_finish_naming();
+        ui::open();
+        let main = ui::MAIN.with_borrow(|main| main.as_ref().unwrap().0.clone_strong());
+        assert_eq!(
+            main.get_sender_devices().row_data(0).unwrap().name,
+            "Phone A"
+        );
+        main.invoke_open_pairing();
+        let mut creation = std::io::BufReader::new(accept(&tls, &listener));
+        let (request, headers, body) = read_request_parts(&mut creation);
+        assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+        assert!(headers.iter().any(|header| {
+            header
+                .trim()
+                .eq_ignore_ascii_case(&format!("Authorization: Bearer {RECEIVER_TOKEN}"))
+        }));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"mode":"add_sender","receiverId":"receiver-1"})
+        );
+        assert!(
+            matches!(process_listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+    });
 }

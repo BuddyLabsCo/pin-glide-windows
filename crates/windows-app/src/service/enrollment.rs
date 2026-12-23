@@ -6,7 +6,6 @@ use pin_glide_http::{
 };
 use receiver_core::pairing::{EnrollmentAction, EnrollmentEvent};
 use reqwest::StatusCode;
-use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use super::{
@@ -19,7 +18,7 @@ pub(super) async fn finish_enrollment(
     service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
-    mut stopping: oneshot::Receiver<()>,
+    mut stopping: impl Future + Unpin,
     session: Option<&PairingSession>,
 ) {
     let outcome = tokio::select! {
@@ -48,7 +47,7 @@ async fn issue_credential(
     let mut pending = match session {
         Some(session) => {
             updates.publish(PairingProgress::CredentialReady);
-            let pending = start(service, session)?;
+            let pending = start(service, store, session)?;
             store
                 .save_enrollment(&pending)
                 .map_err(|_| PairingOutcome::Failed)?;
@@ -82,7 +81,7 @@ async fn issue_credential(
                         .save_enrollment(&pending)
                         .map_err(|_| PairingOutcome::Failed)?;
                 }
-                event = redeem(service, &pending, attempt).await?;
+                event = redeem(service, store, &pending, attempt).await?;
             }
             EnrollmentAction::Connect(phase) => {
                 pending.phase = phase;
@@ -107,7 +106,7 @@ async fn connect_and_promote(
 ) {
     updates.publish(PairingProgress::Connecting);
     let result = async {
-        let token = pending.token().map_err(|_| PairingOutcome::Failed)?;
+        let token = pending.token(store).map_err(|_| PairingOutcome::Failed)?;
         let mut receiver = Reconnect::new(service, &token, &pending.receiver_id, updates);
         let connection = match receiver.open(true).await {
             Ok(connection) => connection,
@@ -128,11 +127,15 @@ async fn connect_and_promote(
     }
 }
 
-fn start(service: &Service, session: &PairingSession) -> Result<Enrollment, PairingOutcome> {
+fn start(
+    service: &Service,
+    store: &RegistrationStore,
+    session: &PairingSession,
+) -> Result<Enrollment, PairingOutcome> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| PairingOutcome::Failed)?;
     let operation_id = format!("{:032x}", u128::from_be_bytes(bytes));
-    Enrollment::new(
+    Ok(Enrollment::new(
         service.config.base_path.clone(),
         session.session_id.clone(),
         session.receiver_id.clone(),
@@ -141,13 +144,15 @@ fn start(service: &Service, session: &PairingSession) -> Result<Enrollment, Pair
             .expires_at
             .min(session.pairing_token_expires_at)
             .into(),
-        &session.pairing_token,
-    )
-    .map_err(|_| PairingOutcome::Failed)
+        store
+            .protect_token(&session.pairing_token)
+            .map_err(|_| PairingOutcome::Failed)?,
+    ))
 }
 
 async fn redeem(
     service: &Service,
+    store: &RegistrationStore,
     pending: &Enrollment,
     attempt: i64,
 ) -> Result<EnrollmentEvent<Vec<u8>>, PairingOutcome> {
@@ -157,7 +162,7 @@ async fn redeem(
     {
         return Ok(EnrollmentEvent::Rejected);
     }
-    let Ok(token) = pending.token() else {
+    let Ok(token) = pending.token(store) else {
         return Ok(EnrollmentEvent::Rejected);
     };
     let request = RedeemRequest::new(attempt, pending.operation_id.clone());
@@ -166,7 +171,7 @@ async fn redeem(
     let response = config
         .client
         .post(format!(
-            "{}/v1/pairing-sessions/{session_id}/receiver-token",
+            "{}/v2/pairing-sessions/{session_id}/receiver-token",
             config.base_path
         ))
         .bearer_auth(token.as_str())
@@ -185,7 +190,8 @@ async fn redeem(
             if issued.receiver_id == pending.receiver_id && !issued.receiver_token.is_empty() =>
         {
             let token = Zeroizing::new(issued.receiver_token);
-            Enrollment::protect_token(&token)
+            store
+                .protect_token(&token)
                 .map(EnrollmentEvent::Issued)
                 .map_err(|_| PairingOutcome::Failed)
         }

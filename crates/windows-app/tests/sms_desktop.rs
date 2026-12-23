@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use std::{fs::File, io::Write, path::Path, ptr, sync::mpsc, thread, time::SystemTime};
+use std::{fs::File, io::Write, path::Path, ptr, sync::mpsc, thread};
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -139,7 +139,10 @@ async fn check_sample(inbox: &mut Inbox, sample: &Sample) {
         "sms-long" => 240,
         _ => 173,
     };
-    let message = deliver(inbox, sms, otp);
+    let message = Sms {
+        body: sms.clone(),
+        otp: otp.clone(),
+    };
     let popup = show_sms(message, SENDER_NAME.into(), true)
         .await
         .unwrap()
@@ -171,18 +174,16 @@ fn deliver(inbox: &mut Inbox, body: &str, otp: &str) -> Sms {
     let mut nonce = [0; 12];
     getrandom::fill(&mut nonce).unwrap();
     let plaintext = serde_json::json!({
-        "type": "verification_message", "smsText": body, "otp": otp,
-        "receivedAt": if otp == "newest-code" { "2100-01-01T00:00:00Z" } else { "2000-01-01T00:00:00Z" },
-    }).to_string();
+        "type": "verification_message", "smsText": body,
+        "receivedAt": if otp == "582913" { "2100-01-01T00:00:00Z" } else { "2000-01-01T00:00:00Z" },
+    })
+    .to_string();
     let ciphertext = Aes256Gcm::new((&key).into())
         .encrypt(&Nonce::from(nonce), plaintext.as_bytes())
         .unwrap();
-    inbox
+    let original = inbox
         .receive(
-            Arrival {
-                time: SystemTime::now(),
-                order: 1,
-            },
+            Arrival::capture(Some(0)),
             Envelope {
                 pairing_id: "pairing",
                 crypto_version: 1,
@@ -191,7 +192,12 @@ fn deliver(inbox: &mut Inbox, body: &str, otp: &str) -> Sms {
             },
             |_| Some(zeroize::Zeroizing::new(key)),
         )
-        .unwrap()
+        .unwrap();
+    inbox.record_code(&original, otp);
+    Sms {
+        body: original.body,
+        otp: otp.to_owned(),
+    }
 }
 
 async fn check_shell_behavior(window: &slint::Window) {
@@ -238,11 +244,11 @@ async fn check_copy(inbox: &mut Inbox, sms: &str, long_code: &str) {
         .unwrap()
         .unwrap();
     let window = popup.window();
-    deliver(inbox, "New SMS", "newest-code");
-    assert_eq!(inbox.latest(), Some("newest-code"));
+    deliver(inbox, "New SMS", "582913");
+    assert_eq!(inbox.latest(), Some("582913"));
     click(window, LogicalPosition::new(318.0, 60.0));
     assert_eq!(clipboard_text(), expected);
-    assert_eq!(inbox.latest(), Some("newest-code"));
+    assert_eq!(inbox.latest(), Some("582913"));
     assert!(!window.is_visible());
 }
 

@@ -97,7 +97,7 @@ fn packaged_reinstall_enrolls_only_after_explicit_start() {
     let service = thread::spawn(move || {
         let mut connection = BufReader::new(fixture::accept(&fixture::acceptor(), &listener));
         let (request, headers, body) = fixture::read_request_parts(&mut connection);
-        assert_eq!(request, "POST /v1/pairing-sessions HTTP/1.1\r\n");
+        assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
         assert!(headers.iter().all(|header| {
             !header
                 .split_once(':')

@@ -1,6 +1,6 @@
 [package]
 name = "pin-glide-http"
-version = "1.0.2"
+version = "1.0.4"
 authors = ["OpenAPI Generator team and contributors"]
 description = "The Pin Glide service HTTP surface. Whole-request failures carry an RFC 9457 problem detail with a stable machine-readable code; credentials belong in the Authorization header, never in a URL."
 # Override this license by providing a License Object in the OpenAPI.

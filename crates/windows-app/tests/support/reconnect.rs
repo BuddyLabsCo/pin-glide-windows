@@ -55,7 +55,7 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         let mut socket = accept_delivery(accept(&acceptor(), &listener));
         send_event(
             &mut socket,
-            json!({"type":"pairing_removed","version":1,"pairingId":"pairing-1","senderId":"sender-1"}),
+            json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}),
         );
         socket.send(Message::Ping(vec![23].into())).unwrap();
         assert_eq!(socket.read().unwrap(), Message::Pong(vec![23].into()));
@@ -63,7 +63,7 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         revoking.recv_timeout(Duration::from_secs(8)).unwrap();
         send_event(
             &mut socket,
-            json!({"type":"device_revoked","version":1,"receiverId":"receiver-1"}),
+            json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
         );
         assert_peer_left(&mut socket);
         let retry_limit = Instant::now() + Duration::from_secs(2);
@@ -166,7 +166,7 @@ fn unusable_local_credentials_require_explicit_replacement_and_keep_the_old_pair
         let server = thread::spawn(move || {
             let mut connection = BufReader::new(accept(&acceptor(), &listener));
             let (request, headers, body) = read_request_parts(&mut connection);
-            assert_eq!(request, "POST /v1/pairing-sessions HTTP/1.1\r\n");
+            assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
             assert!(
                 !headers
                     .iter()
@@ -294,7 +294,7 @@ fn promotes_the_issued_credential_on_restart_after_the_pairing_deadline() {
 pub(super) fn reject_occupied_slot(connection: Connection) {
     let mut occupied = BufReader::new(connection);
     let (request, headers, _) = read_request_parts(&mut occupied);
-    assert_eq!(request, "GET /v1/receiver/events HTTP/1.1\r\n");
+    assert_eq!(request, "GET /v2/receiver/events HTTP/1.1\r\n");
     assert!(headers.iter().any(|header| {
         header
             .trim()

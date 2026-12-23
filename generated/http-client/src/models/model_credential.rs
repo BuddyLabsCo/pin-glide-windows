@@ -13,10 +13,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelCredential {
-    /// The one configuration snapshot this credential belongs to
     #[serde(rename = "configuration")]
     pub configuration: Box<models::ModelConfiguration>,
-    /// Temporary provider credential the Sender calls Bailian with directly
     #[serde(rename = "credential")]
     pub credential: Box<models::ModelProviderKey>,
 }

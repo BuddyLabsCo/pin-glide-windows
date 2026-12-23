@@ -31,6 +31,14 @@ pub enum DeleteSelfPairingSuccess {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed successes of method [`get_receiver_pairings`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetReceiverPairingsSuccess {
+    Status200(models::ReceiverPairingList),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed successes of method [`get_self_receivers`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -106,6 +114,16 @@ pub enum DeleteSelfPairingError {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed errors of method [`get_receiver_pairings`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetReceiverPairingsError {
+    Status401(models::Problem),
+    Status500(models::Problem),
+    Status503(models::Problem),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`get_self_receivers`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -134,14 +152,13 @@ pub enum PatchSelfPairingError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PostPairingSessionAuthorizeError {
+    Status400(models::Problem),
     Status401(models::Problem),
-    Status403(models::Problem),
     Status404(models::Problem),
     Status409(models::Problem),
     Status410(models::Problem),
     Status422(models::Problem),
     Status500(models::Problem),
-    Status502(models::Problem),
     Status503(models::Problem),
     UnknownValue(serde_json::Value),
 }
@@ -191,7 +208,7 @@ pub async fn delete_pairing_session(configuration: &configuration::Configuration
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_id = id;
 
-    let uri_str = format!("{}/v1/pairing-sessions/{id}", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/pairing-sessions/{id}", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::DELETE, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -222,7 +239,7 @@ pub async fn delete_self_pairing(configuration: &configuration::Configuration, i
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_id = id;
 
-    let uri_str = format!("{}/v1/self/pairings/{id}", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/self/pairings/{id}", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::DELETE, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -248,10 +265,39 @@ pub async fn delete_self_pairing(configuration: &configuration::Configuration, i
     }
 }
 
+/// Returns a complete snapshot for the Receiver identified by its current bearer credential R, even when it is offline. Pending replacements leave the current Pairing visible until they commit. Presenting R consumes any outstanding issuance grant for that credential. Only a successful response establishes which Pairings are absent. Responses use Cache-Control: no-store. An absent credential returns 401 credential_missing. An unusable or wrongly scoped credential returns 401 credential_invalid. Storage failures return 503 service_unavailable.
+pub async fn get_receiver_pairings(configuration: &configuration::Configuration, ) -> Result<ResponseContent<GetReceiverPairingsSuccess>, Error<GetReceiverPairingsError>> {
+
+    let uri_str = format!("{}/v2/receiver/pairings", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        let entity: Option<GetReceiverPairingsSuccess> = serde_json::from_str(&content).ok();
+        Ok(ResponseContent { status, content, entity })
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<GetReceiverPairingsError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
 /// Returns every active association the authenticated Sender owns: the Receiver it forwards to, the Pairing ID both clients stored the Pairing key under, the Sender's own alias, and the Receiver's current presence with the time that state last changed. Only this Sender's own associations appear: another Sender sharing the same Receiver is invisible here, and a pending reservation appears only as its Pairing Session. Management authority is required, so an upload, Receiver or restricted pairing credential authorizes nothing here. Failures report 401 for an absent or unusable management credential, 409 device_registration_revoked for a permanently closed Sender registration, or 503 service_unavailable.
 pub async fn get_self_receivers(configuration: &configuration::Configuration, ) -> Result<ResponseContent<GetSelfReceiversSuccess>, Error<GetSelfReceiversError>> {
 
-    let uri_str = format!("{}/v1/self/receivers", configuration.base_path);
+    let uri_str = format!("{}/v2/self/receivers", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -283,7 +329,7 @@ pub async fn patch_self_pairing(configuration: &configuration::Configuration, id
     let p_path_id = id;
     let p_body_pairing_alias = pairing_alias;
 
-    let uri_str = format!("{}/v1/self/pairings/{id}", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/self/pairings/{id}", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::PATCH, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -310,13 +356,13 @@ pub async fn patch_self_pairing(configuration: &configuration::Configuration, id
     }
 }
 
-/// Fixes the claiming Sender for a session and reserves binding capacity for a new distinct Receiver. A repeated claim by the same Sender returns the same session; another Sender receives 409 pairing_session_claimed. recover_receiver additionally requires exactly one fresh WeChat or QQ proof of the Account that owns the Receiver, which approves one replacement of that Receiver's credential for every Sender that shares it: the approving owner is told that this interrupts the Receiver's current delivery connection. Sending both proof fields is rejected. Failures report 401 for an unusable management credential, 401 wechat_authorization_invalid or qq_authorization_invalid for proof the provider refuses, 403 fresh_identity_required for absent or foreign recovery proof, 404 resource_not_found, 409 device_registration_revoked, receiver_limit_reached or pairing_session_claimed, 410 pairing_session_expired or pairing_session_closed, 422 validation_failed for conflicting proof fields, 502 identity_provider_error, or 503 service_unavailable.
+/// Fixes the claiming Sender for a session and reserves binding capacity for a new distinct Receiver. A repeated association claim by the same Sender returns the session. Another Sender receives 409 pairing_session_claimed. For recover_receiver, first confirm that replacement interrupts this shared Receiver's delivery connection. Obtain an owner challenge bound to the Receiver and this Pairing Session, and submit its contextId and signed Casdoor idToken with fresh auth_time. The Service checks current Account status and consumes the proof and supersedes older grants atomically with the claim. Current Receiver access continues until redemption. HTTP 200 returns the Pairing Session without renewing Sender credentials or returning R. Failures report 401 for unusable M or an invalid, expired, missing or reused recovery proof, 404 resource_not_found, 409 device_registration_revoked, receiver_limit_reached or pairing_session_claimed, 410 pairing_session_expired or pairing_session_closed, or 503 service_unavailable.
 pub async fn post_pairing_session_authorize(configuration: &configuration::Configuration, id: &str, authorize_request: models::AuthorizeRequest) -> Result<ResponseContent<PostPairingSessionAuthorizeSuccess>, Error<PostPairingSessionAuthorizeError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_id = id;
     let p_body_authorize_request = authorize_request;
 
-    let uri_str = format!("{}/v1/pairing-sessions/{id}/authorize", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/pairing-sessions/{id}/authorize", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -349,7 +395,7 @@ pub async fn post_pairing_session_complete(configuration: &configuration::Config
     let p_path_id = id;
     let p_body_complete_request = complete_request;
 
-    let uri_str = format!("{}/v1/pairing-sessions/{id}/complete", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/pairing-sessions/{id}/complete", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -376,13 +422,13 @@ pub async fn post_pairing_session_complete(configuration: &configuration::Config
     }
 }
 
-/// Redeems one session's credential grant for the Receiver side and returns the long-lived Receiver credential to that holder only, as a no-store response. The session's one issuance operation orders the request by operationId and attempt: an equal or lower attempt and any competing operation are superseded, while the one higher attempt may replace a credential no one has proved possession of yet, so a lost response costs at most one retransmission. Once the credential proves possession, redemption can no longer rotate it. An add_sender session returns mode_forbids_credential_issue without touching credentials. The credential is stored as a digest only and never reaches the Sender, the QR or a session view. Redeeming a recover_receiver session replaces the credential of that shared Receiver for every Sender: it supersedes the grants of older sessions for the same Receiver, revokes the credential it replaces and ends that generation's reserved and active delivery connections before the replacement is handed out, so a delayed older issuance, an old redemption or a handshake already committing cannot revive the superseded access. Failures report 401 for an unusable restricted credential, 409 operation_superseded, pairing_not_ready or mode_forbids_credential_issue, 410 pairing_session_closed, 422 validation_failed, or 503 service_unavailable.
+/// Redeems one session's credential grant for the Receiver side and returns the long-lived Receiver credential to that holder only, as a no-store response. The session's one issuance operation orders the request by operationId and attempt: an equal or lower attempt and any competing operation are superseded, while the one higher attempt may replace a credential no one has proved possession of yet, so a lost response costs at most one retransmission. Once the credential proves possession, redemption can no longer rotate it. An add_sender session returns mode_forbids_credential_issue without touching credentials. The credential is stored as a digest only and never reaches the Sender, the QR or a session view. Redeeming a recover_receiver session replaces the credential of that shared Receiver for every Sender: it revokes the credential it replaces and ends that generation's reserved and active delivery connections before the replacement is handed out, so a delayed older issuance, an old redemption or a handshake already committing cannot revive the superseded access. Failures report 401 for an unusable restricted credential, 409 operation_superseded, pairing_not_ready or mode_forbids_credential_issue, 410 pairing_session_closed, 422 validation_failed, or 503 service_unavailable.
 pub async fn post_pairing_session_receiver_token(configuration: &configuration::Configuration, id: &str, redeem_request: models::RedeemRequest) -> Result<ResponseContent<PostPairingSessionReceiverTokenSuccess>, Error<PostPairingSessionReceiverTokenError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_id = id;
     let p_body_redeem_request = redeem_request;
 
-    let uri_str = format!("{}/v1/pairing-sessions/{id}/receiver-token", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/pairing-sessions/{id}/receiver-token", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -409,12 +455,12 @@ pub async fn post_pairing_session_receiver_token(configuration: &configuration::
     }
 }
 
-/// Creates one mode-fixed session that lives five minutes and hands its restricted credential only to the Receiver-side peer. new_receiver allocates a Receiver. add_sender attaches one more Sender to the Receiver named by receiverId and authenticates with that Receiver's own current credential in the Authorization header; presenting it proves possession and consumes any issuance grant still outstanding, and it authorizes no other Receiver. recover_receiver acts on an existing Receiver and takes no credential at creation. The Sender that approves the session supplies its own authority when it claims the session. Failures report 401 credential_missing or credential_invalid for add_sender, 404 resource_not_found for a Receiver the credential does not authenticate, 422 validation_failed for a mode and target that do not match, or 503 service_unavailable.
+/// Creates one mode-fixed session that lives five minutes and hands its restricted credential only to the Receiver-side peer. new_receiver allocates a Receiver. add_sender attaches one more Sender to the Receiver named by receiverId and authenticates with that Receiver's own current credential in the Authorization header; presenting it proves possession and consumes any issuance grant still outstanding, and it authorizes no other Receiver. recover_receiver acts on an existing Receiver and takes no credential at creation. The Sender that approves the session supplies its own authority when it claims the session. Failures report 401 credential_missing or credential_invalid for add_sender, 404 resource_not_found for an unavailable Receiver, 422 validation_failed for a mode and target that do not match, or 503 service_unavailable.
 pub async fn post_pairing_sessions(configuration: &configuration::Configuration, create_request: models::CreateRequest) -> Result<ResponseContent<PostPairingSessionsSuccess>, Error<PostPairingSessionsError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_create_request = create_request;
 
-    let uri_str = format!("{}/v1/pairing-sessions", configuration.base_path);
+    let uri_str = format!("{}/v2/pairing-sessions", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {

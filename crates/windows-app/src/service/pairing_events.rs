@@ -18,7 +18,7 @@ use super::{
     PairingSession, Service, SessionState, pairing_session_view, pairing_snapshot::Snapshot,
 };
 
-const PROTOCOL: &str = "pin-glide.v1";
+const PROTOCOL: &str = "pin-glide.v2";
 pub(super) type Socket = WebSocketStream<reqwest::Upgraded>;
 
 pub(super) struct PairingEvents {
@@ -56,7 +56,7 @@ impl Service {
         let session_id = pin_glide_http::apis::urlencode(&session.session_id);
         let socket = self
             .websocket(
-                &format!("/v1/pairing-sessions/{session_id}/events"),
+                &format!("/v2/pairing-sessions/{session_id}/events"),
                 &session.pairing_token,
             )
             .await?;
@@ -123,8 +123,10 @@ fn verify_upgrade(response: &Response, key: &str) -> Result<(), PairingEventErro
             .get(header::SEC_WEBSOCKET_ACCEPT)
             .is_some_and(|value| value == accept.as_str())
         || !headers
-            .get(header::SEC_WEBSOCKET_PROTOCOL)
-            .is_some_and(|value| value == PROTOCOL)
+            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .map(|value| value.as_bytes())
+            .eq([PROTOCOL.as_bytes()])
         || headers.contains_key(header::SEC_WEBSOCKET_EXTENSIONS)
     {
         return Err(PairingEventError::Protocol);
@@ -183,7 +185,7 @@ impl PairingEvents {
 
     pub async fn send_relay(&mut self, payload: String) -> Result<(), PairingEventError> {
         let frame = PairingRelayIn {
-            version: 1,
+            version: 2,
             reserved_type: "pairing_relay".into(),
             session_id: self.session_id.clone(),
             payload,
@@ -207,7 +209,7 @@ impl PairingEvents {
 
     fn parse(&self, text: &str) -> Result<PairingEvent, PairingEventError> {
         let event: Value = serde_json::from_str(text).map_err(|_| PairingEventError::Protocol)?;
-        if event["version"].as_i64() != Some(1) {
+        if event["version"].as_i64() != Some(2) {
             return Err(PairingEventError::Protocol);
         }
         match event["type"].as_str() {

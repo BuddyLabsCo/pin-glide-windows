@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore, protect,
-    registration_writer, remove_file_if_present, replace_json, unprotect,
+    ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore, registration_writer,
+    remove_file_if_present, replace_json,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -27,29 +27,25 @@ impl Enrollment {
         receiver_id: String,
         operation_id: String,
         expires_at: SystemTime,
-        pairing_token: &str,
-    ) -> io::Result<Self> {
-        Ok(Self {
+        protected_token: Vec<u8>,
+    ) -> Self {
+        Self {
             origin,
             session_id,
             receiver_id,
             operation_id,
             expires_at,
-            phase: EnrollmentPhase::Attempt0(protect(pairing_token.as_bytes())?),
-        })
+            phase: EnrollmentPhase::Attempt0(protected_token),
+        }
     }
 
-    pub(crate) fn token(&self) -> io::Result<Zeroizing<String>> {
+    pub(crate) fn token(&self, store: &RegistrationStore) -> io::Result<Zeroizing<String>> {
         let (EnrollmentPhase::Attempt0(blob)
         | EnrollmentPhase::Attempt1(blob)
         | EnrollmentPhase::Issued(blob)) = &self.phase;
-        let bytes = unprotect(blob)?;
+        let bytes = (store.storage.unprotect)(blob)?;
         let token = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
         Ok(Zeroizing::new(token.to_owned()))
-    }
-
-    pub(crate) fn protect_token(token: &str) -> io::Result<Vec<u8>> {
-        protect(token.as_bytes())
     }
 
     fn matches(&self, pairing: &ProvisionalPairing) -> bool {
@@ -58,6 +54,10 @@ impl Enrollment {
 }
 
 impl RegistrationStore {
+    pub(crate) fn protect_token(&self, token: &str) -> io::Result<Vec<u8>> {
+        (self.storage.protect)(token.as_bytes())
+    }
+
     pub(super) fn enrollment_path(&self) -> std::path::PathBuf {
         self.path.with_extension("pending.json")
     }

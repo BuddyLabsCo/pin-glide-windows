@@ -75,14 +75,27 @@ jobs:
           key: portable-core-debug-${{ hashFiles('Cargo.toml', 'scripts/quality/check.mjs') }}
           cache-bin: "false"
           cache-workspace-crates: "false"
-      - name: Check and test the core
+      - name: Compile and lint the standalone core
         run: node scripts/quality/check.mjs core
 
   contracts:
     name: Service contracts
     needs: quality
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.quality.outputs.contracts == 'true' }}
-    uses: ./.github/workflows/contracts.yml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.18.0"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci --prefix scripts/contracts --ignore-scripts
+      - run: node scripts/contracts/generate.mjs --check
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   build:
     name: Windows
@@ -115,6 +128,8 @@ jobs:
         run: node scripts/quality/check.mjs lint
       - name: Link Debug Windows application
         run: node scripts/quality/check.mjs build
+      - name: Test Receiver Core
+        run: cargo test --locked -p receiver-core
       - name: Test Windows and both Service transport modes
         run: node scripts/quality/check.mjs service
       - name: Link Release Windows application

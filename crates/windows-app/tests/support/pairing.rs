@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::{
 };
 use windows_app::service::Service;
 
-mod socket;
+pub(crate) mod socket;
 use socket::accept_socket;
 pub use socket::read_request_parts;
 
@@ -25,11 +25,56 @@ pub use socket::read_request_parts;
 mod sender;
 pub use sender::{decode_pixels, sender_handshake};
 #[path = "tls.rs"]
-mod tls;
+pub(crate) mod tls;
 pub use tls::acceptor;
 
 pub type Connection = TlsStream<TcpStream>;
 pub type Socket = WebSocket<Connection>;
+
+#[cfg(debug_assertions)]
+pub fn in_test_process(run: impl FnOnce(&std::path::Path)) {
+    run_isolated(|command| command.status().unwrap(), run);
+}
+
+#[cfg(debug_assertions)]
+pub fn run_isolated(
+    launch: impl FnOnce(&mut std::process::Command) -> std::process::ExitStatus,
+    run: impl FnOnce(&std::path::Path),
+) {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var("PINGLIDE_ISOLATED_TEST").as_deref() == Ok(name) {
+        let directory = std::env::var_os("PINGLIDE_TEST_DIRECTORY").unwrap();
+        return run(std::path::Path::new(&directory));
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("PinGlideTest-")
+        .tempdir()
+        .unwrap();
+    let status = launch(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("PINGLIDE_ISOLATED_TEST", name)
+            .env("PINGLIDE_TEST_DIRECTORY", directory.path()),
+    );
+    assert!(status.success(), "{name}");
+}
+
+pub fn assert_receipt(socket: &mut Socket, sender_id: &str, message_id: &str) {
+    let receipt: Value = loop {
+        match socket.read().unwrap() {
+            Message::Text(text) => break serde_json::from_str(&text).unwrap(),
+            Message::Ping(_) => socket.flush().unwrap(),
+            frame => panic!("unexpected fixture frame: {frame:?}"),
+        }
+    };
+    assert_eq!(
+        receipt,
+        json!({
+            "type": "receipt", "version": 2, "senderId": sender_id, "messageId": message_id,
+        })
+    );
+}
 
 pub fn send_authenticated_delivery(
     socket: &mut Socket,
@@ -47,7 +92,7 @@ pub fn send_authenticated_delivery(
     send_event(
         socket,
         json!({
-            "type":"delivery", "version":1, "receiverId":"receiver-1",
+            "type":"delivery", "version":2, "receiverId":"receiver-1",
             "senderId":sender_id, "pairingId":pairing_id,
             "messageId":message_id, "cryptoVersion":1,
             "nonce":STANDARD.encode(nonce), "ciphertext":STANDARD.encode(ciphertext),
@@ -106,7 +151,7 @@ pub fn accept_completion(connection: Connection, session_id: &str) -> BufReader<
     let (request, headers, body) = read_request_parts(&mut stream);
     assert_eq!(
         request,
-        format!("POST /v1/pairing-sessions/{session_id}/complete HTTP/1.1\r\n")
+        format!("POST /v2/pairing-sessions/{session_id}/complete HTTP/1.1\r\n")
     );
     assert_bearer(&headers);
     assert_eq!(
@@ -142,7 +187,7 @@ pub fn assert_delete(stream: Connection, session: &str) {
     let (request, headers, _) = read_request_parts(&mut stream);
     assert_eq!(
         request,
-        format!("DELETE /v1/pairing-sessions/{session} HTTP/1.1\r\n")
+        format!("DELETE /v2/pairing-sessions/{session} HTTP/1.1\r\n")
     );
     assert_bearer(&headers);
     no_content(stream.get_mut());
@@ -151,7 +196,7 @@ pub fn assert_delete(stream: Connection, session: &str) {
 pub fn accept_creation(connection: Connection, snapshot: &Value) {
     let mut stream = BufReader::new(connection);
     let (request, _, _) = read_request_parts(&mut stream);
-    assert_eq!(request, "POST /v1/pairing-sessions HTTP/1.1\r\n");
+    assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
     write_response(
         stream.get_mut(),
         "201 Created",
@@ -166,13 +211,13 @@ pub fn accept_creation(connection: Connection, snapshot: &Value) {
 pub fn accept_events(connection: Connection, session: &str) -> Socket {
     accept_socket(
         connection,
-        &format!("/v1/pairing-sessions/{session}/events"),
+        &format!("/v2/pairing-sessions/{session}/events"),
         TOKEN,
     )
 }
 
 pub fn accept_delivery(connection: Connection) -> Socket {
-    accept_socket(connection, "/v1/receiver/events", RECEIVER_TOKEN)
+    accept_socket(connection, "/v2/receiver/events", RECEIVER_TOKEN)
 }
 
 pub fn snapshot(session: &str, state: &str, lifetime: u64) -> Value {
@@ -198,7 +243,7 @@ pub fn claim(mut snapshot: Value) -> Value {
 pub fn send_state(socket: &mut Socket, snapshot: impl std::borrow::Borrow<Value>) {
     send_event(
         socket,
-        json!({"type":"pairing_state","version":1,"session":snapshot.borrow()}),
+        json!({"type":"pairing_state","version":2,"session":snapshot.borrow()}),
     );
 }
 

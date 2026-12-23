@@ -24,11 +24,11 @@ mod pairing_events;
 pub(crate) mod pairing_operation;
 mod pairing_snapshot;
 mod reconnect;
-#[cfg(windows)]
-pub(crate) use delivery::{PopupSource, ReceivedSms};
 pub use pairing_operation::{PairingOperation, PairingProgress, PairingStart};
+pub use receiver_core::DeliveryStatus;
+#[cfg(windows)]
+pub(crate) use receiver_core::delivery::{PopupSource, ReceivedSms};
 pub use receiver_core::pairing::{PairingOutcome, SessionState};
-pub use reconnect::DeliveryStatus;
 #[cfg(windows)]
 pub(crate) use reconnect::{connectivity_improved, power_changed};
 

@@ -17,6 +17,7 @@ mod support;
 
 use std::{fs, io::BufReader, path::PathBuf, sync::mpsc, time::Duration};
 
+use receiver_core::Core;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
@@ -149,12 +150,14 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
     let (finished, terminal) = mpsc::channel();
     let (service, server) =
         confirmation_service(qr, path.clone(), scenario, attempt_sent, terminal);
+    let storage = windows_app::platform_storage(directory.path().to_owned());
+    let core = std::sync::Arc::new(Core::start(storage, true, || {}).unwrap());
     let start = || {
         let service = service.clone();
-        PairingOperation::start_with_registration(
+        PairingOperation::start_on(
+            &core,
+            || Some(7),
             move || Some(service),
-            || {},
-            path.clone(),
             PairingStart::ResumePending,
         )
     };
@@ -185,33 +188,17 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
         assert_rejection_preserves_registration(&path, &active);
     }
     server.join().unwrap();
-    assert_latest_delivery(&operation, scenario, &path);
-    operation.shutdown();
-}
-
-fn assert_latest_delivery(
-    operation: &PairingOperation,
-    scenario: Scenario,
-    path: &std::path::Path,
-) {
     if matches!(
         scenario,
-        Scenario::Ready | Scenario::Occupied | Scenario::ResumeUncertain
+        Scenario::Ready
+            | Scenario::Occupied
+            | Scenario::ResumeUncertain
+            | Scenario::MalformedRegistration
     ) {
-        let log = path.with_file_name("delivery-rejections.log");
-        support::wait_for(
-            || fs::read(&log).is_ok_and(|diagnostics| diagnostics.ends_with(b"InvalidPlaintext\n")),
-            "the delivery worker did not finish processing the fixture messages",
-        );
-        assert_eq!(
-            operation.latest_otp().as_deref().map(String::as_str),
-            Some("A-482913")
-        );
-        assert_eq!(
-            fs::read(log).unwrap(),
-            b"InvalidEncoding\nInvalidEnvelope\nAuthenticationFailed\nInvalidPlaintext\n",
-        );
+        delivery::assert_original(&operation, &core, &path);
     }
+    core.stop();
+    operation.shutdown();
 }
 
 fn completed_pairing(pairing_id: &str) -> PairingOutcome {
@@ -385,7 +372,7 @@ fn accept_redemption(
     let (request, headers, body) = read_request_parts(&mut redemption);
     assert_eq!(
         request,
-        "POST /v1/pairing-sessions/session-1/receiver-token HTTP/1.1\r\n"
+        "POST /v2/pairing-sessions/session-1/receiver-token HTTP/1.1\r\n"
     );
     assert_bearer(&headers);
     let body: Value = serde_json::from_slice(&body).unwrap();
@@ -447,7 +434,7 @@ fn exercise_enrollment(
         let mut connection = BufReader::new(connection);
         assert_eq!(
             read_request_parts(&mut connection).0,
-            "GET /v1/receiver/events HTTP/1.1\r\n"
+            "GET /v2/receiver/events HTTP/1.1\r\n"
         );
         write_response(
             connection.get_mut(),

@@ -79,13 +79,13 @@ fn exercise_add_sender(existing: bool) {
         claimed["receiverConfirmed"] = json!(true);
         write_response(completed.get_mut(), "200 OK", &claimed);
         for sequence in 1..=held {
-            deliver(&mut live, "new", "new", &new_key, &otp(sequence), sequence);
+            deliver(&mut live, "new", "new", &new_key, &body(sequence), sequence);
         }
         if existing {
             for sequence in held + 1..=held + 40 {
-                send_delivery(&mut live, "new", "new", &new_key, &otp(sequence), sequence);
+                send_delivery(&mut live, "new", "new", &new_key, &body(sequence), sequence);
             }
-            deliver(&mut live, "old", "old", &old_key, "123456", 21);
+            deliver(&mut live, "old", "old", &old_key, "Active Sender", 21);
         }
         release.recv_timeout(WAIT).unwrap();
         claimed["senderConfirmed"] = json!(true);
@@ -98,14 +98,14 @@ fn exercise_add_sender(existing: bool) {
             }))
             .unwrap();
         release.recv_timeout(WAIT).unwrap();
-        deliver(&mut live, "new", "new", &new_key, "987654", 90);
+        deliver(&mut live, "new", "new", &new_key, "New Sender", 90);
         (live, new_key)
     });
     let delivery_service = service.clone();
     let delivery = PairingOperation::start_receiving_with_registration(
         move || Some(delivery_service),
         path.clone(),
-        move |message| sms.send(message.otp).unwrap(),
+        move |message| sms.send(message.body).unwrap(),
     );
     connected
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -142,7 +142,7 @@ fn exercise_add_sender(existing: bool) {
             received
                 .recv_timeout(WAIT)
                 .expect("active Sender's SMS while pending buffer is full"),
-            "123456"
+            "Active Sender"
         );
     }
     assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
@@ -153,9 +153,9 @@ fn exercise_add_sender(existing: bool) {
     );
     advance.send(()).unwrap();
     for sequence in 1..=held {
-        assert_eq!(received.recv_timeout(WAIT).unwrap(), otp(sequence));
+        assert_eq!(received.recv_timeout(WAIT).unwrap(), body(sequence));
     }
-    assert_eq!(received.recv_timeout(WAIT).unwrap(), "987654");
+    assert_eq!(received.recv_timeout(WAIT).unwrap(), "New Sender");
     let (_live, new_key) = server.join().unwrap();
     assert_eq!(delivery.delivery_status(), DeliveryStatus::Ready);
     let stored: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -246,15 +246,15 @@ fn rejected_add_sender(duplicate: bool) {
                 .unwrap();
         }
         assert_delete(accept(&tls, &listener), "add-1");
-        deliver(&mut live, "old", "old", &old_key, "123456", 21);
+        deliver(&mut live, "old", "old", &old_key, "Active Sender", 21);
         live
     });
     let delivery_service = service.clone();
-    let delivery = PairingOperation::start_with_registration(
+    let (sms, received) = mpsc::channel();
+    let delivery = PairingOperation::start_receiving_with_registration(
         move || Some(delivery_service),
-        || {},
         path.clone(),
-        PairingStart::Registered,
+        move |message| sms.send(message.body).unwrap(),
     );
     wait_for(
         || delivery.delivery_status() == DeliveryStatus::Ready,
@@ -286,10 +286,8 @@ fn rejected_add_sender(duplicate: bool) {
         "rejected pairing succeeded",
     );
     let _live = server.join().unwrap();
-    wait_for(
-        || delivery.latest_otp().as_deref().map(String::as_str) == Some("123456"),
-        "old Sender stopped delivering or rejected Sender updated the inbox",
-    );
+    assert_eq!(received.recv_timeout(WAIT).unwrap(), "Active Sender");
+    assert!(delivery.latest_otp().is_none());
     add.shutdown();
     delivery.shutdown();
     assert_eq!(
@@ -301,7 +299,7 @@ fn rejected_add_sender(duplicate: bool) {
 fn accept_add_creation(connection: Connection) -> Value {
     let mut stream = BufReader::new(connection);
     let (request, headers, body) = read_request_parts(&mut stream);
-    assert_eq!(request, "POST /v1/pairing-sessions HTTP/1.1\r\n");
+    assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
     assert!(headers.iter().any(
         |header| header.split_once(':').is_some_and(|(name, value)| {
             name.eq_ignore_ascii_case("authorization")
@@ -326,16 +324,23 @@ fn accept_add_creation(connection: Connection) -> Value {
     initial
 }
 
-fn otp(sequence: u8) -> String {
-    format!("{sequence:06}")
+fn body(sequence: u8) -> String {
+    format!("Synthetic SMS {sequence}")
 }
 
-fn deliver(socket: &mut Socket, pairing: &str, sender: &str, key: &[u8; 32], otp: &str, nonce: u8) {
-    send_delivery(socket, pairing, sender, key, otp, nonce);
-    let receipt: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(
-        receipt,
-        json!({"type":"receipt", "version":1, "senderId":format!("{sender}-sender"), "messageId":format!("{sender}-{nonce}")})
+fn deliver(
+    socket: &mut Socket,
+    pairing: &str,
+    sender: &str,
+    key: &[u8; 32],
+    body: &str,
+    nonce: u8,
+) {
+    send_delivery(socket, pairing, sender, key, body, nonce);
+    assert_receipt(
+        socket,
+        &format!("{sender}-sender"),
+        &format!("{sender}-{nonce}"),
     );
 }
 
@@ -344,7 +349,7 @@ fn send_delivery(
     pairing: &str,
     sender: &str,
     key: &[u8; 32],
-    otp: &str,
+    body: &str,
     sequence: u8,
 ) {
     let received_at = if pairing == "new" {
@@ -352,7 +357,8 @@ fn send_delivery(
     } else {
         "2026-01-01T00:00:00Z"
     };
-    let plaintext = json!({"type":"verification_message", "smsText":"Synthetic SMS", "otp":otp, "receivedAt":received_at});
+    let plaintext =
+        json!({"type":"verification_message", "smsText":body, "receivedAt":received_at});
     send_authenticated_delivery(
         socket,
         &format!("{pairing}-pairing"),

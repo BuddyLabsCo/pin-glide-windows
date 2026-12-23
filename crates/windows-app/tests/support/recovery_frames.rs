@@ -103,7 +103,7 @@ pub(super) fn issue_replacement(
 pub(super) fn reject_first_upgrade(connection: Connection) {
     let mut connection = BufReader::new(connection);
     let (request, headers, _) = read_request_parts(&mut connection);
-    assert_eq!(request, "GET /v1/receiver/events HTTP/1.1\r\n");
+    assert_eq!(request, "GET /v2/receiver/events HTTP/1.1\r\n");
     assert!(headers.iter().any(|header| {
         header
             .trim()

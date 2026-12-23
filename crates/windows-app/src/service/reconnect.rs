@@ -19,21 +19,7 @@ mod tests;
 
 const BACKOFF: [u64; 6] = [1, 2, 4, 8, 16, 30];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryStatus {
-    Unregistered,
-    Connecting,
-    Ready,
-    Disconnected,
-    Occupied,
-    Protocol,
-    Heartbeat,
-    Suspended,
-    Credential,
-    MissingCredential,
-    Revoked,
-    Unconfigured,
-}
+use receiver_core::DeliveryStatus;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Connectivity {
@@ -132,12 +118,11 @@ impl<'a> Reconnect<'a> {
         store: &RegistrationStore,
         mut connection: DeliveryConnection,
     ) {
-        let mut order = 0;
         let authenticate = start_processing(store, self.updates, self.receiver_id.to_owned());
         loop {
             self.updates.delivery_status(DeliveryStatus::Ready);
             let loss = connection
-                .run(self.updates, &mut self.state, &mut order, &authenticate)
+                .run(self.updates, &mut self.state, &authenticate)
                 .await;
             self.updates.delivery_status(loss.status);
             if loss.status == DeliveryStatus::Revoked {

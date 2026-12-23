@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, future::poll_fn, pin::Pin, task::Poll, time::SystemTime};
+use std::{collections::VecDeque, future::poll_fn, pin::Pin, task::Poll};
 
 use futures_util::{Sink, SinkExt, Stream};
 use receiver_core::delivery::Arrival;
@@ -59,10 +59,9 @@ where
     pub(super) async fn run(
         &mut self,
         state: &mut watch::Receiver<Connectivity>,
-        order: &mut u64,
         authenticate: &mpsc::Sender<QueuedDelivery>,
     ) -> ConnectionLoss {
-        let status = self.drive(state, order, authenticate).await;
+        let status = self.drive(state, authenticate).await;
         let resume_failed = self.probe.is_some();
         if status == DeliveryStatus::Protocol && !resume_failed {
             let _ = timeout(
@@ -83,7 +82,6 @@ where
     async fn drive(
         &mut self,
         state: &mut watch::Receiver<Connectivity>,
-        order: &mut u64,
         authenticate: &mpsc::Sender<QueuedDelivery>,
     ) -> DeliveryStatus {
         let mut resumes = state.borrow().resumes;
@@ -135,7 +133,7 @@ where
                 event = timeout_at(deadline, self.next_event(capacity.is_some())) => event,
             };
             let result = match event {
-                Ok(SocketEvent::Incoming(frame)) => self.handle_frame(frame, order).await,
+                Ok(SocketEvent::Incoming(frame)) => self.handle_frame(frame).await,
                 Ok(SocketEvent::Outgoing(result, incoming)) => {
                     if let Some(mut incoming) = incoming {
                         let (queue, capacity) = capacity.take().expect("Receipt requires capacity");
@@ -172,15 +170,10 @@ where
     async fn handle_frame(
         &mut self,
         frame: Option<Result<Message, SocketError>>,
-        order: &mut u64,
     ) -> Result<(), DeliveryStatus> {
         match frame {
             Some(Ok(Message::Text(text))) => {
-                let arrival = Arrival {
-                    time: SystemTime::now(),
-                    order: *order,
-                };
-                *order += 1;
+                let arrival = Arrival::capture((self.updates.unlocked_epoch)());
                 let header: EventHeader =
                     serde_json::from_str(&text).map_err(|_| DeliveryStatus::Protocol)?;
                 if let Some(reply) = receipt(&header).map_err(|_| DeliveryStatus::Protocol)? {
@@ -208,8 +201,6 @@ where
                         text,
                         arrival,
                         hold_capacity,
-                        #[cfg(windows)]
-                        epoch: crate::platform::popup_epoch(),
                     };
                     self.outbound
                         .push_back((Message::text(reply), Some(incoming)));

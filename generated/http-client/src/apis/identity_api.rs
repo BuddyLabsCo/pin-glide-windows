@@ -31,6 +31,22 @@ pub enum GetSelfSendersSuccess {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed successes of method [`post_auth_login_complete`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PostAuthLoginCompleteSuccess {
+    Status200(models::CredentialBundle),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed successes of method [`post_auth_login_init`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PostAuthLoginInitSuccess {
+    Status200(models::LoginChallenge),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed successes of method [`post_auth_logout`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -39,11 +55,11 @@ pub enum PostAuthLogoutSuccess {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed successes of method [`post_auth_qq`]
+/// struct for typed successes of method [`post_auth_owner_init`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PostAuthQqSuccess {
-    Status200(models::CredentialBundle),
+pub enum PostAuthOwnerInitSuccess {
+    Status200(models::LoginChallenge),
     UnknownValue(serde_json::Value),
 }
 
@@ -55,11 +71,11 @@ pub enum PostAuthRefreshSuccess {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed successes of method [`post_auth_wechat`]
+/// struct for typed successes of method [`post_casdoor_webhook`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PostAuthWechatSuccess {
-    Status200(models::CredentialBundle),
+pub enum PostCasdoorWebhookSuccess {
+    Status200(),
     UnknownValue(serde_json::Value),
 }
 
@@ -93,6 +109,29 @@ pub enum GetSelfSendersError {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed errors of method [`post_auth_login_complete`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PostAuthLoginCompleteError {
+    Status400(models::Problem),
+    Status401(models::Problem),
+    Status404(models::Problem),
+    Status409(models::Problem),
+    Status422(models::Problem),
+    Status500(models::Problem),
+    Status503(models::Problem),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`post_auth_login_init`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PostAuthLoginInitError {
+    Status500(models::Problem),
+    Status503(models::Problem),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`post_auth_logout`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -106,17 +145,17 @@ pub enum PostAuthLogoutError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`post_auth_qq`]
+/// struct for typed errors of method [`post_auth_owner_init`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PostAuthQqError {
+pub enum PostAuthOwnerInitError {
     Status400(models::Problem),
     Status401(models::Problem),
     Status404(models::Problem),
     Status409(models::Problem),
+    Status410(models::Problem),
     Status422(models::Problem),
     Status500(models::Problem),
-    Status502(models::Problem),
     Status503(models::Problem),
     UnknownValue(serde_json::Value),
 }
@@ -134,17 +173,16 @@ pub enum PostAuthRefreshError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`post_auth_wechat`]
+/// struct for typed errors of method [`post_casdoor_webhook`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PostAuthWechatError {
+pub enum PostCasdoorWebhookError {
     Status400(models::Problem),
     Status401(models::Problem),
-    Status404(models::Problem),
-    Status409(models::Problem),
+    Status413(models::Problem),
+    Status415(models::Problem),
     Status422(models::Problem),
     Status500(models::Problem),
-    Status502(models::Problem),
     Status503(models::Problem),
     UnknownValue(serde_json::Value),
 }
@@ -155,21 +193,19 @@ pub enum PostAuthWechatError {
 pub enum PostDeviceRevokeError {
     Status400(models::Problem),
     Status401(models::Problem),
-    Status403(models::Problem),
     Status404(models::Problem),
     Status409(models::Problem),
     Status422(models::Problem),
     Status500(models::Problem),
-    Status502(models::Problem),
     Status503(models::Problem),
     UnknownValue(serde_json::Value),
 }
 
 
-/// Accepts a Sender U credential or an active current-generation Receiver R credential in the Bearer Authorization header. M, F and restricted Pairing credentials are not accepted. Resolves the Account entirely from the validated credential; no caller-selected Account ID is accepted. Returns accountId and the shared cached nickname/avatarUrl, with null display fields for Accounts without a cached profile, including existing WeChat Accounts. Reads never call QQ, refresh or write profiles, consume Receiver issuance grants, or change connections or presence, regardless of cache age. A later successful QQ login updates the shared cache; profile-provider failures preserve known values. Failures report 401 credential_missing, credential_invalid (including revoked or superseded R and wrong scopes), or credential_expired, 409 device_registration_revoked for a permanently revoked Sender, and 503 service_unavailable. Responses are never cacheable.
+/// Accepts a Sender M credential or an active current-generation Receiver R credential. Rejects U, F and restricted Pairing credentials before lookup. Derives the verified subject from the credential and checks it live in the configured Casdoor Organization. Rechecks authority before returning the profile. Unavailable optional fields are null. An inconclusive lookup returns 503. Confirmed inactivity revokes Account access. Responses are never cached. Successful reads do not consume Receiver issuance grants or change Receiver Presence.  - **401** `credential_missing` for an absent credential, `credential_invalid` for an unusable credential or confirmed Account inactivity, or `credential_expired` for an expired credential. - **409** `device_registration_revoked` for a permanently revoked Sender registration. - **500** `internal_error` for an unexpected Service failure. - **503** `service_unavailable` when lookup or storage is unavailable or Casdoor status is inconclusive.
 pub async fn get_self_account(configuration: &configuration::Configuration, ) -> Result<ResponseContent<GetSelfAccountSuccess>, Error<GetSelfAccountError>> {
 
-    let uri_str = format!("{}/v1/self/account", configuration.base_path);
+    let uri_str = format!("{}/v2/self/account", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -195,10 +231,10 @@ pub async fn get_self_account(configuration: &configuration::Configuration, ) ->
     }
 }
 
-/// Returns the complete list for the Account resolved from the current Sender management credential M, including the calling Sender and ordinary-logged-out registrations. Permanently revoked registrations are excluded. No Account selector, paging, search or filter parameters are supported. Ordered by createdAt descending, then senderId ascending. Active means unrevoked, not online, logged in or forwarding. U, R, F and restricted Pairing credentials do not authorize this operation. Failures report 401 for absent, unusable, wrongly scoped or expired M, 409 device_registration_revoked for a permanently closed acting Sender, and 503 service_unavailable for temporary storage failure. Listing makes no identity-provider call or credential, presence or revocation mutation. After a successful reload for the same Account, a missing selected Sender confirms revocation; a remaining target can be retried through POST /v1/devices/{id}/revoke with M and fresh matching owner proof. A failed list request establishes neither outcome.
+/// Returns the complete list for the Account resolved from the current Sender management credential M, including the calling Sender and ordinary-logged-out registrations. Permanently revoked registrations are excluded. No Account selector, paging, search or filter parameters are supported. Ordered by createdAt descending, then senderId ascending. Active means unrevoked, not online, logged in or forwarding. U, R, F and restricted Pairing credentials do not authorize this operation. Failures report 401 for absent, unusable, wrongly scoped or expired M, 409 device_registration_revoked for a permanently closed acting Sender, and 503 service_unavailable for temporary storage failure. Listing makes no identity-provider call or credential, presence or revocation mutation. After a successful reload for the same Account, a missing selected Sender confirms revocation; if the target remains, start a new owner challenge and retry POST /v2/devices/{id}/revoke. A failed list request establishes neither outcome.
 pub async fn get_self_senders(configuration: &configuration::Configuration, ) -> Result<ResponseContent<GetSelfSendersSuccess>, Error<GetSelfSendersError>> {
 
-    let uri_str = format!("{}/v1/self/senders", configuration.base_path);
+    let uri_str = format!("{}/v2/self/senders", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -224,12 +260,67 @@ pub async fn get_self_senders(configuration: &configuration::Configuration, ) ->
     }
 }
 
-/// Revokes the current Sender's credential family, which is both access scopes and the renewal credential, without permanently closing its Device Registration; other installations and a family a fresh login replaced keep working. The default logout mode preserves the Sender's Pairings, and switch_account additionally removes only that Sender's own associations and cancels its unfinished reserved Pairing work in the same commit, because the next Account must not inherit them. Switching removes associations, so only the management credential may request it, and the client clears its local identity and pairing keys itself before requesting a new registration. The Sender's own authority for this operation is exactly one source: its management or upload credential in the Authorization header, or its renewal credential in the refreshToken body field. Renewing access first is never required, so a renewal credential authorizes logout while the access credentials have expired. A retained credential identifying a permanently closed Sender registration reports 409 device_registration_revoked in either mode, before credential expiry, scope or revocation. An ordinary logout request offering both sources is rejected as 422 validation_failed, as was one without a usable source: an absent credential reports 401 credential_missing, an unknown or wrongly scoped one 401 credential_invalid, an expired one 401 credential_expired, and a credential an earlier logout or a fresh login revoked 401 credential_revoked. A switch_account request is decided by the management credential in its Authorization header alone, so a renewal credential in the body adds nothing to it, and one without that header credential reports 401 credential_missing, an unknown, wrongly scoped or already replaced one 401 credential_invalid, an expired one 401 credential_expired, and one whose registration an owner permanently closed 409 device_registration_revoked. Ending this Sender's access never reaches back into work already admitted: a live delivery connection and a Delivery the service already accepted keep the authorization they were admitted with until they end, while every new request validates the current credentials again. A request that never reached the service revokes nothing, and the client stops forwarding locally at once without claiming remote sign-out it did not receive. This response carries no credential and is never cacheable.
+/// Verifies a signed Casdoor ID token and confirms active status in the configured Organization. Confirmed inactivity returns 401 credential_invalid and revokes all Account credentials and unfinished Pairing work. Device Registrations and established Pairings are preserved. An inconclusive lookup returns 503 service_unavailable and preserves local authority. Consumes the context and issues credentials atomically. Omit senderId to register a new Sender. Restoring an owned active Sender saves the validated name, preserves Pairings and replaces the credential family. An unknown or foreign Sender ID returns 404 resource_not_found. An owned, permanently closed Sender returns 409 device_registration_revoked. Start a new login if the response is lost. The response is never cacheable.
+pub async fn post_auth_login_complete(configuration: &configuration::Configuration, login_complete_request: models::LoginCompleteRequest) -> Result<ResponseContent<PostAuthLoginCompleteSuccess>, Error<PostAuthLoginCompleteError>> {
+    // add a prefix to parameters to efficiently prevent name collisions
+    let p_body_login_complete_request = login_complete_request;
+
+    let uri_str = format!("{}/v2/auth/login/complete", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    req_builder = req_builder.json(&p_body_login_complete_request);
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        let entity: Option<PostAuthLoginCompleteSuccess> = serde_json::from_str(&content).ok();
+        Ok(ResponseContent { status, content, entity })
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<PostAuthLoginCompleteError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
+/// Issues a single-use, five-minute login context and the public OIDC configuration. Sender checks discovery, uses state and S256 PKCE in the browser, validates its callback and exchanges the code without a client secret. The response is never cacheable. Unavailable Casdoor metadata, signing keys or storage report 503 service_unavailable.
+pub async fn post_auth_login_init(configuration: &configuration::Configuration, ) -> Result<ResponseContent<PostAuthLoginInitSuccess>, Error<PostAuthLoginInitError>> {
+
+    let uri_str = format!("{}/v2/auth/login/init", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        let entity: Option<PostAuthLoginInitSuccess> = serde_json::from_str(&content).ok();
+        Ok(ResponseContent { status, content, entity })
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<PostAuthLoginInitError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
+/// Revokes the current Sender's credential family, which is both access scopes and the renewal credential, without permanently closing its Device Registration; other installations and a family a fresh login replaced keep working. Ordinary logout preserves the Sender's Pairings and the Casdoor browser session. With switch_account, the Service removes only this Sender's Pairings and cancels its unfinished Pairing Sessions and temporary credential grants in the same commit as credential revocation. Switching requires M. After a confirmed 204, clear the old identity and Pairing keys and start sign-in without the old senderId. The Sender's own authority for this operation is exactly one source: its management or upload credential in the Authorization header, or its renewal credential in the refreshToken body field. A current renewal credential authorizes logout after the access credentials expire. A consumed refresh credential returns 401 credential_revoked and leaves the family active. A retained credential identifying a permanently closed Sender registration reports 409 device_registration_revoked in either mode, before credential expiry, scope or revocation. Ordinary logout rejects two sources with 422 validation_failed. An absent credential reports 401 credential_missing, an unknown or wrongly scoped one 401 credential_invalid, an expired one 401 credential_expired, and a credential revoked by an earlier logout or fresh login 401 credential_revoked. For switch_account, only the Authorization header supplies authority. An absent credential reports 401 credential_missing, an unknown, wrongly scoped or already replaced one 401 credential_invalid, and an expired one 401 credential_expired. Ending this Sender's access never reaches back into work already admitted: a live delivery connection and a Delivery the service already accepted keep the authorization they were admitted with until they end, while every new request validates the current credentials again. A request that never reached the service revokes nothing, and the client stops forwarding locally at once without claiming remote sign-out it did not receive. This response carries no credential and is never cacheable.
 pub async fn post_auth_logout(configuration: &configuration::Configuration, logout_request: Option<models::LogoutRequest>) -> Result<ResponseContent<PostAuthLogoutSuccess>, Error<PostAuthLogoutError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_logout_request = logout_request;
 
-    let uri_str = format!("{}/v1/auth/logout", configuration.base_path);
+    let uri_str = format!("{}/v2/auth/logout", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -253,18 +344,21 @@ pub async fn post_auth_logout(configuration: &configuration::Configuration, logo
     }
 }
 
-/// Verifies a fresh QQ authorization code through the mobile server-side flow, maps the provider-verified OpenID to its QQ Account and creates or restores this installation's Sender registration, replacing that Sender's previous credential family. Omitting senderId registers a new Sender; supplying one restores only an owned active registration and updates its deviceName. deviceName is required for every login, trimmed and validated as 1 to 64 Unicode characters; invalid names report 422 validation_failed before any mutation. Older clients must update to supply this field. Uses the exchanged token to cache authorized nickname and QQ avatar data for GET /v1/self/account. The mobile SDK authorization must include profile access (get_simple_userinfo), and the configured AppID and user must permit get_user_info. Profile-fetch failure preserves known values and does not fail login; an uncached Account has null display fields. Provider tokens are never persisted. Failures report 401 qq_authorization_invalid, 404 resource_not_found for an unknown or foreign senderId, 409 device_registration_revoked for a permanently revoked one, 502 identity_provider_error or 503 service_unavailable. Raw M, U and F credentials are returned only to this holder and the response is never cacheable.
-pub async fn post_auth_qq(configuration: &configuration::Configuration, qq_login_request: models::QqLoginRequest) -> Result<ResponseContent<PostAuthQqSuccess>, Error<PostAuthQqError>> {
+/// Confirm the operation and device before calling this endpoint with M. The Service issues a single-use, five-minute challenge bound to the Account, acting Sender, operation and exact device. For recover_receiver, also send pairingSessionId for the same Receiver. The context expires when that session ends if its deadline is earlier. Check discovery and use new state, the returned nonce and S256 PKCE. Send prompt=login and max_age=0 for local password reauthentication. Validate the callback URI and state before exchanging the code. The response is never cacheable.  - **400** `invalid_request` for malformed JSON. - **401** `credential_missing` for absent M, `credential_invalid` for an unknown, revoked or wrongly scoped credential, or `credential_expired` for expired M. - **404** `resource_not_found` for an unavailable recovery target or a malformed identifier. Device revocation checks target ownership at completion. - **409** `device_registration_revoked` if the acting Sender registration is permanently closed, or `pairing_session_claimed` if another Sender has claimed the recovery session. - **410** `pairing_session_expired` if the recovery session has expired, or `pairing_session_closed` if it has closed. - **422** `validation_failed` if the request does not match the schema. - **500** `internal_error` for an unexpected Service failure. - **503** `service_unavailable` if Casdoor configuration or storage is unavailable.  A failed request grants no owner authority.
+pub async fn post_auth_owner_init(configuration: &configuration::Configuration, owner_init_request: models::OwnerInitRequest) -> Result<ResponseContent<PostAuthOwnerInitSuccess>, Error<PostAuthOwnerInitError>> {
     // add a prefix to parameters to efficiently prevent name collisions
-    let p_body_qq_login_request = qq_login_request;
+    let p_body_owner_init_request = owner_init_request;
 
-    let uri_str = format!("{}/v1/auth/qq", configuration.base_path);
+    let uri_str = format!("{}/v2/auth/owner/init", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
     }
-    req_builder = req_builder.json(&p_body_qq_login_request);
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+    req_builder = req_builder.json(&p_body_owner_init_request);
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;
@@ -273,21 +367,21 @@ pub async fn post_auth_qq(configuration: &configuration::Configuration, qq_login
 
     if !status.is_client_error() && !status.is_server_error() {
         let content = resp.text().await?;
-        let entity: Option<PostAuthQqSuccess> = serde_json::from_str(&content).ok();
+        let entity: Option<PostAuthOwnerInitSuccess> = serde_json::from_str(&content).ok();
         Ok(ResponseContent { status, content, entity })
     } else {
         let content = resp.text().await?;
-        let entity: Option<PostAuthQqError> = serde_json::from_str(&content).ok();
+        let entity: Option<PostAuthOwnerInitError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }
 
-/// Rotates the Sender's userSession, uploader and refresh credentials through one operation ID and its attempt number. The client persists that operation ID with the current bundle before it sends it, keeps one single-flight renewal at a time, stores a returned bundle atomically in secure storage, and discards a response that belongs to an inactive local login or logout generation. Attempt 0 is the original request and attempt 1 its one permitted retransmission of an uncertain outcome; either can commit first, and the service never replays a lost response. A recorded attempt equal to or higher than the submitted one reports 409 operation_superseded without issuing or revoking anything. A higher attempt of the recorded operation recovers one lost response only while the consumed token is that operation's recorded predecessor, inside a 30-second overlap and before that token's original expiry, and receives a freshly minted bundle. A higher attempt that presents a credential no operation has consumed is not that operation's retransmission and reports 409 operation_mismatch without issuing or revoking anything. Any other use of a consumed token reports 401 refresh_reuse_detected and revokes only that Sender's family, so unknown or expired tokens never revoke anything. A retained credential identifying a permanently closed Sender registration reports 409 device_registration_revoked before credential expiry, scope or revocation; a revoked credential of an active registration still reports 401 credential_revoked. Existing userSession and uploader tokens keep their original expiry during ordinary rotation. Raw credentials appear only in this response, which is never cacheable.
+/// Rotates the Sender's userSession, uploader and refresh credentials through one operation ID and its attempt number. Renewal uses local Service credentials and does not contact Casdoor. Each successful rotation extends F to seven days from issuance. The client persists that operation ID with the current bundle before it sends it, keeps one single-flight renewal at a time, stores a returned bundle atomically in secure storage, and discards a response that belongs to an inactive local login or logout generation. Attempt 0 is the original request and attempt 1 its one permitted retransmission of an uncertain outcome; either can commit first, and the service never replays a lost response. A recorded attempt equal to or higher than the submitted one reports 409 operation_superseded without issuing or revoking anything. A higher attempt can recover a lost response within 30 seconds and before the predecessor expires. Recovery requires that operation's predecessor and a successor that is still the family's current F. Recovery issues a fresh bundle and retires the first successor F. A higher attempt that presents a credential no operation has consumed is not that operation's retransmission and reports 409 operation_mismatch without issuing or revoking anything. Other unexpired reuses of a consumed predecessor report 401 refresh_reuse_detected and revoke only that Sender's family. A retired successor reports 401 credential_revoked. Unknown or expired tokens never revoke anything. A retained credential identifying a permanently closed Sender registration reports 409 device_registration_revoked before credential expiry, scope or revocation; a revoked credential of an active registration still reports 401 credential_revoked. Existing userSession and uploader tokens keep their original expiry during ordinary rotation. Raw credentials appear only in this response, which is never cacheable.
 pub async fn post_auth_refresh(configuration: &configuration::Configuration, refresh_request: models::RefreshRequest) -> Result<ResponseContent<PostAuthRefreshSuccess>, Error<PostAuthRefreshError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_refresh_request = refresh_request;
 
-    let uri_str = format!("{}/v1/auth/refresh", configuration.base_path);
+    let uri_str = format!("{}/v2/auth/refresh", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -311,18 +405,26 @@ pub async fn post_auth_refresh(configuration: &configuration::Configuration, ref
     }
 }
 
-/// Verifies a fresh WeChat authorization code, maps it to its Account and creates or restores this installation's Sender registration, replacing that Sender's previous credential family. Omitting senderId registers a new Sender; supplying one restores only an owned active registration and updates its deviceName. deviceName is required for every login, trimmed and validated as 1 to 64 Unicode characters; invalid names report 422 validation_failed before any mutation. Older clients must update to supply this field. Failures report 401 wechat_authorization_invalid, 404 resource_not_found for an unknown or foreign senderId, 409 device_registration_revoked for a permanently revoked one, 502 identity_provider_error or 503 service_unavailable. Raw M, U and F credentials are returned only to this holder and the response is never cacheable.
-pub async fn post_auth_wechat(configuration: &configuration::Configuration, we_chat_login_request: models::WeChatLoginRequest) -> Result<ResponseContent<PostAuthWechatSuccess>, Error<PostAuthWechatError>> {
+/// Authenticates the Casdoor source and Organization, then checks current status by stable UUID. Confirmed inactivity revokes Account credentials, cancels unfinished Pairing work and closes affected WebSocket connections with 1008 policy_violation. Returns an empty 200 after completing reconciliation or recognizing a completed delivery. Invalid source credentials or Organization return 401 credential_invalid. An unidentifiable new record returns 422 validation_failed for operator review. An inconclusive lookup preserves local authority and returns 503 service_unavailable for automatic retry.
+pub async fn post_casdoor_webhook(configuration: &configuration::Configuration, casdoor_webhook_record: models::CasdoorWebhookRecord) -> Result<ResponseContent<PostCasdoorWebhookSuccess>, Error<PostCasdoorWebhookError>> {
     // add a prefix to parameters to efficiently prevent name collisions
-    let p_body_we_chat_login_request = we_chat_login_request;
+    let p_body_casdoor_webhook_record = casdoor_webhook_record;
 
-    let uri_str = format!("{}/v1/auth/wechat", configuration.base_path);
+    let uri_str = format!("{}/v2/webhooks/casdoor", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
     }
-    req_builder = req_builder.json(&p_body_we_chat_login_request);
+    if let Some(ref apikey) = configuration.api_key {
+        let key = apikey.key.clone();
+        let value = match apikey.prefix {
+            Some(ref prefix) => format!("{} {}", prefix, key),
+            None => key,
+        };
+        req_builder = req_builder.header("X-Casdoor-Webhook-Secret", value);
+    };
+    req_builder = req_builder.json(&p_body_casdoor_webhook_record);
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;
@@ -331,22 +433,22 @@ pub async fn post_auth_wechat(configuration: &configuration::Configuration, we_c
 
     if !status.is_client_error() && !status.is_server_error() {
         let content = resp.text().await?;
-        let entity: Option<PostAuthWechatSuccess> = serde_json::from_str(&content).ok();
+        let entity: Option<PostCasdoorWebhookSuccess> = serde_json::from_str(&content).ok();
         Ok(ResponseContent { status, content, entity })
     } else {
         let content = resp.text().await?;
-        let entity: Option<PostAuthWechatError> = serde_json::from_str(&content).ok();
+        let entity: Option<PostCasdoorWebhookError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }
 
-/// Permanently closes one Sender or Receiver registration that belongs to the Account the fresh WeChat or QQ proof verifies, and answers 204. Exactly one of wechatCode or qqCode must be present; sending both is rejected. Every credential of the named device is invalidated, so nothing it still holds authorizes anything afterwards. For a Sender registration, its unfinished reserved Pairing work is canceled and only its own associations are removed, in one commit: the Receiver's credential, its delivery connection and every other Sender's association survive, including with a Receiver the revoked Sender shared, and a later login presenting the closed registration ID is refused with 409 device_registration_revoked for as long as the registration is retained. For a Receiver registration, its credential generation, the issuance and recovery grants it could still redeem, its delivery connection and every Pairing that forwards to it are invalidated in the same commit: a committed delivery connection receives device_revoked and then closes with 1008 policy_violation, a handshake still committing is refused before its upgrade, that Receiver's associations are removed for every Sender that owned one, and every other Receiver keeps its registration, its credential, its Pairings and its connection, including a Receiver the same Account owns. Revoking a registration never reaches back into work already admitted: a Delivery the service already accepted keeps the authorization it was admitted with, a revoked Sender's Receiver keeps the delivery connection it already held, and every new request validates the current credentials again. A revoked Receiver's own retained history, and the Delivery records of the Pairings it lost, are not deleted by the revocation. Ordinary logout and refresh-family reuse revocation never close a registration, so this is the only permanent outcome. The caller's own management credential authorizes the request, so only the Account that owns the registration can revoke it. Failures report 401 credential_missing for an absent management credential, 401 credential_invalid for an unknown or wrongly scoped one, 401 credential_expired for an expired one, 409 device_registration_revoked for one whose own registration an owner permanently closed, 401 wechat_authorization_invalid or qq_authorization_invalid for proof the provider refuses, 403 fresh_identity_required for proof of another Account, 404 resource_not_found for an unknown or foreign registration, 409 device_registration_revoked for an owned registration that is already permanently closed, 422 validation_failed for a body carrying no usable or conflicting fresh proof, 502 identity_provider_error, or 503 service_unavailable. This response carries no credential and is never cacheable.
-pub async fn post_device_revoke(configuration: &configuration::Configuration, id: &str, we_chat_proof_request: models::WeChatProofRequest) -> Result<ResponseContent<PostDeviceRevokeSuccess>, Error<PostDeviceRevokeError>> {
+/// Requires M and a matching owner context. The signed Casdoor ID token must carry an auth_time strictly after challenge issuance. A whole-second timestamp in the issuance second cannot establish freshness. The Service checks current Organization status and rechecks authority before committing proof consumption and revocation together. A Sender loses its credential family, unfinished Pairing work and its own Pairings. The shared Receiver connection and other Senders' Pairings survive. The closed Sender registration cannot be restored. A Receiver loses its credential, pending grants and every Pairing that forwards to it. Pending upgrades are refused and the active connection receives a best-effort device_revoked event before policy close 1008. A successful response is an empty 204 without credential renewal. The response is never cacheable.  - **400** `invalid_request` for malformed JSON. - **401** `credential_missing` for absent M, or `credential_expired` for expired M. `credential_invalid` covers unknown, revoked or wrongly scoped M and invalid proofs, including ordinary login contexts, mismatches, stale authentication, expired tokens or contexts, and replay. Confirmed Account inactivity also returns `credential_invalid`, revokes Account access and preserves registrations and established Pairings. - **404** `resource_not_found` for an unknown or foreign target. Both cases have the same response. - **409** `device_registration_revoked` if the acting Sender or the owned target is permanently closed. - **422** `validation_failed` if the request does not match the schema. - **500** `internal_error` for an unexpected Service failure. - **503** `service_unavailable` if verification, the status lookup or storage is unavailable. Inconclusive status preserves local authority.  Rejections leave the target registration unchanged and do not consume the proof. Confirmed inactivity also invalidates outstanding owner contexts.
+pub async fn post_device_revoke(configuration: &configuration::Configuration, id: &str, device_revocation_request: models::DeviceRevocationRequest) -> Result<ResponseContent<PostDeviceRevokeSuccess>, Error<PostDeviceRevokeError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_id = id;
-    let p_body_we_chat_proof_request = we_chat_proof_request;
+    let p_body_device_revocation_request = device_revocation_request;
 
-    let uri_str = format!("{}/v1/devices/{id}/revoke", configuration.base_path, id=crate::apis::urlencode(p_path_id));
+    let uri_str = format!("{}/v2/devices/{id}/revoke", configuration.base_path, id=crate::apis::urlencode(p_path_id));
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
@@ -355,7 +457,7 @@ pub async fn post_device_revoke(configuration: &configuration::Configuration, id
     if let Some(ref token) = configuration.bearer_access_token {
         req_builder = req_builder.bearer_auth(token.to_owned());
     };
-    req_builder = req_builder.json(&p_body_we_chat_proof_request);
+    req_builder = req_builder.json(&p_body_device_revocation_request);
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;

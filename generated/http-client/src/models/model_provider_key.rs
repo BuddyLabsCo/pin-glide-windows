@@ -13,10 +13,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelProviderKey {
-    /// Raw temporary Bailian API key; send it only to the provider, never to this service
     #[serde(rename = "apiKey")]
     pub api_key: String,
-    /// When the provider itself expires this key, in RFC 3339 UTC
     #[serde(rename = "expiresAt")]
     pub expires_at: String,
 }

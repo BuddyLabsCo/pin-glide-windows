@@ -29,3 +29,18 @@ pub(crate) fn name(path: &std::path::Path) -> Option<&str> {
             .is_some_and(|suffix| !suffix.is_empty())
     })
 }
+
+#[cfg(debug_assertions)]
+static NEXT_CODE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn set_next_test_code(code: &'static str) {
+    assert!(directory().is_some());
+    *NEXT_CODE.lock().unwrap() = Some(code);
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn take_test_code() -> Option<&'static str> {
+    NEXT_CODE.lock().unwrap().take()
+}

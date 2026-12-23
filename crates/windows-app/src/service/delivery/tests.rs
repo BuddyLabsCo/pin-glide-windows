@@ -26,7 +26,6 @@ async fn attempts_the_receipt_before_handing_off_authentication() {
         };
         let mut transport = Transport::new(socket, &updates, None);
         let (_power, mut state) = watch::channel(Connectivity::default());
-        let mut order = 0;
         let verify = async {
             let mut receipt_attempt = receipt_attempt;
             let delivery = deliveries.recv().await.unwrap();
@@ -35,15 +34,45 @@ async fn attempts_the_receipt_before_handing_off_authentication() {
         };
         timeout(WRITE_LIMIT, async {
             if fail {
-                let (loss, ()) = tokio::join!(transport.run(&mut state, &mut order, &send), verify);
+                let (loss, ()) = tokio::join!(transport.run(&mut state, &send), verify);
                 assert_eq!(loss.status, DeliveryStatus::Disconnected);
             } else {
                 tokio::select! {
-                    loss = transport.run(&mut state, &mut order, &send) => panic!("connection ended: {loss:?}"),
+                    loss = transport.run(&mut state, &send) => panic!("connection ended: {loss:?}"),
                     () = verify => {}
                 }
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn invalid_version_type_or_correlation_closes_without_a_receipt() {
+    let (updates, _) = crate::service::pairing_operation::tests::progress_channel();
+    for (version, kind, sender, id) in [
+        (1, "delivery", "sender", "id"),
+        (2, "receipt", "sender", "id"),
+        (2, "delivery", "sender", " "),
+        (2, "delivery", "", "id"),
+    ] {
+        let (client, peer) = tokio::io::duplex(4096);
+        let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+        let mut transport = Transport::new(socket, &updates, None);
+        let (_power, mut state) = watch::channel(Connectivity::default());
+        let (send, mut deliveries) = mpsc::channel(1);
+        let frame = serde_json::json!({
+            "version": version, "type": kind, "senderId": sender, "messageId": id,
+        });
+        peer.send(Message::text(frame.to_string())).await.unwrap();
+        let loss = timeout(WRITE_LIMIT, transport.run(&mut state, &send))
+            .await
+            .unwrap();
+        assert_eq!(loss.status, DeliveryStatus::Protocol);
+        assert!(peer.next().await.unwrap().unwrap().is_close());
+        assert!(deliveries.try_recv().is_err());
     }
 }
 
@@ -61,7 +90,7 @@ impl Stream for ReceiptSocket {
             return Poll::Pending;
         }
         Poll::Ready(Some(Ok(Message::text(
-            r#"{"type":"delivery","version":1,"senderId":"sender","messageId":"message","receiverId":42,"pairingId":false}"#,
+            r#"{"type":"delivery","version":2,"senderId":"sender","messageId":"message","receiverId":42,"pairingId":false}"#,
         ))))
     }
 }
@@ -76,6 +105,7 @@ impl Sink<Message> for ReceiptSocket {
     fn start_send(mut self: Pin<&mut Self>, frame: Message) -> Result<(), Self::Error> {
         let receipt: Receipt = serde_json::from_str(frame.to_text().unwrap()).unwrap();
         assert_eq!(receipt.reserved_type, "receipt");
+        assert_eq!(receipt.version, 2);
         assert_eq!(receipt.sender_id, "sender");
         self.attempted
             .take()
@@ -113,10 +143,9 @@ async fn echoes_the_ping_on_the_wire_during_a_delayed_receipt() {
     let mut transport = Transport::new(socket, &updates, None);
     let (_power, mut state) = watch::channel(Connectivity::default());
     let (send, _deliveries) = mpsc::channel(1);
-    let mut order = 0;
     let payload = vec![17, 0, 42, 255];
     tokio::select! {
-        loss = transport.run(&mut state, &mut order, &send) => panic!("connection ended: {loss:?}"),
+        loss = transport.run(&mut state, &send) => panic!("connection ended: {loss:?}"),
         () = async {
             peer.send(delivery_frame("delayed")).await.unwrap();
             receipt_blocked.await.unwrap();
@@ -140,11 +169,10 @@ async fn stalled_authentication_defers_receipts_without_blocking_pong() {
     let mut transport = Transport::new(socket, &updates, None);
     let (_power, mut state) = watch::channel(Connectivity::default());
     let (send, mut deliveries) = mpsc::channel(MAX_PENDING_DELIVERIES);
-    let mut order = 0;
     let burst = MAX_PENDING_DELIVERIES + 8;
     let payload = vec![20, 27];
     tokio::select! {
-        loss = transport.run(&mut state, &mut order, &send) => panic!("connection ended: {loss:?}"),
+        loss = transport.run(&mut state, &send) => panic!("connection ended: {loss:?}"),
         () = async {
             for sequence in 0..burst {
                 peer.send(delivery_frame(&sequence.to_string())).await.unwrap();
@@ -174,7 +202,7 @@ async fn stalled_authentication_defers_receipts_without_blocking_pong() {
 fn delivery_frame(id: &str) -> Message {
     Message::text(
         serde_json::json!({
-            "type": "delivery", "version": 1, "senderId": "sender", "messageId": id,
+            "type": "delivery", "version": 2, "senderId": "sender", "messageId": id,
         })
         .to_string(),
     )
@@ -183,6 +211,7 @@ fn delivery_frame(id: &str) -> Message {
 fn assert_receipt(frame: Message, id: &str) {
     let receipt: Receipt = serde_json::from_str(frame.to_text().unwrap()).unwrap();
     assert_eq!(receipt.reserved_type, "receipt");
+    assert_eq!(receipt.version, 2);
     assert_eq!(receipt.message_id, id);
 }
 
@@ -249,7 +278,7 @@ async fn checks_the_existing_socket_after_resume() {
     let (stop, stopped) = mpsc::channel();
     let server = std::thread::spawn(move || {
         let stream = acceptor().accept(accept_loopback(&listener)).unwrap();
-        let mut socket = socket::accept_socket(stream, "/v1/receiver/events", TOKEN);
+        let mut socket = socket::accept_socket(stream, "/v2/receiver/events", TOKEN);
         assert!(matches!(socket.read().unwrap(), Message::Ping(_)));
         socket.flush().unwrap();
         acknowledged.send(()).unwrap();
@@ -268,12 +297,7 @@ async fn checks_the_existing_socket_after_resume() {
     let (updates, _progress) = progress_channel();
     let mut status = updates.delivery.subscribe();
     let authenticate = start_processing(&store, &updates, "fixture".into());
-    let run = async {
-        let mut order = 0;
-        connection
-            .run(&updates, &mut state, &mut order, &authenticate)
-            .await
-    };
+    let run = async { connection.run(&updates, &mut state, &authenticate).await };
     timeout(Duration::from_secs(5), async {
         tokio::select! {
             loss = run => panic!("socket ended before the resume check: {loss:?}"),

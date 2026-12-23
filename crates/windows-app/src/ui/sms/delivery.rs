@@ -3,17 +3,20 @@ use crate::{platform, service::ReceivedSms};
 use super::{LayoutMotion, Popup, PopupSource, STACK, Stack, clear, now, show_sms_for_session};
 
 pub(crate) fn receive(message: ReceivedSms) {
-    if eligible(message.epoch, Some(&message.source)) {
-        let _ = slint::invoke_from_event_loop(move || {
-            let _ = slint::spawn_local(show_sms_for_session(
-                message.sms,
-                message.sender_name,
-                platform::chinese(),
-                message.epoch,
-                Some(message.source),
-            ));
-        });
-    }
+    let _ = slint::invoke_from_event_loop(move || show_original(message));
+}
+
+pub(crate) fn show_original(message: ReceivedSms) {
+    let Some(epoch) = message.original.arrival.unlocked_epoch else {
+        return;
+    };
+    let _ = slint::spawn_local(show_sms_for_session(
+        message.original.into(),
+        message.sender_name,
+        platform::chinese(),
+        epoch,
+        Some(message.source),
+    ));
 }
 
 pub(super) fn eligible(epoch: u64, source: Option<&PopupSource>) -> bool {

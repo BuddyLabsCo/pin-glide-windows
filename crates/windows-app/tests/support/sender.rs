@@ -40,7 +40,7 @@ pub fn sender_handshake(socket: &mut Socket, qr: &Value) -> [u8; 32] {
     );
     let reply: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(reply["type"], "pairing_relay");
-    assert_eq!(reply["version"], 1);
+    assert_eq!(reply["version"], 2);
     assert_eq!(reply["sessionId"], session);
     let payload: Value = serde_json::from_slice(&decode(&reply["payload"])).unwrap();
     let mut key = [0; 32];
@@ -79,7 +79,7 @@ fn relay(socket: &mut Socket, session: &str, payload: Value) {
     send_event(
         socket,
         json!({
-            "type":"pairing_relay", "version":1, "sessionId":session, "side":"sender",
+            "type":"pairing_relay", "version":2, "sessionId":session, "side":"sender",
             "payload":STANDARD.encode(payload.to_string()),
         }),
     );

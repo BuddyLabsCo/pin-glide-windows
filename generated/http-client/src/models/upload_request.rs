@@ -16,7 +16,7 @@ pub struct UploadRequest {
     /// One entry per selected Receiver; entries are validated and processed independently and answered in input order
     #[serde(rename = "items")]
     pub items: Vec<models::UploadItem>,
-    /// Random Message ID the Sender generated once for this SMS operation; all of its Receiver ciphertexts carry it
+    /// Random ID the Sender generates once per Message and uses for every selected Receiver
     #[serde(rename = "messageId")]
     pub message_id: String,
 }
