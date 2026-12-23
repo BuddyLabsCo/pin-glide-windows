@@ -143,6 +143,14 @@ within 500 lines.
   Version 3 adds the optional global copy shortcut. The tray window owns its
   Windows registration. Keep the previous registration until the candidate
   registers and the settings file commits.
+- Store Receiver-wide AI permission and model-source selection in version 1
+  of `Pin Glide/core-settings.json`. Default to off and Built-in. Core loads
+  the file at startup and serializes atomic replacements with shutdown.
+  Publish the new committed setting only after replacement succeeds. Preserve
+  saved Custom metadata and protected key bytes when changing either setting.
+  Signal cancellation when disabling AI, before attempting the write. Keep
+  protected key bytes out of Settings snapshots. Source selection performs
+  only local I/O.
 - Store Receiver registration in `Pin Glide/registration.json` under Local
   AppData. Version 2 adds `provisional_pairing` with the session, Receiver,
   Sender and Pairing IDs and the protected key blob. Preserve the active

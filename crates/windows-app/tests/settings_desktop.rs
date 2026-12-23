@@ -14,6 +14,8 @@ mod main_capture;
 #[allow(unused_imports)]
 #[path = "support/pairing.rs"]
 mod service_fixture;
+#[path = "support/settings_ai.rs"]
+mod settings_ai;
 #[path = "support/settings_duration.rs"]
 mod settings_duration;
 #[path = "support/settings_frames.rs"]
@@ -109,7 +111,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     key(settings, VK_RETURN);
     assert_language(&settings_path, "chinese");
     assert_label(settings, "开机启动");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-zh");
 
     click(settings, 350, 90);
@@ -117,7 +119,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     key(settings, VK_RETURN);
     assert_language(&settings_path, "english");
     assert_label(settings, "Launch at login");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-en");
     click(settings, 35, 36);
     wait_for(|| visible(main), "Back must show Main");
@@ -132,7 +134,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         &settings_path,
         if system_chinese { "system" } else { "chinese" },
     );
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     let switch = "开机启动";
     let handle = settings as usize;
     first_switch_frame(settings, false, "settings-startup-toggle-frame", || {
@@ -233,7 +235,7 @@ fn assert_off_transition(reduced: bool) {
         window_size::client_size(window, 420, 392).is_some()
     });
     assert_label(settings, "开机启动");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     main_capture::toggle(settings as usize, "开机启动");
     wait_for(
         || fixture.startup().is_some(),
@@ -284,7 +286,8 @@ fn seed_registration(path: &Path, second_sender: bool) {
     fs::write(
         path,
         json!({
-            "version":4, "receiver_id":"sample", "active_pairings":pairings
+            "version":4, "receiver_id":"sample", "active_pairings":pairings,
+            "protected_receiver_token":dpapi::protect(b"synthetic-receiver-token")
         })
         .to_string(),
     )

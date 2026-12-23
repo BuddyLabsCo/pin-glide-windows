@@ -12,6 +12,7 @@ use crate::{
     delivery::{PopupClose, ReceivedSms},
     pairing::{PairingOutcome, SessionState},
     registration::RegistrationStore,
+    settings::{ModelSource, SettingsSnapshot, SettingsStore},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,6 +111,7 @@ pub struct PairingObserver {
 pub struct Core {
     runtime: tokio::runtime::Runtime,
     registration: RegistrationStore,
+    settings: SettingsStore,
     pub commands: Arc<Commands>,
 }
 
@@ -384,9 +386,12 @@ impl Core {
         });
         registration.resume_cleanup();
         (commands.wake)();
+        let settings =
+            SettingsStore::open(registration.storage().directory.join("core-settings.json"));
         Ok(Self {
             runtime,
             registration,
+            settings,
             commands,
         })
     }
@@ -397,6 +402,22 @@ impl Core {
 
     pub fn registration(&self) -> &RegistrationStore {
         &self.registration
+    }
+
+    pub fn settings(&self) -> SettingsSnapshot {
+        self.settings.snapshot()
+    }
+
+    pub fn set_extraction_enabled(&self, enabled: bool) -> io::Result<()> {
+        self.settings.set_enabled(enabled)
+    }
+
+    pub fn set_model_source(&self, source: ModelSource) -> io::Result<()> {
+        self.settings.set_source(source)
+    }
+
+    pub fn extraction_cancellations(&self) -> watch::Receiver<()> {
+        self.settings.cancellations()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -451,6 +472,7 @@ impl Core {
     }
 
     pub fn stop(&self) {
+        self.settings.stop();
         let mut state = self.commands.state.lock().unwrap();
         if self.commands.stopping.send_replace(true) {
             return;

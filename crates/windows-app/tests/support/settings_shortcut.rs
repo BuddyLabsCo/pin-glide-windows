@@ -68,7 +68,7 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
     let saved = fs::read(&path).unwrap();
     capture_client(settings, 420, 392, "settings-shortcut-assigned");
     assert_hover_above_feedback(settings, "settings-shortcut-assigned-hover");
-    click(settings, 170, 336);
+    click(settings, 170, 35);
     begin(settings);
     capture_client(settings, 420, 392, "settings-shortcut-capture");
     repeat_command_after_releasing_ctrl(settings, VK_ESCAPE);

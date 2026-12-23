@@ -316,6 +316,13 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
         assert_eq!(originals[0].original.body, "Test original");
         assert_eq!(originals[0].sender_name, "未命名设备");
         assert!(operation.latest_otp().is_none());
+        let core = current_core().unwrap();
+        core.set_extraction_enabled(true).unwrap();
+        core.set_model_source(receiver_core::ModelSource::Custom)
+            .unwrap();
+        core.set_model_source(receiver_core::ModelSource::BuiltIn)
+            .unwrap();
+        core.set_extraction_enabled(false).unwrap();
         operation.shutdown();
         drop(process);
         assert!(

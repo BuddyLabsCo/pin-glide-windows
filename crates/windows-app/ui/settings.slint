@@ -1,89 +1,9 @@
-import {
-    Button,
-    ComboBox,
-    Palette,
-    ScrollView,
-    Switch,
-} from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 import { BackButton } from "back_button.slint";
-import { ShortcutField } from "shortcut_field.slint";
-import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
+import { AiSettings } from "ai_settings.slint";
+import { GeneralSettings } from "general_settings.slint";
 
 export enum PopupDurationError { None, Invalid, Save }
-
-component SettingCard inherits Rectangle {
-    in property <string> label;
-    in property <string> error;
-    in property <string> hint;
-    in property <string> label-error;
-    in property <bool> label-clickable;
-    callback label-clicked();
-    background: white;
-    border-color: #deebe5;
-    border-width: 1px;
-    border-radius: 8px;
-    height: content.preferred-height;
-
-    content := VerticalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-
-        HorizontalLayout {
-            height: 52px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 8px;
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                alignment: center;
-
-                Rectangle {
-                    height: caption.preferred-height;
-
-                    caption := Text {
-                        width: parent.width;
-                        text: root.label;
-                        font-weight: 600;
-                        color: #25322e;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
-
-                    if root.label-clickable: TouchArea {
-                        x: 0px;
-                        width: min(parent.width, caption.preferred-width);
-                        height: parent.height;
-                        clicked => { root.label-clicked(); }
-                    }
-                }
-
-                if root.label-error != "": Text {
-                    text: root.label-error;
-                    color: #903d34;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    accessible-live-region: polite;
-                }
-            }
-
-            @children
-        }
-
-        if root.error != "" || root.hint != "": VerticalLayout {
-            padding-bottom: 10px;
-
-            Text {
-                text: root.error != "" ? root.error : root.hint;
-                color: root.error != "" ? #903d34 : #65716e;
-                font-size: 12px;
-                wrap: word-wrap;
-                accessible-live-region: polite;
-            }
-        }
-    }
-}
 
 export component SettingsWindow inherits Window {
     in property <bool> chinese;
@@ -103,7 +23,27 @@ export component SettingsWindow inherits Window {
     callback change-shortcut();
     callback clear-shortcut();
     callback apply-popup-duration(string);
-    private property <string> heading: root.chinese ? "设置" : "Settings";
+    in-out property <bool> ai-page;
+    in-out property <bool> ai-enabled;
+    in-out property <bool> ai-custom;
+    in property <bool> ai-switch-failed;
+    in property <bool> ai-source-failed;
+    in property <bool> ai-committed-enabled;
+    in property <bool> ai-committed-custom;
+    in property <bool> ai-configured;
+    in property <string> ai-base-url;
+    in property <string> ai-model-name;
+    in property <bool> ai-saved-key;
+    in property <string> ai-effort;
+    callback open-ai();
+    callback toggle-ai(bool);
+    callback choose-ai-source(bool);
+    private property <string> ai-label: root.chinese ? "AI 提取验证码" : "AI code extraction";
+    private property <string> heading: root.ai-page ? root.ai-label : root.chinese ? "设置" : "Settings";
+    private property <string> ai-status: !root.ai-committed-enabled ? (root.chinese ? "已关闭" : "Off")
+        : !root.ai-committed-custom ? (root.chinese ? "内置 · 百炼" : "Built-in · Bailian")
+        : root.ai-configured ? (root.chinese ? "自定义" : "Custom")
+        : (root.chinese ? "自定义待配置" : "Custom awaiting configuration");
     private property <string> duration-error-label:
         root.popup-duration-error == PopupDurationError.Invalid
         ? (root.chinese ? "请输入大于零的整数秒数。" : "Enter whole seconds greater than zero.")
@@ -122,6 +62,8 @@ export component SettingsWindow inherits Window {
     default-font-size: 14px;
     init => { Palette.color-scheme = ColorScheme.light; }
 
+    changed ai-page => { scroll.content-y = 0px; }
+
     public function focus-page() {
         page-focus.focus();
     }
@@ -138,15 +80,24 @@ export component SettingsWindow inherits Window {
 
     VerticalLayout {
         padding: 20px;
-        spacing: 12px;
+        padding-top: root.ai-page ? 16px : 20px;
+        padding-bottom: root.ai-page ? 10px : 20px;
+        spacing: root.ai-page ? 8px : 12px;
 
         HorizontalLayout {
             height: 32px;
             spacing: 10px;
 
             BackButton {
-                label: root.chinese ? "返回主窗口" : "Back to Main";
-                clicked => { root.back(); }
+                label: root.ai-page ? (root.chinese ? "返回设置" : "Back to Settings") : (root.chinese ? "返回主窗口" : "Back to Main");
+                clicked => {
+                    if root.ai-page {
+                        root.ai-page = false;
+                        root.focus-page();
+                    } else {
+                        root.back();
+                    }
+                }
             }
 
             Text {
@@ -160,135 +111,47 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        ScrollView {
+        scroll := ScrollView {
             vertical-stretch: 1;
-
-            VerticalLayout {
+            if root.ai-page: AiSettings {
                 width: parent.width;
-                alignment: start;
-                spacing: 8px;
+                chinese: root.chinese;
+                enabled <=> root.ai-enabled;
+                custom <=> root.ai-custom;
+                switch-failed: root.ai-switch-failed;
+                source-failed: root.ai-source-failed;
+                base-url: root.ai-base-url;
+                model-name: root.ai-model-name;
+                saved-key: root.ai-saved-key;
+                effort: root.ai-effort;
+                configured: root.ai-configured;
+                toggle(value) => { root.toggle-ai(value); }
+                choose-source(value) => { root.choose-ai-source(value); }
+            }
 
-                SettingCard {
-                    label: root.chinese ? "界面语言" : "Interface language";
-                    error: root.language-error;
-
-                    ComboBox {
-                        width: 128px;
-                        model: [root.chinese ? "跟随系统" : "Follow system", "中文", "English"];
-                        current-index <=> root.language-index;
-                        accessible-label: parent.label;
-                        selected => { root.choose-language(self.current-index); }
-                    }
-                }
-
-                SettingCard {
-                    label: root.chinese ? "开机启动" : "Launch at login";
-                    error: root.startup-error;
-
-                    Switch {
-                        width: 40px;
-                        checked <=> root.startup;
-                        accessible-label: parent.label;
-                        toggled => {
-                            if duration.has-focus {
-                                root.focus-page();
-                            }
-                            root.toggle-startup(self.checked);
-                        }
-                    }
-                }
-
-                SettingCard {
-                    label: root.chinese ? "复制验证码快捷键" : "Copy code shortcut";
-                    error: root.shortcut-error;
-                    hint: root.capturing-shortcut
-                        ? (root.chinese ? "按下快捷键组合，Enter 应用，Esc 取消。" : "Press the shortcut, Enter to apply, Esc to cancel.")
-                        : "";
-
-                    ShortcutField {
-                        viewport-width: root.width;
-                        value: root.capturing-shortcut ? (root.chinese ? "等待输入…" : "Waiting for input…")
-                            : root.shortcut != "" ? root.shortcut
-                            : (root.chinese ? "未设置" : "Unassigned");
-                        tooltip: root.capturing-shortcut ? "" : root.shortcut;
-                        label: parent.label;
-                        description: parent.error != "" ? parent.error : parent.hint;
-                    }
-
-                    Button {
-                        text: root.chinese ? "修改" : "Change";
-                        width: root.chinese ? 52px : 64px;
-                        accessible-label: root.chinese ? "修改复制验证码快捷键" : "Change copy code shortcut";
-                        clicked => { root.change-shortcut(); }
-                    }
-
-                    Button {
-                        text: root.chinese ? "清除" : "Clear";
-                        width: 52px;
-                        accessible-label: root.chinese ? "清除复制验证码快捷键" : "Clear copy code shortcut";
-                        enabled: root.can-clear-shortcut;
-                        clicked => { root.clear-shortcut(); }
-                    }
-                }
-
-                SettingCard {
-                    label: root.chinese ? "弹窗显示时长" : "Popup duration";
-                    label-error: root.duration-error-label;
-                    label-clickable: true;
-                    label-clicked => {
-                        duration.focus();
-                        duration.select-all();
-                        duration.clear-selection();
-                    }
-
-                    Rectangle {
-                        width: 56px;
-                        height: 32px;
-                        background: white;
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: root.duration-error-label != "" ? #903d34 : #e5e5e5;
-
-                        TouchArea {
-                            mouse-cursor: text;
-                            clicked => { duration.focus(); }
-                        }
-
-                        SingleLineViewport {
-                            x: 11px;
-                            width: parent.width - 22px;
-                            height: parent.height;
-
-                            duration := SingleLineInput {
-                                viewport-width: parent.width;
-                                text <=> root.popup-duration;
-                                color: #242424;
-                                input-method-hints: { capitalization: none, auto-correct: false, auto-complete: false };
-                                accessible-label: root.chinese ? "弹窗显示时长（秒）" : "Popup duration (seconds)";
-                                accessible-description: root.duration-error-label;
-                                changed has-focus => {
-                                    if !self.has-focus {
-                                        root.apply-popup-duration(self.text);
-                                    }
-                                }
-                            }
-                        }
-
-                        if duration.has-focus: Rectangle {
-                            border-radius: parent.border-radius;
-                            border-width: 2px;
-                            border-color: #101010;
-                        }
-                    }
-
-                    Text {
-                        text: root.chinese ? "秒" : "s";
-                        width: 14px;
-                        font-size: 13px;
-                        color: #65716e;
-                        vertical-alignment: center;
-                    }
-                }
+            if !root.ai-page: GeneralSettings {
+                width: parent.width;
+                window-width: root.width;
+                chinese: root.chinese;
+                language-error: root.language-error;
+                startup-error: root.startup-error;
+                shortcut: root.shortcut;
+                can-clear-shortcut: root.can-clear-shortcut;
+                shortcut-error: root.shortcut-error;
+                capturing-shortcut: root.capturing-shortcut;
+                duration-error-label: root.duration-error-label;
+                ai-label: root.ai-label;
+                ai-status: root.ai-status;
+                popup-duration <=> root.popup-duration;
+                language-index <=> root.language-index;
+                startup <=> root.startup;
+                choose-language(index) => { root.choose-language(index); }
+                toggle-startup(enabled) => { root.toggle-startup(enabled); }
+                change-shortcut => { root.change-shortcut(); }
+                clear-shortcut => { root.clear-shortcut(); }
+                apply-popup-duration(value) => { root.apply-popup-duration(value); }
+                open-ai => { root.open-ai(); }
+                focus-page => { root.focus-page(); }
             }
         }
     }

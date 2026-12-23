@@ -76,7 +76,9 @@ fn settings_keyboard_navigation_skips_the_page_focus_target() {
         (Key::Backtab, "Launch at login"),
         (Key::Backtab, "Interface language"),
         (Key::Backtab, "Back to Main"),
+        (Key::Backtab, "AI code extraction"),
         (Key::Backtab, "Popup duration (seconds)"),
+        (Key::Tab, "AI code extraction"),
         (Key::Tab, "Back to Main"),
     ] {
         window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
