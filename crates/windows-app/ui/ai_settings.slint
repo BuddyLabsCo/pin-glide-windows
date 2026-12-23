@@ -1,7 +1,10 @@
-import { ComboBox, LineEdit, Switch } from "std-widgets.slint";
+import { ComboBox, Switch } from "std-widgets.slint";
+import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
 
 component RetryLabel inherits Rectangle {
     in property <string> label;
+    in property <color> text-color: #903d34;
+    in property <length> font-size: 12px;
     callback retry();
     horizontal-stretch: 0;
     min-width: caption.preferred-width;
@@ -10,12 +13,12 @@ component RetryLabel inherits Rectangle {
     accessible-action-default => { root.retry(); }
     forward-focus: keys;
     border-width: keys.has-focus ? 1px : 0px;
-    border-color: #903d34;
+    border-color: root.text-color;
 
     caption := Text {
         text: root.label;
-        color: #903d34;
-        font-size: 12px;
+        color: root.text-color;
+        font-size: root.font-size;
         vertical-alignment: center;
         accessible-live-region: polite;
     }
@@ -38,8 +41,16 @@ component RetryLabel inherits Rectangle {
 
 component CustomField inherits HorizontalLayout {
     in property <string> label;
-    in property <string> value;
+    in-out property <string> value;
     in property <string> placeholder;
+    in property <bool> invalid;
+    in property <bool> secret;
+    in property <bool> revealed;
+    in property <bool> saved-key;
+    in property <bool> chinese;
+    callback edited();
+    callback reveal();
+    callback focus-changed(bool);
     height: 30px;
 
     Text {
@@ -49,11 +60,60 @@ component CustomField inherits HorizontalLayout {
         vertical-alignment: center;
     }
 
-    LineEdit {
-        text: root.value;
-        placeholder-text: root.placeholder;
-        accessible-label: root.label;
-        read-only: true;
+    Rectangle {
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.invalid ? #903d34 : input.has-focus ? #006b60 : #d5dfd9;
+        background: white;
+        horizontal-stretch: 1;
+
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 8px;
+            spacing: 4px;
+
+            SingleLineViewport {
+                horizontal-stretch: 1;
+
+                Text {
+                    width: parent.width;
+                    height: 100%;
+                    text: root.saved-key ? "••••••••" : root.placeholder;
+                    visible: root.value == "" && input.preedit-text == "";
+                    color: root.saved-key ? #22312f : #757575;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                input := SingleLineInput {
+                    viewport-width: parent.width;
+                    text <=> root.value;
+                    color: #22312f;
+                    font-size: 13px;
+                    input-type: root.secret && !root.revealed ? InputType.password : InputType.text;
+                    accessible-role: text-input;
+                    accessible-label: root.label;
+                    accessible-value: root.secret && !root.revealed
+                        ? (root.saved-key || root.value != "" ? "••••••••" : "")
+                        : root.value;
+                    accessible-action-set-value(value) => {
+                        root.value = value;
+                        root.edited();
+                    }
+                    changed has-focus => { root.focus-changed(self.has-focus); }
+                    edited => { root.edited(); }
+                }
+            }
+
+            if root.secret: RetryLabel {
+                label: root.revealed ? (root.chinese ? "隐藏" : "Hide") : (root.chinese ? "显示" : "Show");
+                text-color: #006b60;
+                font-size: 13px;
+                min-width: 32px;
+                retry => { root.reveal(); }
+            }
+        }
     }
 }
 
@@ -63,13 +123,23 @@ export component AiSettings inherits VerticalLayout {
     in-out property <bool> custom;
     in property <bool> switch-failed;
     in property <bool> source-failed;
-    in property <string> base-url;
-    in property <string> model-name;
+    in-out property <string> base-url;
+    in-out property <string> model-name;
     in property <bool> saved-key;
-    in property <string> effort;
-    in property <bool> configured;
+    in-out property <string> api-key;
+    in-out property <string> effort;
+    in property <bool> key-revealed;
+    in property <bool> url-invalid;
+    in property <bool> model-invalid;
+    in property <bool> key-invalid;
+    in property <string> feedback;
+    in property <bool> feedback-error;
+    in property <bool> save-failed;
     callback toggle(bool);
     callback choose-source(bool);
+    callback edit-custom(int);
+    callback reveal-key();
+    callback key-focus(bool);
     private property <string> retry-label: root.chinese ? "保存失败，请重试。" : "Save failed. Retry.";
     spacing: 8px;
     alignment: start;
@@ -147,7 +217,7 @@ export component AiSettings inherits VerticalLayout {
             padding: 10px;
             padding-left: 14px;
             padding-right: 14px;
-            spacing: 5px;
+            spacing: 6px;
 
             HorizontalLayout {
                 height: 32px;
@@ -182,33 +252,58 @@ export component AiSettings inherits VerticalLayout {
 
                 CustomField {
                     label: "Base URL";
-                    value: root.base-url;
+                    value <=> root.base-url;
                     placeholder: "https://api.example.com/v1";
+                    invalid: root.url-invalid;
+                    edited => { root.edit-custom(0); }
                 }
 
                 CustomField {
                     label: "Model name";
-                    value: root.model-name;
+                    value <=> root.model-name;
                     placeholder: root.chinese ? "模型名称" : "Model name";
+                    invalid: root.model-invalid;
+                    edited => { root.edit-custom(1); }
                 }
 
                 CustomField {
                     label: "API Key";
-                    value: root.saved-key ? "••••••••" : "";
+                    value <=> root.api-key;
                     placeholder: root.chinese ? "输入密钥" : "Enter API Key";
+                    secret: true;
+                    chinese: root.chinese;
+                    saved-key: root.saved-key;
+                    revealed: root.key-revealed;
+                    invalid: root.key-invalid;
+                    edited => { root.edit-custom(2); }
+                    reveal => { root.reveal-key(); }
+                    focus-changed(focused) => { root.key-focus(focused); }
                 }
 
                 CustomField {
                     label: "Reasoning Effort";
-                    value: root.effort;
+                    value <=> root.effort;
                     placeholder: root.chinese ? "选填，留空则省略" : "Optional; blank to omit";
+                    edited => { root.edit-custom(3); }
                 }
 
-                if !root.configured: Text {
-                    text: root.chinese ? "请填写兼容 OpenAI 的接口信息。" : "Enter OpenAI-compatible API details.";
+                if root.save-failed: HorizontalLayout {
+                    RetryLabel {
+                        label: root.retry-label;
+                        retry => { root.edit-custom(4); }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                if root.feedback != "" && !root.save-failed: Text {
+                    text: root.feedback;
                     font-size: 12px;
-                    color: #53655d;
+                    color: root.feedback-error ? #903d34 : #53655d;
                     wrap: word-wrap;
+                    accessible-live-region: polite;
                 }
             }
         }

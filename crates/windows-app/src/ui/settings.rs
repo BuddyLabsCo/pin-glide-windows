@@ -169,6 +169,7 @@ fn new_window() -> Result<SettingsWindow, PlatformError> {
     window.window().on_close_requested(move || {
         if let Some(window) = weak.upgrade() {
             shortcut::cancel(&window);
+            window.invoke_leave_ai();
             window.invoke_focus_page();
             window.set_ai_page(false);
         }
@@ -220,6 +221,7 @@ pub(super) fn hide() -> Result<(), PlatformError> {
     WINDOW.with_borrow(|window| {
         if let Some(window) = window {
             shortcut::cancel(window);
+            window.invoke_leave_ai();
             window.invoke_focus_page();
             window.set_ai_page(false);
             window.hide()?;
@@ -240,6 +242,7 @@ pub fn settings_visible() -> bool {
 pub(super) fn close() {
     if let Some(window) = WINDOW.take() {
         shortcut::cancel(&window);
+        window.invoke_leave_ai();
     }
 }
 

@@ -159,6 +159,12 @@ within 500 lines.
   Signal cancellation when disabling AI, before attempting the write. Keep
   protected key bytes out of Settings snapshots. Source selection performs
   only local I/O.
+  Custom edits commit the complete valid configuration through the same
+  writer. Accept HTTPS and HTTP loopback origins, a nonblank model and key,
+  and optional Reasoning Effort. Reuse protected key bytes only for the saved
+  scheme, host and effective port. The explicit Show action reads the saved
+  key for the current origin; Windows masks the field on save and discards
+  incomplete drafts on departure, source changes or disabling AI.
 - Store Receiver registration in `Pin Glide/registration.json` under Local
   AppData. Version 2 adds `provisional_pairing` with the session, Receiver,
   Sender and Pairing IDs and the protected key blob. Preserve the active

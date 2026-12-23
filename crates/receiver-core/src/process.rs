@@ -111,7 +111,7 @@ pub struct PairingObserver {
 pub struct Core {
     runtime: tokio::runtime::Runtime,
     registration: RegistrationStore,
-    settings: SettingsStore,
+    pub(crate) settings: SettingsStore,
     pub commands: Arc<Commands>,
 }
 

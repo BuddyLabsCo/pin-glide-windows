@@ -31,13 +31,25 @@ export component SettingsWindow inherits Window {
     in property <bool> ai-committed-enabled;
     in property <bool> ai-committed-custom;
     in property <bool> ai-configured;
-    in property <string> ai-base-url;
-    in property <string> ai-model-name;
+    in-out property <string> ai-base-url;
+    in-out property <string> ai-model-name;
     in property <bool> ai-saved-key;
-    in property <string> ai-effort;
+    in-out property <string> ai-api-key;
+    in-out property <string> ai-effort;
+    in property <bool> ai-key-revealed;
+    in-out property <bool> ai-key-focused;
+    in property <bool> ai-url-invalid;
+    in property <bool> ai-model-invalid;
+    in property <bool> ai-key-invalid;
+    in property <string> ai-feedback;
+    in property <bool> ai-feedback-error;
+    in property <bool> ai-save-failed;
     callback open-ai();
     callback toggle-ai(bool);
     callback choose-ai-source(bool);
+    callback edit-ai-custom(int);
+    callback reveal-ai-key();
+    callback leave-ai();
     private property <string> ai-label: root.chinese ? "AI 提取验证码" : "AI code extraction";
     private property <string> heading: root.ai-page ? root.ai-label : root.chinese ? "设置" : "Settings";
     private property <string> ai-status: !root.ai-committed-enabled ? (root.chinese ? "已关闭" : "Off")
@@ -92,6 +104,7 @@ export component SettingsWindow inherits Window {
                 label: root.ai-page ? (root.chinese ? "返回设置" : "Back to Settings") : (root.chinese ? "返回主窗口" : "Back to Main");
                 clicked => {
                     if root.ai-page {
+                        root.leave-ai();
                         root.ai-page = false;
                         root.focus-page();
                     } else {
@@ -120,13 +133,28 @@ export component SettingsWindow inherits Window {
                 custom <=> root.ai-custom;
                 switch-failed: root.ai-switch-failed;
                 source-failed: root.ai-source-failed;
-                base-url: root.ai-base-url;
-                model-name: root.ai-model-name;
+                base-url <=> root.ai-base-url;
+                model-name <=> root.ai-model-name;
                 saved-key: root.ai-saved-key;
-                effort: root.ai-effort;
-                configured: root.ai-configured;
+                api-key <=> root.ai-api-key;
+                effort <=> root.ai-effort;
+                key-revealed: root.ai-key-revealed;
+                url-invalid: root.ai-url-invalid;
+                model-invalid: root.ai-model-invalid;
+                key-invalid: root.ai-key-invalid;
+                feedback: root.ai-feedback;
+                feedback-error: root.ai-feedback-error;
+                save-failed: root.ai-save-failed;
                 toggle(value) => { root.toggle-ai(value); }
                 choose-source(value) => { root.choose-ai-source(value); }
+                edit-custom(field) => { root.edit-ai-custom(field); }
+                reveal-key => { root.reveal-ai-key(); }
+                key-focus(focused) => {
+                    root.ai-key-focused = focused;
+                    if !focused && root.ai-saved-key && !root.ai-key-revealed {
+                        root.ai-api-key = "";
+                    }
+                }
             }
 
             if !root.ai-page: GeneralSettings {

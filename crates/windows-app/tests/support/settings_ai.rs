@@ -22,6 +22,9 @@ const SWITCH: &str = "用 AI 提取验证码";
 const SOURCE: &str = "模型来源";
 const RETRY: &str = "保存失败，请重试。";
 
+#[path = "settings_custom.rs"]
+mod custom;
+
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
@@ -174,10 +177,7 @@ fn check_custom_configuration(
         main_capture::edit_value(settings as usize, "Model name", None),
         " "
     );
-    assert_eq!(
-        main_capture::edit_value(settings as usize, "API Key", None),
-        "••••••••"
-    );
+    custom::assert_masked(settings);
     assert_eq!(read_settings(&path), incomplete);
     exit_from_tray(&mut incomplete_app);
     fs::write(&path, saved.to_string()).unwrap();
@@ -209,10 +209,7 @@ fn check_custom_configuration(
         main_capture::edit_value(handle, "Model name", None),
         "demo-chat"
     );
-    assert_eq!(
-        main_capture::edit_value(handle, "API Key", None),
-        "••••••••"
-    );
+    custom::assert_masked(settings);
     click(settings, 325, 170);
     key(settings, VK_UP);
     key(settings, VK_RETURN);
