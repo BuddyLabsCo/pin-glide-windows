@@ -14,9 +14,11 @@ use tokio_tungstenite::tungstenite::Utf8Bytes;
 use super::{Service, SubscriptionError, websocket::Socket};
 use crate::{DeliveryStatus, delivery::Arrival, registration::ReceiverCredential};
 
+mod reconnect;
 #[cfg(test)]
 mod tests;
 mod transport;
+pub use reconnect::{ConnectionLoop, Connectivity};
 use transport::Transport;
 
 const WRITE_LIMIT: Duration = Duration::from_secs(5);

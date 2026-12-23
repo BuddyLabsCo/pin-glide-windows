@@ -1,15 +1,13 @@
 use std::{collections::VecDeque, sync::Arc};
 
+use super::{DeliveryStatus, pairing_operation::ProgressUpdates};
+use crate::storage::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add};
 use pin_glide_wss::{Delivery, DeviceRevoked, PairingRemoved};
 use receiver_core::{
     delivery::{Arrival, Envelope, Inbox, Original},
-    service::delivery::{DeliveryHost, DeliveryQueue, Power, QueuedDelivery},
+    service::delivery::{DeliveryHost, DeliveryQueue, QueuedDelivery},
 };
 use serde::Deserialize;
-use tokio::sync::watch;
-
-use super::{DeliveryStatus, pairing_operation::ProgressUpdates, reconnect::Connectivity};
-use crate::storage::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add};
 
 #[cfg(test)]
 mod tests;
@@ -93,24 +91,6 @@ impl DeliveryHost for Receiver<'_> {
             return pending.matches(&self.receiver_id, sender, &address.pairing_id);
         }
         false
-    }
-}
-
-pub(super) struct ReceiverPower<'a>(pub(super) &'a mut watch::Receiver<Connectivity>);
-
-impl Power for ReceiverPower<'_> {
-    fn current(&self) -> (bool, u64) {
-        let state = self.0.borrow();
-        (state.suspended, state.resumes)
-    }
-
-    async fn changed(&mut self, suspended: bool, resumes: u64) {
-        let _ = self
-            .0
-            .wait_for(|state| {
-                state.suspended != suspended || (!suspended && state.resumes != resumes)
-            })
-            .await;
     }
 }
 

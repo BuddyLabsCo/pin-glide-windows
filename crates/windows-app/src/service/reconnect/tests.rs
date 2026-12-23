@@ -1,6 +1,9 @@
-use std::sync::mpsc;
+use std::{sync::mpsc, time::Duration};
 
-use tokio::sync::oneshot;
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout},
+};
 
 use super::*;
 use crate::{
@@ -49,7 +52,7 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
         ReceiverCredential::new("fixture", TOKEN).unwrap(),
         &updates,
     );
-    reconnect.state = state;
+    reconnect.connection_loop = ConnectionLoop::new(state);
     let connection = reconnect.open(false).await.unwrap();
     timeout(Duration::from_secs(8), async {
         tokio::select! {
@@ -147,7 +150,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
         ReceiverCredential::new("fixture", TOKEN).unwrap(),
         &updates,
     );
-    reconnect.state = state;
+    reconnect.connection_loop = ConnectionLoop::new(state);
     let connection = reconnect.open(false).await.unwrap();
     timeout(Duration::from_secs(4), async {
         tokio::select! {

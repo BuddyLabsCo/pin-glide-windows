@@ -83,7 +83,8 @@ within 500 lines.
   worker and its connection running during this operation.
 - The Core delivery transport captures arrival time and order, then attempts
   the Receipt before decryption. It handles heartbeat and Close frames.
-  The Windows delivery worker manages reconnects and authentication.
+  Core manages connection retries and power transitions. Windows supplies the
+  existing authenticated connection and message authentication.
   The same worker owns first enrollment and subsequent reconnects, or starts
   directly with the stored Receiver credential on launch. Windows power and
   connectivity notifications drive retry timing. A failed resume probe

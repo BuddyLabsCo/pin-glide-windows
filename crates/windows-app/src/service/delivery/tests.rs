@@ -1,9 +1,8 @@
 use std::time::Duration;
 
 use super::*;
-use crate::service::reconnect::Connectivity;
-use receiver_core::service::delivery::DeliveryConnection;
-use tokio::time::timeout;
+use receiver_core::service::delivery::{Connectivity, DeliveryConnection};
+use tokio::{sync::watch, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 #[tokio::test]
 async fn checks_the_existing_socket_after_resume() {
@@ -42,11 +41,7 @@ async fn checks_the_existing_socket_after_resume() {
     let authenticate = start_processing(&store, &updates, "fixture".into());
     let run = async {
         connection
-            .run(
-                &authenticate,
-                &mut ReceiverPower(&mut state),
-                authenticate.queue,
-            )
+            .run(&authenticate, &mut state, authenticate.queue)
             .await
     };
     timeout(Duration::from_secs(5), async {
