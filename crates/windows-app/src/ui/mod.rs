@@ -32,7 +32,10 @@ pub(crate) fn start_receiver() -> bool {
     let pending = store.has_pending_enrollment();
     let start = if pending {
         PairingStart::ResumePending
-    } else if registration_snapshot(&store).status != RegistrationStatus::Unregistered {
+    } else if store
+        .metadata()
+        .map_or(true, |metadata| metadata.has_registration)
+    {
         PairingStart::Registered
     } else {
         return false;
@@ -300,8 +303,9 @@ fn registered_window(
     let pairing_store = store.clone();
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
-        let adding = registration_snapshot(&pairing_store).status == RegistrationStatus::Registered
-            && !pairing::enrolling();
+        let adding = !pairing::enrolling()
+            && !registered_revoked()
+            && pairing_store.receiver_credential().is_ok();
         let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
         match result {
             Ok(pairing) if pairing.window().is_visible() => {

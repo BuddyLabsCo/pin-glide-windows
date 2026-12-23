@@ -126,25 +126,27 @@ pub(super) fn sender_label(
     store: &RegistrationStore,
     pairing_id: &str,
 ) -> std::io::Result<Option<String>> {
-    Ok(store
-        .snapshot()?
-        .pairings
-        .into_iter()
-        .find(|row| row.pairing_id == pairing_id)
-        .map(|row| row.name))
+    Ok(store.metadata()?.sender_name(pairing_id).map(str::to_owned))
 }
 
 #[cfg(all(test, windows))]
 #[test]
-fn delivery_resolves_the_latest_name_for_the_pairing_id() {
+fn sender_labels_and_registration_presence_need_no_key_recovery() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("registration.json");
+    let mut storage = crate::storage::platform_storage(directory.path().into());
+    storage.unprotect = |_| panic!("a metadata read recovered protected material");
+    let store = RegistrationStore::from_storage(storage);
+    assert!(!store.metadata().unwrap().has_registration);
     std::fs::write(
         &path,
-        r#"{"version":4,"active_pairings":{"pair-1":{"sender_id":"sender-1","protected_key":[],"name":"Old"}}}"#,
+        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{
+            "pair-1":{"sender_id":"sender-1","protected_key":[2],"name":"Old"},
+            "pair-2":{"sender_id":"sender-2","protected_key":[3],"name":"Other"}
+        }}"#,
     )
     .unwrap();
-    let store = crate::storage::registration_at(path);
+    assert!(store.metadata().unwrap().has_registration);
     assert_eq!(
         sender_label(&store, "pair-1").unwrap().as_deref(),
         Some("Old")

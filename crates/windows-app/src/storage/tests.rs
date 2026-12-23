@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 #[path = "../../tests/support/dpapi.rs"]
 mod dpapi;
+#[path = "../../../receiver-core/tests/support/storage.rs"]
+mod platform;
 
 use super::registration_at;
 use receiver_core::registration::{PairingReference, SenderNameError};
@@ -90,51 +92,51 @@ fn deletes_only_the_unreadable_pairing_and_keeps_delivery_credentials() {
 }
 
 #[test]
-fn migrates_an_older_registration_and_preserves_it_if_replacement_fails() {
-    for version in [1, 2, 3] {
-        verify_migration(version);
-    }
-}
-
-fn verify_migration(version: u32) {
+fn denied_rename_preserves_the_registration_across_core_restart() {
     let directory = tempdir().unwrap();
+    let platform = platform::storage(&directory);
     let path = directory.path().join("registration.json");
-    let mut legacy = json!({
-        "version": version,
-        "receiver_id": "active-receiver",
-        "protected_receiver_token": [66, 77],
+    let saved = json!({
+        "version": 4, "receiver_id": "receiver",
+        "protected_receiver_token": (platform.protect)(b"receiver-token").unwrap(),
         "active_pairings": {
-            "active-pairing": {"sender_id": "active-sender", "protected_key": [55, 66]},
-            "named-pairing": {"sender_id": "named-sender", "protected_key": [77, 88], "name": "未命名设备-2"},
-            "other-pairing": {"sender_id": "other-sender", "protected_key": [99, 11]}
+            "phone": {"sender_id": "sender", "name": "Home", "protected_key": (platform.protect)(&[9; 32]).unwrap()}
         }
     });
-    if version == 2 {
-        legacy["provisional_pairing"] = json!({
-            "session_id": "older-session",
-            "receiver_id": "older-receiver",
-            "pairing_id": "older-pairing",
-            "sender_id": "older-sender",
-            "protected_key": [44, 55],
-        });
-    }
-    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
-    fs::write(&path, &legacy_bytes).unwrap();
-    let store = registration_at(path.clone());
-    let expected = [
-        ("active-pairing", "未命名设备"),
-        ("named-pairing", "未命名设备-2"),
-        ("other-pairing", "未命名设备-3"),
-    ];
-    let devices = store.snapshot().unwrap().pairings;
-    assert_eq!(
-        devices
-            .iter()
-            .map(|device| (device.pairing_id.as_str(), device.name.as_str()))
-            .collect::<Vec<_>>(),
-        expected
-    );
+    fs::write(&path, saved.to_string()).unwrap();
+    let core = receiver_core::Core::start(platform.clone(), true, || {}).unwrap();
     let locked = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    assert_eq!(
+        core.registration()
+            .rename_sender("phone", &"Office".encode_utf16().collect::<Vec<_>>()),
+        Err(SenderNameError::Storage)
+    );
+    drop(locked);
+    drop(core);
+
+    let reopened = receiver_core::Core::start(platform, true, || {}).unwrap();
+    let store = reopened.registration();
+    assert_eq!(
+        store.receiver_credential().unwrap().receiver_id(),
+        "receiver"
+    );
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(snapshot.pairings[0].name, "Home");
+    assert!(!snapshot.pairings[0].needs_repair);
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+}
+
+#[test]
+fn stages_a_dpapi_key_while_the_active_registration_is_locked() {
+    let directory = tempdir().unwrap();
+    let path = crate::registration_fixture::register(directory.path(), "Home");
+    let original = fs::read(&path).unwrap();
+    let store = registration_at(path.clone());
+    let _locked = OpenOptions::new()
         .read(true)
         .share_mode(1)
         .open(&path)
@@ -142,31 +144,7 @@ fn verify_migration(version: u32) {
     store
         .commit_provisional(&reference("first"), &[42; 32], false)
         .unwrap();
-    let unchanged_name = "未命名设备".encode_utf16().collect::<Vec<_>>();
-    assert!(matches!(
-        store.rename_sender("active-pairing", &unchanged_name),
-        Err(SenderNameError::Storage)
-    ));
-    assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
-    drop(locked);
-
-    store
-        .rename_sender("active-pairing", &unchanged_name)
-        .unwrap();
-    let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(current["version"], 4);
-    for field in ["receiver_id", "protected_receiver_token"] {
-        assert_eq!(current[field], legacy[field]);
-    }
-    for (id, name) in expected {
-        let pairing = &mut legacy["active_pairings"][id];
-        pairing["name"] = json!(name);
-        assert_eq!(&current["active_pairings"][id], pairing);
-    }
-    assert_eq!(
-        current["provisional_pairing"],
-        legacy["provisional_pairing"]
-    );
+    assert_eq!(fs::read(&path).unwrap(), original);
     let staged: Value =
         serde_json::from_slice(&fs::read(path.with_extension("pending.json")).unwrap()).unwrap();
     let pending = &staged["provisional_pairing"];

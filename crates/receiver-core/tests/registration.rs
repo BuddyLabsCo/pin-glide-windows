@@ -3,18 +3,23 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::{
     Core,
+    delivery::{Arrival, Envelope},
     registration::{
         Enrollment, PairingReference, RegistrationStatus, RegistrationStore, SenderNameError,
     },
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 #[path = "support/storage.rs"]
 mod platform;
 use platform::storage;
+
+const UNKNOWN_JOURNAL: &str = r#"[{"Revoked":{"receiver_id":"other","generation":2}}]"#;
 
 #[test]
 fn a_rename_survives_restart_and_key_loss_stays_local_to_its_pairing() {
@@ -55,6 +60,30 @@ fn a_rename_survives_restart_and_key_loss_stays_local_to_its_pairing() {
     registration
         .rename_sender("second", &" Office ".encode_utf16().collect::<Vec<_>>())
         .unwrap();
+    let nonce = [3; 12];
+    let ciphertext = Aes256Gcm::new((&[8; 32]).into())
+        .encrypt(
+            &Nonce::from(nonce),
+            br#"{"type":"verification_message","smsText":"Test SMS"}"#.as_slice(),
+        )
+        .unwrap();
+    let envelope = Envelope {
+        pairing_id: "second",
+        crypto_version: 1,
+        nonce: &STANDARD.encode(nonce),
+        ciphertext: &STANDARD.encode(ciphertext),
+    };
+    let Ok((original, name)) = registration.receive(
+        "receiver",
+        "first",
+        Arrival::capture(None),
+        envelope,
+        &Default::default(),
+    ) else {
+        panic!("failed to authenticate the renamed Sender");
+    };
+    assert_eq!(original.body, "Test SMS");
+    assert_eq!(name, "Office");
     drop(core);
 
     let reopened = Core::start(platform, true, || {}).unwrap();
@@ -164,15 +193,14 @@ fn unknown_pending_and_cleanup_formats_survive_registration_edits() {
         "active_pairings":{"working":{"sender_id":"sender", "name":"Home", "protected_key":[]}}
     })
     .to_string();
-    let unknown = r#"[{"Revoked":{"receiver_id":"other","generation":2}}]"#;
     fs::write(store.path(), &original).unwrap();
-    fs::write(&journal, unknown).unwrap();
+    fs::write(&journal, UNKNOWN_JOURNAL).unwrap();
     assert_eq!(
         store.rename_sender("working", &"Office".encode_utf16().collect::<Vec<_>>()),
         Err(SenderNameError::Storage)
     );
     assert_eq!(fs::read_to_string(store.path()).unwrap(), original);
-    assert_eq!(fs::read_to_string(journal).unwrap(), unknown);
+    assert_eq!(fs::read_to_string(journal).unwrap(), UNKNOWN_JOURNAL);
 }
 
 #[test]
@@ -239,19 +267,57 @@ fn restart_applies_and_retires_saved_cleanup_without_a_delivery_connection() {
         }
     });
     fs::write(&path, previous.to_string()).unwrap();
-    fs::write(
-        &journal,
-        json!([{"PairingRemoved":{
-            "receiver_id":"receiver", "pairing_id":"removed", "sender_id":"one"
-        }}])
-        .to_string(),
-    )
-    .unwrap();
+    let removal = json!([{"PairingRemoved":{
+        "receiver_id":"receiver", "pairing_id":"removed", "sender_id":"one"
+    }}])
+    .to_string();
+    fs::write(&journal, UNKNOWN_JOURNAL).unwrap();
+    let old = Core::start(platform.clone(), false, || {}).unwrap();
+    assert!(old.registration().snapshot().is_err());
+    drop(old);
+    assert_eq!(fs::read_to_string(&journal).unwrap(), UNKNOWN_JOURNAL);
+
+    fs::write(&journal, &removal).unwrap();
+    // Allow the previous one-second retry deadline to pass with no live Core.
+    std::thread::sleep(Duration::from_millis(1250));
+    assert_eq!(fs::read_to_string(&path).unwrap(), previous.to_string());
+    assert_eq!(fs::read_to_string(&journal).unwrap(), removal);
 
     let core = Core::start(platform, false, || {}).unwrap();
     let snapshot = core.registration().snapshot().unwrap();
     assert_eq!(snapshot.pairings.len(), 1);
     assert_eq!(snapshot.pairings[0].name, "Office");
+    wait_for_cleanup(&journal);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        saved["active_pairings"],
+        json!({"kept":previous["active_pairings"]["kept"]})
+    );
+    assert_eq!(saved["version"], 4);
+}
+
+#[test]
+fn stopping_one_owner_keeps_cleanup_available_to_the_other() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("registration.json");
+    let journal = path.with_extension("cleanup.json");
+    fs::write(
+        &path,
+        r#"{"version":4,"receiver_id":"receiver","active_pairings":{}}"#,
+    )
+    .unwrap();
+    fs::write(&journal, UNKNOWN_JOURNAL).unwrap();
+    let first = Core::start(storage(&directory), true, || {}).unwrap();
+    let other = Core::start(storage(&directory), true, || {}).unwrap();
+    first.stop();
+    drop(first);
+    assert!(other.registration().snapshot().is_err());
+    fs::write(&journal, r#"[{"Revoked":{"receiver_id":"receiver"}}]"#).unwrap();
+    wait_for_cleanup(&journal);
+    assert!(other.registration().receiver_revoked());
+}
+
+fn wait_for_cleanup(journal: &std::path::Path) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while journal.exists() {
         assert!(
@@ -260,12 +326,75 @@ fn restart_applies_and_retires_saved_cleanup_without_a_delivery_connection() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+}
+
+#[test]
+fn migrates_versions_one_through_three_without_changing_protected_references() {
+    for version in [1, 2, 3] {
+        verify_migration(version);
+    }
+}
+
+fn verify_migration(version: u32) {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("registration.json");
+    let platform = storage(&directory);
+    let protect = platform.protect;
+    let mut legacy = json!({
+        "version": version,
+        "receiver_id": "active-receiver",
+        "protected_receiver_token": protect(b"receiver-token").unwrap(),
+        "active_pairings": {
+            "active-pairing": {"sender_id": "active-sender", "protected_key": protect(&[1; 32]).unwrap()},
+            "named-pairing": {"sender_id": "named-sender", "protected_key": protect(&[2; 32]).unwrap(), "name": "未命名设备-2"},
+            "other-pairing": {"sender_id": "other-sender", "protected_key": protect(&[3; 32]).unwrap()}
+        }
+    });
+    if version >= 2 {
+        legacy["provisional_pairing"] = json!({
+            "session_id": "older-session",
+            "receiver_id": "older-receiver",
+            "pairing_id": "older-pairing",
+            "sender_id": "older-sender",
+            "protected_key": protect(&[4; 32]).unwrap(),
+        });
+    }
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &legacy_bytes).unwrap();
+    let store = RegistrationStore::from_storage(platform);
+    let expected = [
+        ("active-pairing", "未命名设备"),
+        ("named-pairing", "未命名设备-2"),
+        ("other-pairing", "未命名设备-3"),
+    ];
+    let devices = store.snapshot().unwrap().pairings;
+    assert!(devices.iter().all(|device| !device.needs_repair));
     assert_eq!(
-        saved["active_pairings"],
-        json!({"kept":previous["active_pairings"]["kept"]})
+        devices
+            .iter()
+            .map(|device| (device.pairing_id.as_str(), device.name.as_str()))
+            .collect::<Vec<_>>(),
+        expected
     );
-    assert_eq!(saved["version"], 4);
+    assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
+    let unchanged_name = "未命名设备".encode_utf16().collect::<Vec<_>>();
+    store
+        .rename_sender("active-pairing", &unchanged_name)
+        .unwrap();
+    let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(current["version"], 4);
+    for field in ["receiver_id", "protected_receiver_token"] {
+        assert_eq!(current[field], legacy[field]);
+    }
+    for (id, name) in expected {
+        let pairing = &mut legacy["active_pairings"][id];
+        pairing["name"] = json!(name);
+        assert_eq!(&current["active_pairings"][id], pairing);
+    }
+    assert_eq!(
+        current["provisional_pairing"],
+        legacy["provisional_pairing"]
+    );
 }
 
 fn reference(session_id: &str) -> PairingReference<'_> {

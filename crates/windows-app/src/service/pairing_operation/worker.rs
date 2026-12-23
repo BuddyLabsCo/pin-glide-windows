@@ -1,20 +1,21 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    thread::{self, JoinHandle},
+    thread,
 };
 
 use receiver_core::{
     Core,
     delivery::Inbox,
     pairing::PairingOutcome,
+    registration::ReceiverCredential,
     service::{ClaimedPairing, PairingHandoff, PairingTarget},
 };
 use tokio::sync::{oneshot, watch};
 
 use super::{
     PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates, RegistrationStore,
-    Service, SmsReceiver, verify_and_save,
+    Service, SmsReceiver, Worker, verify_and_save,
 };
 use crate::service::{
     DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
@@ -55,14 +56,20 @@ pub(super) fn spawn(
                     .ok()
                     .map(Arc::new)
             });
-            if let Some(reason) = store
-                .as_ref()
-                .and_then(|store| startup_status(start, store))
-            {
-                updates.delivery_status(reason);
-                return;
-            }
-            match (connect(), core) {
+            let registered = if let (PairingStart::Registered, Some(store)) = (start, &store) {
+                let Ok(credential) = store.receiver_credential() else {
+                    updates.delivery_status(if store.receiver_revoked() {
+                        DeliveryStatus::Revoked
+                    } else {
+                        DeliveryStatus::MissingCredential
+                    });
+                    return core;
+                };
+                Some(credential)
+            } else {
+                None
+            };
+            match (connect(), core.as_deref()) {
                 (Some(service), Some(core)) => {
                     let cancelled = updates.cancel_authentication.clone();
                     let cancel = async {
@@ -78,9 +85,10 @@ pub(super) fn spawn(
                             &service,
                             &updates,
                             cancel.as_mut(),
-                            &core,
+                            core,
                             store.as_ref(),
                             start,
+                            registered,
                         )
                         .await;
                         if let Some(mut worker) = updates.authentication.take() {
@@ -99,6 +107,8 @@ pub(super) fn spawn(
                     updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
                 }
             }
+            // Keep standalone Core cleanup alive after disconnect until the host joins this operation.
+            core
         });
     let worker = worker.ok().map(|worker| (stop, worker));
     if worker.is_none() {
@@ -116,10 +126,7 @@ pub(super) fn spawn(
     }
 }
 
-pub(super) fn shutdown(
-    worker: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
-    store: Option<&RegistrationStore>,
-) {
+pub(super) fn shutdown(worker: Option<Worker>, store: Option<&RegistrationStore>) {
     if let Some((stop, worker)) = worker {
         let _ = stop.send(());
         let _ = worker.join();
@@ -129,46 +136,33 @@ pub(super) fn shutdown(
     }
 }
 
-fn startup_status(start: PairingStart, store: &RegistrationStore) -> Option<DeliveryStatus> {
-    if !matches!(start, PairingStart::Registered) || store.receiver_credential().is_ok() {
-        return None;
-    }
-    Some(if store.receiver_revoked() {
-        DeliveryStatus::Revoked
-    } else {
-        DeliveryStatus::MissingCredential
-    })
-}
-
 async fn receive_registered(
     service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
+    credential: ReceiverCredential,
 ) {
-    let Ok(credential) = store.receiver_credential() else {
-        updates.delivery_status(DeliveryStatus::MissingCredential);
-        return;
-    };
     let mut receiver = Reconnect::new(service, credential, updates);
     if let Ok(connection) = receiver.open(false).await {
         receiver.receive(store, connection).await;
     }
 }
 
-pub(super) async fn drive(
+async fn drive(
     service: &Service,
     updates: &ProgressUpdates,
     mut stopping: impl Future + Unpin,
     core: &Core,
     store: Option<&RegistrationStore>,
     start: PairingStart,
+    registered: Option<ReceiverCredential>,
 ) {
     if matches!(start, PairingStart::Registered) {
-        if let Some(store) = store {
+        if let (Some(store), Some(credential)) = (store, registered) {
             tokio::select! {
                 biased;
                 _ = &mut stopping => {}
-                () = receive_registered(service, store, updates) => {}
+                () = receive_registered(service, store, updates, credential) => {}
             }
         }
         return;
@@ -202,7 +196,7 @@ pub(super) async fn drive(
         None
     };
     let target = match existing {
-        Some(ref credential) => PairingTarget::SavedReceiver(credential),
+        Some(ref credential) => PairingTarget::AddSender(credential),
         None => PairingTarget::NewReceiver,
     };
     let publish = |observer| updates.pairing_changed(observer);

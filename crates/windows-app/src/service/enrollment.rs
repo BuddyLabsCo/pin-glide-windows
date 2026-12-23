@@ -94,7 +94,7 @@ async fn issue_credential(
                     PairingProgress::CredentialReady
                 });
                 registration.save_registration(|| store.save_enrollment(&pending))?;
-                event = pending.redeem(service, store, attempt).await?;
+                event = pending.redeem(service, store).await?;
             }
             EnrollmentAction::Connect(phase) => {
                 pending.phase = phase;

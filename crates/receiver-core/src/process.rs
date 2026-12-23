@@ -452,7 +452,9 @@ impl Core {
 
     pub fn stop(&self) {
         let mut state = self.commands.state.lock().unwrap();
-        self.commands.stopping.send_replace(true);
+        if self.commands.stopping.send_replace(true) {
+            return;
+        }
         if let Some(cancel) = state.pairing.take() {
             cancel.send_replace(true);
         }
@@ -461,7 +463,7 @@ impl Core {
         state.pending.clear();
         state.popups.clear();
         drop(state);
-        self.registration.flush_cleanup_on_shutdown();
+        self.registration.stop_cleanup();
     }
 }
 

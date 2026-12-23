@@ -3,7 +3,10 @@ use std::{
     fs::File,
     io::{self, BufReader},
     path::PathBuf,
-    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{
+        LazyLock, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
     thread,
     time::Duration,
 };
@@ -27,7 +30,14 @@ pub enum Cleanup {
     },
 }
 
-type Pending = BTreeMap<PathBuf, Vec<Cleanup>>;
+#[derive(Default)]
+struct Queue {
+    owners: usize,
+    events: Vec<Cleanup>,
+    worker: Option<(SyncSender<()>, thread::JoinHandle<()>)>,
+}
+
+type Pending = BTreeMap<PathBuf, Queue>;
 static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 fn pending() -> MutexGuard<'static, Pending> {
@@ -86,22 +96,71 @@ impl Cleanup {
 
 impl RegistrationStore {
     pub fn record_cleanup(&self, event: Cleanup) {
-        self.queue_cleanup(Some(event));
+        let mut queues = pending();
+        let queue = queues.entry(self.path.clone()).or_default();
+        if !queue.events.contains(&event) {
+            queue.events.push(event);
+        }
+        if queue.owners == 0 {
+            // Delivery can accept a final control frame while the host is joining it.
+            drop(queues);
+            self.flush_cleanup_on_shutdown();
+        } else {
+            self.wake_cleanup(queue);
+        }
     }
 
     pub(crate) fn resume_cleanup(&self) {
-        if self.cleanup_path().exists() {
-            self.queue_cleanup(None);
+        let saved = self.cleanup_path().exists();
+        let mut queues = pending();
+        let queue = queues.entry(self.path.clone()).or_default();
+        queue.owners += 1;
+        if saved || !queue.events.is_empty() {
+            self.wake_cleanup(queue);
         }
     }
 
+    pub(crate) fn stop_cleanup(&self) {
+        let worker = {
+            let mut queues = pending();
+            let queue = queues.get_mut(&self.path).unwrap();
+            queue.owners -= 1;
+            if queue.owners > 0 {
+                return;
+            }
+            queue.worker.take()
+        };
+        if let Some((wake, worker)) = worker {
+            drop(wake);
+            let _ = worker.join();
+        }
+        self.flush_cleanup_on_shutdown();
+    }
+
     pub fn flush_cleanup_on_shutdown(&self) {
-        if !pending().contains_key(&self.path) {
-            return;
+        {
+            let mut queues = pending();
+            let Some(queue) = queues.get(&self.path) else {
+                return;
+            };
+            if queue.events.is_empty() {
+                if queue.owners == 0 {
+                    queues.remove(&self.path);
+                }
+                return;
+            }
         }
         if let Err(error) = registration_writer().and_then(|_writer| {
-            let accepted = pending().get(&self.path).cloned().unwrap_or_default();
-            self.persist_cleanup_intent(&accepted)
+            let accepted = self.accepted_cleanup();
+            self.persist_cleanup_intent(&accepted)?;
+            let mut queues = pending();
+            if queues
+                .get(&self.path)
+                .is_some_and(|queue| queue.owners == 0 && queue.events == accepted)
+            {
+                queues.remove(&self.path);
+            }
+            Ok::<_, io::Error>(())
         }) {
             eprintln!(
                 "Could not save Receiver cleanup before exit: {}",
@@ -110,32 +169,26 @@ impl RegistrationStore {
         }
     }
 
-    fn queue_cleanup(&self, event: Option<Cleanup>) {
-        let mut pending = pending();
-        if let Some(entries) = pending.get_mut(&self.path) {
-            if let Some(event) = event
-                && !entries.contains(&event)
-            {
-                entries.push(event);
-            }
-            return;
-        }
-        pending.insert(self.path.clone(), event.into_iter().collect());
-        let store = self.clone();
-        thread::spawn(move || store.retry_cleanup());
+    fn wake_cleanup(&self, queue: &mut Queue) {
+        let (wake, _) = queue.worker.get_or_insert_with(|| {
+            let (wake, work) = mpsc::sync_channel(1);
+            let store = self.clone();
+            (wake, thread::spawn(move || store.retry_cleanup(work)))
+        });
+        // One notification covers all intents queued before the next write.
+        let _ = wake.try_send(());
     }
 
-    fn retry_cleanup(&self) {
-        loop {
-            match self.flush_cleanup() {
-                Ok(true) => return,
-                Ok(false) => continue,
-                Err(error) => {
-                    eprintln!(
-                        "Could not persist Receiver cleanup. Will retry: {}",
-                        error.kind()
-                    );
-                    thread::sleep(Duration::from_secs(1));
+    fn retry_cleanup(&self, work: Receiver<()>) {
+        while work.recv().is_ok() {
+            while let Err(error) = self.flush_cleanup() {
+                eprintln!(
+                    "Could not persist Receiver cleanup. Will retry: {}",
+                    error.kind()
+                );
+                if work.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Disconnected)
+                {
+                    return;
                 }
             }
         }
@@ -153,17 +206,24 @@ impl RegistrationStore {
         }
     }
 
+    fn accepted_cleanup(&self) -> Vec<Cleanup> {
+        pending()
+            .get(&self.path)
+            .map(|queue| queue.events.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn known_cleanup(&self) -> io::Result<Vec<Cleanup>> {
         let mut durable = self.read_cleanup()?;
-        if let Some(entries) = pending().get(&self.path) {
-            merge(&mut durable, entries);
+        if let Some(queue) = pending().get(&self.path) {
+            merge(&mut durable, &queue.events);
         }
         Ok(durable)
     }
 
-    fn flush_cleanup(&self) -> io::Result<bool> {
+    fn flush_cleanup(&self) -> io::Result<()> {
         let _writer = registration_writer()?;
-        let snapshot = pending()[&self.path].clone();
+        let snapshot = self.accepted_cleanup();
         let durable = self.persist_cleanup_intent(&snapshot)?;
         let mut registration = Self::read_file(&self.path)?;
         let mut changed = false;
@@ -183,12 +243,10 @@ impl RegistrationStore {
             remove_file_if_present(&self.enrollment_path())?;
         }
         remove_file_if_present(&self.cleanup_path())?;
-        let mut pending = pending();
-        if pending[&self.path] != snapshot {
-            return Ok(false);
+        if let Some(queue) = pending().get_mut(&self.path) {
+            queue.events.retain(|event| !snapshot.contains(event));
         }
-        pending.remove(&self.path);
-        Ok(true)
+        Ok(())
     }
 
     fn persist_cleanup_intent(&self, accepted: &[Cleanup]) -> io::Result<Vec<Cleanup>> {

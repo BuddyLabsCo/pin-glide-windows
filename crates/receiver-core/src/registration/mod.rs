@@ -82,6 +82,17 @@ pub struct RegistrationSnapshot {
     pub pairings: Vec<SenderDevice>,
 }
 
+pub struct RegistrationMetadata {
+    pub has_registration: bool,
+    names: BTreeMap<String, String>,
+}
+
+impl RegistrationMetadata {
+    pub fn sender_name(&self, pairing_id: &str) -> Option<&str> {
+        self.names.get(pairing_id).map(String::as_str)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegistrationStatus {
     Unregistered,
@@ -262,14 +273,23 @@ impl RegistrationStore {
         self.read()?.credential(&self.storage)
     }
 
+    pub fn metadata(&self) -> io::Result<RegistrationMetadata> {
+        let stored = self.read()?;
+        Ok(RegistrationMetadata {
+            has_registration: stored.has_registration(),
+            names: stored
+                .active_pairings
+                .into_iter()
+                .filter_map(|(id, pairing)| pairing.name.map(|name| (id, name)))
+                .collect(),
+        })
+    }
+
     pub fn snapshot(&self) -> io::Result<RegistrationSnapshot> {
         let stored = self.read()?;
         let status = if stored.receiver_revoked {
             RegistrationStatus::Revoked
-        } else if stored.receiver_id.is_none()
-            && stored.protected_receiver_token.is_none()
-            && stored.active_pairings.is_empty()
-        {
+        } else if !stored.has_registration() {
             RegistrationStatus::Unregistered
         } else if stored.credential(&self.storage).is_ok() {
             RegistrationStatus::Registered
@@ -391,7 +411,17 @@ fn remove_file_if_present(path: &Path) -> io::Result<()> {
 }
 
 impl Registration {
+    fn has_registration(&self) -> bool {
+        self.receiver_revoked
+            || self.receiver_id.is_some()
+            || self.protected_receiver_token.is_some()
+            || !self.active_pairings.is_empty()
+    }
+
     fn credential(&self, storage: &Storage) -> io::Result<ReceiverCredential> {
+        if self.receiver_revoked {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let (Some(id), Some(protected)) = (&self.receiver_id, &self.protected_receiver_token)
         else {
             return Err(io::ErrorKind::NotFound.into());

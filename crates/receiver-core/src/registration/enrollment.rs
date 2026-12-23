@@ -53,16 +53,16 @@ impl Enrollment {
         &self,
         service: &Service,
         store: &RegistrationStore,
-        attempt: i64,
     ) -> Result<EnrollmentEvent<Vec<u8>>, PairingOutcome> {
         if !self.phase.can_redeem_at(SystemTime::now(), self.expires_at)
             || self.origin != service.origin()
         {
             return Ok(EnrollmentEvent::Rejected);
         }
-        let (EnrollmentPhase::Attempt0(blob) | EnrollmentPhase::Attempt1(blob)) = &self.phase
-        else {
-            return Ok(EnrollmentEvent::Rejected);
+        let (attempt, blob) = match &self.phase {
+            EnrollmentPhase::Attempt0(blob) => (0, blob),
+            EnrollmentPhase::Attempt1(blob) => (1, blob),
+            EnrollmentPhase::Issued(_) => return Ok(EnrollmentEvent::Rejected),
         };
         let Ok(bytes) = (store.storage.unprotect)(blob) else {
             return Ok(EnrollmentEvent::Rejected);

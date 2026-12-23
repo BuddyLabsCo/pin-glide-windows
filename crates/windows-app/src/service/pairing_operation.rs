@@ -40,10 +40,12 @@ pub(super) enum Progress {
     Display(PairingProgress),
 }
 
+type Worker = (oneshot::Sender<()>, JoinHandle<Option<Arc<Core>>>);
+
 pub struct PairingOperation {
     progress: watch::Receiver<Progress>,
     delivery: watch::Receiver<DeliveryStatus>,
-    worker: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
+    worker: Option<Worker>,
     inbox: Arc<Mutex<Inbox>>,
     store: Option<RegistrationStore>,
 }
