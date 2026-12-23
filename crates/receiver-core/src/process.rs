@@ -4,7 +4,18 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{Storage, delivery::ReceivedSms};
+use qrcode::QrCode;
+use tokio::sync::watch;
+
+use crate::{Storage, delivery::ReceivedSms, pairing::PairingOutcome};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairingStatus {
+    Preparing,
+    Waiting { seconds: u64 },
+    Confirming,
+    Finished(PairingOutcome),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeliveryStatus {
@@ -25,9 +36,11 @@ pub enum DeliveryStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Snapshot {
     pub delivery: DeliveryStatus,
+    pub pairing: Option<PairingStatus>,
 }
 
 pub enum Command {
+    CancelPairing,
     Refresh,
     Delivery(DeliveryStatus),
     Received(ReceivedSms),
@@ -49,6 +62,8 @@ impl Event {
 }
 
 struct State {
+    pairing: Option<Arc<watch::Sender<bool>>>,
+    qr: Option<Arc<QrCode>>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
 }
@@ -60,7 +75,7 @@ pub struct Core {
 }
 
 pub struct Commands {
-    stopping: tokio::sync::watch::Sender<bool>,
+    stopping: watch::Sender<bool>,
     state: Mutex<State>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -72,6 +87,12 @@ impl Commands {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         let event = match command {
+            Command::CancelPairing => {
+                if let Some(cancel) = &state.pairing {
+                    cancel.send_replace(true);
+                }
+                return Ok(());
+            }
             Command::Refresh => {
                 state.pending.retain(Event::is_current);
                 Event::Refresh
@@ -93,13 +114,66 @@ impl Commands {
                 Event::Original(message)
             }
         };
+        self.enqueue(state, event);
+        Ok(())
+    }
+
+    fn enqueue(&self, mut state: std::sync::MutexGuard<'_, State>, event: Event) {
         let wake = state.pending.is_empty();
         state.pending.push_back(event);
         drop(state);
         if wake {
             (self.wake)();
         }
-        Ok(())
+    }
+
+    pub(crate) fn begin_pairing(&self) -> Option<Arc<watch::Sender<bool>>> {
+        let mut state = self.state.lock().unwrap();
+        if *self.stopping.borrow() {
+            return None;
+        }
+        let cancel = Arc::new(watch::channel(false).0);
+        if let Some(previous) = state.pairing.replace(cancel.clone()) {
+            previous.send_replace(true);
+        }
+        state.qr = None;
+        state.snapshot.pairing = Some(PairingStatus::Preparing);
+        state
+            .pending
+            .retain(|event| !matches!(event, Event::State(snapshot) if snapshot.pairing.is_some()));
+        let snapshot = state.snapshot;
+        self.enqueue(state, Event::State(snapshot));
+        Some(cancel)
+    }
+
+    pub(crate) fn publish_pairing(
+        &self,
+        attempt: &Arc<watch::Sender<bool>>,
+        status: PairingStatus,
+        qr: Option<Arc<QrCode>>,
+    ) -> Option<PairingStatus> {
+        let mut state = self.state.lock().unwrap();
+        if !state
+            .pairing
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, attempt))
+        {
+            return None;
+        }
+        let canceled = *attempt.borrow();
+        let status = if canceled {
+            PairingStatus::Finished(PairingOutcome::Canceled)
+        } else {
+            status
+        };
+        state.qr = if canceled { None } else { qr };
+        state.snapshot.pairing = Some(status);
+        if matches!(status, PairingStatus::Finished(_)) {
+            state.pairing = None;
+        }
+        let snapshot = state.snapshot;
+        self.enqueue(state, Event::State(snapshot));
+        Some(status)
     }
 }
 
@@ -118,10 +192,15 @@ impl Core {
         } else {
             DeliveryStatus::Unconfigured
         };
-        let snapshot = Snapshot { delivery };
+        let snapshot = Snapshot {
+            delivery,
+            pairing: None,
+        };
         let commands = Arc::new(Commands {
-            stopping: tokio::sync::watch::channel(false).0,
+            stopping: watch::channel(false).0,
             state: Mutex::new(State {
+                pairing: None,
+                qr: None,
                 snapshot,
                 pending: VecDeque::from([Event::State(snapshot)]),
             }),
@@ -141,6 +220,10 @@ impl Core {
 
     pub fn snapshot(&self) -> Snapshot {
         self.commands.state.lock().unwrap().snapshot
+    }
+
+    pub fn pairing_qr(&self) -> Option<Arc<QrCode>> {
+        self.commands.state.lock().unwrap().qr.clone()
     }
 
     pub fn next_event(&self) -> Option<Event> {
@@ -172,6 +255,11 @@ impl Core {
     pub fn stop(&self) {
         let mut state = self.commands.state.lock().unwrap();
         self.commands.stopping.send_replace(true);
+        if let Some(cancel) = state.pairing.take() {
+            cancel.send_replace(true);
+        }
+        state.qr = None;
+        state.snapshot.pairing = None;
         state.pending.clear();
     }
 }

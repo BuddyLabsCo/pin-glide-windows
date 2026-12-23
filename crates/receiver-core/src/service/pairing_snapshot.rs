@@ -10,7 +10,7 @@ pub(super) struct Snapshot {
     pub sender_confirmed: bool,
 }
 
-pub(super) struct Claim {
+pub struct Claim {
     pub pairing_id: String,
     pub sender_id: String,
 }
@@ -27,7 +27,10 @@ impl Snapshot {
         let has_claim = self.pairing_id.is_some() && self.sender_id.is_some();
         let valid = match self.state {
             SessionState::AwaitingAuthorization => {
-                self.pairing_id.is_none() && self.sender_id.is_none()
+                self.pairing_id.is_none()
+                    && self.sender_id.is_none()
+                    && !self.sender_confirmed
+                    && !self.receiver_confirmed
             }
             SessionState::AwaitingConfirmation => has_claim,
             SessionState::CredentialReady

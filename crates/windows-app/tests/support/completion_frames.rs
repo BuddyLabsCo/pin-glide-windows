@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{fs, io::Write, path::Path, time::Duration};
 
 use i_slint_core::animations::update_animations;
 use slint::{
@@ -6,6 +6,14 @@ use slint::{
     platform::{PointerEventButton, WindowEvent},
 };
 use windows_app::{PairingStage, PairingWindow};
+
+pub(super) fn reopen_during_confirmation(window: &PairingWindow) {
+    window.hide().unwrap();
+    windows_app::ui::open();
+    assert!(window.window().is_visible());
+    assert_eq!(window.get_stage(), PairingStage::Confirming);
+    assert!(window.get_qr().to_rgb8().is_none());
+}
 
 fn transition_window() -> PairingWindow {
     let window = PairingWindow::new().unwrap();
@@ -34,7 +42,7 @@ pub(super) fn verify_transition(evidence: Option<&Path>) {
     let halfway = moving.window().take_snapshot().unwrap();
     let loading = loading.window().take_snapshot().unwrap();
     if let Some(directory) = evidence {
-        super::capture(
+        capture(
             moving.window(),
             &directory.join("pair-done-transition-1.ppm"),
         );
@@ -42,7 +50,7 @@ pub(super) fn verify_transition(evidence: Option<&Path>) {
     update_animations(start + Duration::from_millis(165));
     let before_end = moving.window().take_snapshot().unwrap();
     if let Some(directory) = evidence {
-        super::capture(
+        capture(
             moving.window(),
             &directory.join("pair-done-transition-2.ppm"),
         );
@@ -98,4 +106,16 @@ pub(super) fn verify_done_pointer_states(window: &PairingWindow) {
         button: PointerEventButton::Left,
     });
     assert_eq!(done_fill(), rest);
+}
+
+pub(super) fn capture(window: &slint::Window, path: &Path) {
+    let pixels = window.take_snapshot().unwrap();
+    let mut file = fs::File::create(path).unwrap();
+    write!(file, "P6\n{} {}\n255\n", pixels.width(), pixels.height()).unwrap();
+    let rgb: Vec<_> = pixels
+        .as_slice()
+        .iter()
+        .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+        .collect();
+    file.write_all(&rgb).unwrap();
 }

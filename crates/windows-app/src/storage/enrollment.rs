@@ -54,6 +54,7 @@ impl Enrollment {
 }
 
 impl RegistrationStore {
+    #[cfg(test)]
     pub(crate) fn protect_token(&self, token: &str) -> io::Result<Vec<u8>> {
         (self.storage.protect)(token.as_bytes())
     }

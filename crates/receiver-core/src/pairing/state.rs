@@ -18,6 +18,7 @@ pub enum PairingOutcome {
     Failed,
     Expired,
     Canceled,
+    Superseded,
     KeyConfirmed(SessionState),
 }
 

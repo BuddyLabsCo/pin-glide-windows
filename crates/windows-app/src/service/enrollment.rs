@@ -1,16 +1,13 @@
 use std::time::SystemTime;
 
-use pin_glide_http::{
-    apis::urlencode,
-    models::{IssuedReceiverToken, RedeemRequest},
+use receiver_core::{
+    pairing::{EnrollmentAction, EnrollmentEvent},
+    service::{PairingSession, SubscriptionError},
 };
-use receiver_core::pairing::{EnrollmentAction, EnrollmentEvent};
-use reqwest::StatusCode;
-use zeroize::Zeroizing;
 
 use super::{
-    PairingOutcome, PairingProgress, PairingSession, Service, pairing_events::PairingEventError,
-    pairing_operation::ProgressUpdates, reconnect::Reconnect,
+    PairingOutcome, PairingProgress, Service, pairing_operation::ProgressUpdates,
+    reconnect::Reconnect,
 };
 use crate::storage::{Enrollment, RegistrationStore};
 
@@ -59,7 +56,7 @@ async fn issue_credential(
             .flatten()
             .ok_or(PairingOutcome::Failed)?,
     };
-    if pending.origin != service.config.base_path {
+    if pending.origin != service.origin() {
         return Err(PairingOutcome::Failed);
     }
     let mut event = if session.is_some() {
@@ -110,7 +107,7 @@ async fn connect_and_promote(
         let mut receiver = Reconnect::new(service, &token, &pending.receiver_id, updates);
         let connection = match receiver.open(true).await {
             Ok(connection) => connection,
-            Err(PairingEventError::Rejected { .. }) => return reject(store, &pending.operation_id),
+            Err(SubscriptionError::Rejected { .. }) => return reject(store, &pending.operation_id),
             Err(_) => return Err(PairingOutcome::Failed),
         };
         let pairing_id = store
@@ -136,16 +133,13 @@ fn start(
     getrandom::fill(&mut bytes).map_err(|_| PairingOutcome::Failed)?;
     let operation_id = format!("{:032x}", u128::from_be_bytes(bytes));
     Ok(Enrollment::new(
-        service.config.base_path.clone(),
+        service.origin().to_owned(),
         session.session_id.clone(),
         session.receiver_id.clone(),
         operation_id,
+        session.expires_at(),
         session
-            .expires_at
-            .min(session.pairing_token_expires_at)
-            .into(),
-        store
-            .protect_token(&session.pairing_token)
+            .protected_token(&store.storage)
             .map_err(|_| PairingOutcome::Failed)?,
     ))
 }
@@ -165,39 +159,16 @@ async fn redeem(
     let Ok(token) = pending.token(store) else {
         return Ok(EnrollmentEvent::Rejected);
     };
-    let request = RedeemRequest::new(attempt, pending.operation_id.clone());
-    let config = &service.config;
-    let session_id = urlencode(&pending.session_id);
-    let response = config
-        .client
-        .post(format!(
-            "{}/v2/pairing-sessions/{session_id}/receiver-token",
-            config.base_path
-        ))
-        .bearer_auth(token.as_str())
-        .json(&request)
-        .send()
-        .await;
-    let response = match response {
-        Ok(response) if response.status() == StatusCode::OK => response,
-        Err(error) if !error.is_builder() && !error.is_connect() => {
-            return Ok(EnrollmentEvent::Uncertain);
-        }
-        _ => return Ok(EnrollmentEvent::Rejected),
-    };
-    match response.json::<IssuedReceiverToken>().await {
-        Ok(issued)
-            if issued.receiver_id == pending.receiver_id && !issued.receiver_token.is_empty() =>
-        {
-            let token = Zeroizing::new(issued.receiver_token);
-            store
-                .protect_token(&token)
-                .map(EnrollmentEvent::Issued)
-                .map_err(|_| PairingOutcome::Failed)
-        }
-        Ok(_) => Ok(EnrollmentEvent::Rejected),
-        Err(_) => Ok(EnrollmentEvent::Uncertain),
-    }
+    service
+        .redeem(
+            &pending.session_id,
+            &pending.receiver_id,
+            &token,
+            &pending.operation_id,
+            attempt,
+            &store.storage,
+        )
+        .await
 }
 
 fn reject<T>(store: &RegistrationStore, operation_id: &str) -> Result<T, PairingOutcome> {

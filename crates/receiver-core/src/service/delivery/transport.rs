@@ -1,11 +1,8 @@
 use std::{collections::VecDeque, future::poll_fn, pin::Pin, task::Poll};
 
+use crate::delivery::Arrival;
 use futures_util::{Sink, SinkExt, Stream};
-use receiver_core::delivery::Arrival;
-use tokio::{
-    sync::{mpsc, watch},
-    time::{Instant, timeout, timeout_at},
-};
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::{
     Error as SocketError, Message,
     error::ProtocolError,
@@ -13,15 +10,14 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use super::{
-    ConnectionLoss, DeliveryQueue, DeliveryStatus, EventHeader, HEARTBEAT_LIMIT, IncomingDelivery,
-    MAX_PENDING_DELIVERIES, ProgressUpdates, QueuedDelivery, WRITE_LIMIT, receipt,
+    ConnectionLoss, DeliveryHost, DeliveryQueue, DeliveryStatus, EventHeader, HEARTBEAT_LIMIT,
+    IncomingDelivery, MAX_PENDING_DELIVERIES, Power, QueuedDelivery, WRITE_LIMIT, receipt,
 };
-use crate::service::reconnect::Connectivity;
 
 pub(super) struct Transport<'a, Socket> {
     socket: Socket,
-    updates: &'a ProgressUpdates,
-    pending: Option<&'a DeliveryQueue>,
+    updates: &'a dyn DeliveryHost,
+    queue: &'a DeliveryQueue,
     outbound: VecDeque<(Message, Option<IncomingDelivery>)>,
     flushing: bool,
     write_deadline: Option<Instant>,
@@ -41,13 +37,13 @@ where
 {
     pub(super) fn new(
         socket: Socket,
-        updates: &'a ProgressUpdates,
-        pending: Option<&'a DeliveryQueue>,
+        updates: &'a dyn DeliveryHost,
+        queue: &'a DeliveryQueue,
     ) -> Self {
         Self {
             socket,
             updates,
-            pending,
+            queue,
             outbound: VecDeque::new(),
             flushing: false,
             write_deadline: None,
@@ -56,12 +52,8 @@ where
         }
     }
 
-    pub(super) async fn run(
-        &mut self,
-        state: &mut watch::Receiver<Connectivity>,
-        authenticate: &mpsc::Sender<QueuedDelivery>,
-    ) -> ConnectionLoss {
-        let status = self.drive(state, authenticate).await;
+    pub(super) async fn run(&mut self, state: &mut impl Power) -> ConnectionLoss {
+        let status = self.drive(state).await;
         let resume_failed = self.probe.is_some();
         if status == DeliveryStatus::Protocol && !resume_failed {
             let _ = timeout(
@@ -79,22 +71,19 @@ where
         }
     }
 
-    async fn drive(
-        &mut self,
-        state: &mut watch::Receiver<Connectivity>,
-        authenticate: &mpsc::Sender<QueuedDelivery>,
-    ) -> DeliveryStatus {
-        let mut resumes = state.borrow().resumes;
+    async fn drive(&mut self, state: &mut impl Power) -> DeliveryStatus {
+        let authenticate = &self.queue.send;
+        let mut resumes = state.current().1;
         let mut capacity = None;
         loop {
-            let power = *state.borrow_and_update();
-            if power.suspended {
+            let (suspended, current) = state.current();
+            if suspended {
                 self.updates.delivery_status(DeliveryStatus::Suspended);
-                let _ = state.wait_for(|power| !power.suspended).await;
+                state.changed(true, resumes).await;
                 continue;
             }
-            if resumes != power.resumes {
-                resumes = power.resumes;
+            if resumes != current {
+                resumes = current;
                 self.start_probe(resumes);
             }
             let deadline = [
@@ -114,11 +103,11 @@ where
                 .map(|incoming| incoming.hold_capacity.is_some());
             let event = tokio::select! {
                 biased;
-                _ = state.wait_for(|power| power.suspended || power.resumes != resumes) => continue,
+                _ = state.changed(false, resumes) => continue,
                 permit = async {
                     let queue = authenticate.reserve().await.ok()?;
                     let delivery = if receipt_capacity == Some(false) {
-                        Some(self.updates.delivery_capacity.clone().acquire_owned().await.ok()?)
+                        Some(self.queue.delivery_capacity.clone().acquire_owned().await.ok()?)
                     } else {
                         None
                     };
@@ -173,16 +162,19 @@ where
     ) -> Result<(), DeliveryStatus> {
         match frame {
             Some(Ok(Message::Text(text))) => {
-                let arrival = Arrival::capture((self.updates.unlocked_epoch)());
+                let arrival = Arrival::capture(self.updates.unlocked_epoch());
                 let header: EventHeader =
                     serde_json::from_str(&text).map_err(|_| DeliveryStatus::Protocol)?;
                 if let Some(reply) = receipt(&header).map_err(|_| DeliveryStatus::Protocol)? {
-                    let hold_capacity =
-                        match self.pending.map(|queue| queue.reserve_hold(&text, &header)) {
-                            Some(Ok(hold_capacity)) => hold_capacity,
-                            Some(Err(_)) => return Ok(()),
-                            None => None,
+                    let hold_capacity = if self.updates.hold(&text, header.sender_id.as_deref()) {
+                        let Ok(permit) = self.queue.hold_capacity.clone().try_acquire_owned()
+                        else {
+                            return Ok(());
                         };
+                        Some(permit)
+                    } else {
+                        None
+                    };
                     if hold_capacity.is_none()
                         && self
                             .outbound
@@ -204,8 +196,8 @@ where
                     };
                     self.outbound
                         .push_back((Message::text(reply), Some(incoming)));
-                } else if let Some(queue) = self.pending {
-                    queue.control(&header.kind, &text, self.updates)?;
+                } else {
+                    self.updates.control(&header.kind, &text)?;
                 }
             }
             Some(Ok(Message::Ping(_))) => {

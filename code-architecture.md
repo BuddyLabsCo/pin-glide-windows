@@ -26,13 +26,14 @@ crates/
 │   ├── lib.rs          # Public core interface
 │   ├── process.rs      # Runtime, commands, snapshots, events and shutdown
 │   ├── storage.rs      # Per-user storage capabilities and atomic JSON writes
+│   ├── service/        # Shared HTTP and WSS client, Pairing sessions and Receipts
 │   ├── pairing/        # Pairing state, QR payload and key confirmation
 │   └── delivery/       # Decryption, message validation and latest OTP
 └── windows-app/
     ├── build.rs        # Compile the Slint UI
     ├── src/
     │   ├── main.rs     # Wire modules and start the app
-    │   ├── service/    # HTTP, WSS, Receipts and reconnect
+    │   ├── service/    # Confirmation, enrollment, delivery worker and reconnect
     │   ├── ui/         # View state, user actions and popup lifetime
     │   ├── platform/   # Clipboard, shortcut, tray, windows and startup
     │   └── storage/    # Settings, registration and key protection
@@ -58,9 +59,16 @@ within 500 lines.
   libraries and the two generated clients internally. Its public boundary
   uses portable Rust types. Cargo metadata checks the allowed dependencies
   and generated crate paths, including renamed and target-specific edges.
-  For this first path the Windows Service and registration adapters still
-  drive Pairing, connection management and protected registration on behalf
-  of Core. See the [Core decision][core] and [host decision][host].
+  See the [Core decision][core] and [host decision][host].
+- Core `service/` shares one origin, TLS policy and WebSocket upgrade
+  path across Pairing and Delivery. Core binds each session to its mode,
+  Receiver, ID and expiry. Limit the countdown to five minutes and the
+  earlier of the session and B deadlines. Only the current attempt can
+  publish progress. A returning window reads the current progress and
+  requests the QR separately. Explicit refresh replaces the attempt.
+  Windows continues confirmation with the claimed session and handles
+  protected registration. Both crates use the local peer in
+  `crates/receiver-core/tests/support/`.
 - Core `pairing/` owns provisional and active keys and the transitions from
   `credential_ready` to `credential_issued`. The first delivery WSS upgrade
   completes enrollment. The service adapter uses R for add-Sender creation and
@@ -72,8 +80,9 @@ within 500 lines.
   In `add_sender`, save the new key provisionally before confirmation and
   promote it on `completed` on the existing Receiver. Keep the delivery
   worker and its connection running during this operation.
-- The delivery adapter captures arrival time and order, then attempts the
-  Receipt before decryption. It owns reconnect, heartbeat, and Close handling.
+- The Core delivery transport captures arrival time and order, then attempts
+  the Receipt before decryption. It handles heartbeat and Close frames.
+  The Windows delivery worker manages reconnects and authentication.
   The same worker owns first enrollment and subsequent reconnects, or starts
   directly with the stored Receiver credential on launch. Windows power and
   connectivity notifications drive retry timing. A failed resume probe
@@ -210,12 +219,13 @@ for its invocation and the packaged Receiver's interactive first-use test.
 | `node scripts/quality/check.mjs build` | Windows x64 MSVC Debug link |
 | `node scripts/quality/check.mjs release` | Windows x64 MSVC Release link |
 | `node scripts/quality/check.mjs advisories` | RustSec advisories |
-| `node scripts/quality/check.mjs service` | Windows library, pairing confirmation and automated lifecycle tests with default features, plus Service tests with `development-transport` (including local HTTPS certificate and hostname verification) |
+| `node scripts/quality/check.mjs service` | Windows library, pairing confirmation and automated lifecycle tests with default features, plus Core Service tests with `development-transport` (including local HTTPS certificate and hostname verification) |
 | `cargo run --locked -p windows-app` | Open Welcome on Windows or reactivate the tray instance |
 | `cargo run --locked -p windows-app -- --startup` | Start in the tray without opening Welcome |
 | `cargo test --locked -p windows-app --test lifecycle startup_stays_hidden_and_explicit_launch_reopens_the_same_process -- --ignored --exact` | Check single-instance activation, window size, and hide-to-tray on an interactive Windows desktop using isolated settings |
 | `cargo test --locked -p windows-app --test settings_desktop -- --ignored --test-threads=1` | Check Settings navigation, language selection, startup rollback and reduced motion on an unlocked Windows desktop |
 | `cargo test --locked -p windows-app --test pairing_desktop -- --ignored` | Check key-check motion, QR removal and terminal states on an interactive Windows desktop |
+| `cargo test --locked -p windows-app --lib closes_reopens_and_refreshes_the_pairing_view -- --ignored` | Check QR continuity, countdown, expiry and explicit refresh on an interactive Windows desktop |
 | `cargo test --locked -p windows-app --test sms_desktop -- --ignored` | Check SMS popup rendering, scrolling and dismissal on an unlocked Windows desktop. Writes a synthetic OTP to the clipboard. |
 | `cargo test --locked -p windows-app --lib sms_stack_matches_the_reference_timeline -- --ignored` | Check SMS stack motion, overflow, and work-area and DPI changes in an isolated process on an unlocked Windows desktop. |
 

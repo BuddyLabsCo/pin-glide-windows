@@ -12,7 +12,7 @@ use crate::service::{
 async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
     const TOKEN: &str = "fixture-r";
     let (listener, origin) = listen("localhost");
-    let service = local_service(&listener, &origin, true);
+    let service = local_service(&origin);
     let (replacement, replaced) = oneshot::channel();
     let (stop, stopped) = mpsc::channel();
     let server = std::thread::spawn(move || {
@@ -79,7 +79,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
 
     const TOKEN: &str = "fixture-r";
     let (listener, origin) = listen("localhost");
-    let service = local_service(&listener, &origin, true);
+    let service = local_service(&origin);
     let (replacement, replaced) = oneshot::channel();
     let (receipt_sent, receipt_received) = oneshot::channel();
     let (continue_sending, may_send) = mpsc::channel();

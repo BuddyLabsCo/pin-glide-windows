@@ -2,23 +2,22 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
 };
 
-use receiver_core::pairing::{PairingMaterial, PairingOutcome, pairing_lifetime};
-use receiver_core::{Core, delivery::Inbox};
-use tokio::{
-    sync::{Semaphore, oneshot, watch},
-    time::{Instant, sleep_until, timeout},
+use receiver_core::{
+    Core, PairingStatus,
+    delivery::Inbox,
+    pairing::PairingOutcome,
+    service::{ClaimedPairing, PairingTarget},
 };
+use tokio::sync::{oneshot, watch};
 
 use super::{
     PairingOperation, PairingProgress, PairingStart, ProgressUpdates, RegistrationStore, Service,
-    SessionState, SmsReceiver, watch_session,
+    SmsReceiver, verify_and_save,
 };
 use crate::service::{
-    CreateError, DeliveryStatus, PairingSession, enrollment::finish_enrollment,
-    pairing_session_view, reconnect::Reconnect,
+    DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
 };
 
 pub(super) fn spawn(
@@ -43,9 +42,6 @@ pub(super) fn spawn(
         unlocked_epoch,
         inbox: Arc::clone(&inbox),
         notify_sms,
-        delivery_capacity: Arc::new(Semaphore::new(
-            crate::service::delivery::MAX_PENDING_DELIVERIES,
-        )),
     };
     let window_store = store.clone();
     let worker = thread::Builder::new()
@@ -81,7 +77,7 @@ pub(super) fn spawn(
                             &service,
                             &updates,
                             cancel.as_mut(),
-                            SystemTime::now,
+                            &core,
                             store.as_ref(),
                             start,
                         )
@@ -164,7 +160,7 @@ pub(super) async fn drive(
     service: &Service,
     updates: &ProgressUpdates,
     mut stopping: impl Future + Unpin,
-    now: impl FnOnce() -> SystemTime,
+    core: &Core,
     store: Option<&RegistrationStore>,
     start: PairingStart,
 ) {
@@ -195,10 +191,6 @@ pub(super) async fn drive(
             _ => {}
         }
     }
-    let Ok(material) = PairingMaterial::generate() else {
-        updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
-        return;
-    };
     let existing = if matches!(start, PairingStart::AddSender) {
         let Some(credential) = store.and_then(|store| store.receiver_credential().ok()) else {
             updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
@@ -208,50 +200,51 @@ pub(super) async fn drive(
     } else {
         None
     };
-    let create = async {
-        match existing {
-            Some((id, token)) => service.add_sender(id, &token).await,
-            None => service.new_receiver().await,
-        }
+    let target = match existing {
+        Some((receiver_id, ref token)) => PairingTarget::AddSender { receiver_id, token },
+        None => PairingTarget::NewReceiver,
     };
-    drive_session(service, updates, stopping, now, material, store, create).await;
-}
-
-async fn drive_session(
-    service: &Service,
-    updates: &ProgressUpdates,
-    mut stopping: impl Future + Unpin,
-    now: impl FnOnce() -> SystemTime,
-    material: PairingMaterial,
-    store: Option<&RegistrationStore>,
-    create: impl Future<Output = Result<PairingSession, CreateError>>,
-) {
-    let created = tokio::select! {
-        result = create => result,
-        _ = &mut stopping => {
-            updates.publish(PairingProgress::Finished(PairingOutcome::Canceled));
-            return;
+    let publish = |status| match status {
+        PairingStatus::Preparing => updates.publish(PairingProgress::Preparing),
+        PairingStatus::Waiting { seconds } => {
+            if let Some(code) = core.pairing_qr() {
+                updates.publish(PairingProgress::Waiting { code, seconds });
+            }
         }
+        PairingStatus::Confirming => updates.publish(PairingProgress::Confirming),
+        PairingStatus::Finished(outcome) => updates.publish(PairingProgress::Finished(outcome)),
     };
-    let Ok(session) = created else {
-        updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
+    let Ok(pairing) = core.pair(service, target, &mut stopping, publish).await else {
         return;
     };
+    finish_pairing(service, pairing, updates, store, stopping).await;
+}
+
+async fn finish_pairing(
+    service: &Service,
+    mut pairing: ClaimedPairing,
+    updates: &ProgressUpdates,
+    store: Option<&RegistrationStore>,
+    mut stopping: impl Future + Unpin,
+) {
+    let adding = pairing.session().adding_sender();
+    let session_id = pairing.session().session_id.clone();
     let pending_add = store
-        .filter(|_| session.mode == pairing_session_view::Mode::AddSender)
-        .map(|store| store.pending_add_guard(&session.session_id));
-    let lifetime = pairing_lifetime(
-        now(),
-        session.expires_at.into(),
-        session.pairing_token_expires_at.into(),
-    );
-    let deadline = Instant::now() + lifetime;
-    let (mut outcome, exiting) = tokio::select! {
+        .filter(|_| adding)
+        .map(|store| store.pending_add_guard(&session_id));
+    let interrupted = pairing.interrupted();
+    let (outcome, exiting) = tokio::select! {
         biased;
         _ = &mut stopping => (PairingOutcome::Canceled, true),
-        outcome = watch_session(service, &session, &material, deadline, updates, store) => (outcome, false),
-        _ = sleep_until(deadline) => (PairingOutcome::Expired, false),
+        reason = interrupted => (reason, reason == PairingOutcome::Canceled),
+        outcome = async {
+            if let Err(outcome) = verify_and_save(&mut pairing, store).await {
+                return outcome;
+            }
+            pairing.report_confirmation().await
+        } => (outcome, false),
     };
+    let (session, mut outcome) = pairing.finish(outcome);
     if outcome == PairingOutcome::KeyConfirmed(SessionState::CredentialReady) {
         if let Some(store) = store {
             finish_enrollment(service, store, updates, stopping, Some(&session)).await;
@@ -260,9 +253,7 @@ async fn drive_session(
         }
         return;
     }
-    if session.mode == pairing_session_view::Mode::AddSender
-        && let Some(store) = store
-    {
+    if adding && let Some(store) = store {
         let completed = outcome == PairingOutcome::KeyConfirmed(SessionState::Completed);
         let result = store.finish_add_sender(&session.session_id, &session.receiver_id, completed);
         drop(pending_add);
@@ -283,6 +274,6 @@ async fn drive_session(
             PairingOutcome::CreateFailed | PairingOutcome::Failed
         )
     {
-        let _ = timeout(Duration::from_secs(2), service.cancel_session(&session)).await;
+        session.cancel().await;
     }
 }
