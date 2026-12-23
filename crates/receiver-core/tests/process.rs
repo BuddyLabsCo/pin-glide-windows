@@ -5,22 +5,16 @@ use std::{
 };
 
 use receiver_core::{
-    Command, Core, DeliveryStatus, Event, Storage,
+    Command, Core, DeliveryStatus, Event,
     delivery::{Arrival, Inbox, PopupClose},
 };
-use zeroize::Zeroizing;
+#[path = "support/storage.rs"]
+mod platform;
+use platform::storage;
 
 #[path = "support/original.rs"]
 mod original;
 use original::queue_original;
-
-fn storage(directory: &tempfile::TempDir) -> Storage {
-    Storage {
-        directory: directory.path().to_owned(),
-        protect: |bytes| Ok(bytes.iter().map(|byte| !byte).collect()),
-        unprotect: |bytes| Ok(Zeroizing::new(bytes.iter().map(|byte| !byte).collect())),
-    }
-}
 
 #[test]
 fn process_owns_state_and_disables_queued_events_on_shutdown() {

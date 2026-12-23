@@ -4,14 +4,14 @@ use std::{
     sync::Mutex,
 };
 
-use receiver_core::delivery::ReceiveError;
+use crate::delivery::ReceiveError;
 
 use super::RegistrationStore;
 
 const MAX_LOG_BYTES: u64 = 16 * 1024;
 static LOG_WRITER: Mutex<()> = Mutex::new(());
 
-pub(crate) enum DeliveryRejection {
+pub enum DeliveryRejection {
     InvalidEnvelope,
     ReceiverMismatch,
     InboxUnavailable,
@@ -34,7 +34,7 @@ impl DeliveryRejection {
 }
 
 impl RegistrationStore {
-    pub(crate) fn record_delivery_rejection(&self, rejection: DeliveryRejection) -> io::Result<()> {
+    pub fn record_delivery_rejection(&self, rejection: DeliveryRejection) -> io::Result<()> {
         let _writer = LOG_WRITER
             .lock()
             .map_err(|_| io::Error::other("diagnostic writer unavailable"))?;
@@ -56,7 +56,11 @@ mod tests {
     #[test]
     fn rejection_log_stays_bounded_and_keeps_the_record_that_triggered_reset() {
         let dir = tempfile::tempdir().unwrap();
-        let store = RegistrationStore::new(dir.path().join("registration.json"));
+        let store = RegistrationStore::from_storage(crate::Storage {
+            directory: dir.path().into(),
+            protect: |_| unreachable!(),
+            unprotect: |_| unreachable!(),
+        });
         let path = dir.path().join("delivery-rejections.log");
         std::fs::write(&path, vec![0; MAX_LOG_BYTES as usize]).unwrap();
         store

@@ -15,7 +15,9 @@ use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use super::{DeliveryStatus, Service};
-use crate::storage::{PairingReference, RegistrationStore};
+use crate::storage::{
+    PairingReference, RegistrationStore, current_registration, pending_add, registration_at,
+};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -135,7 +137,7 @@ impl PairingOperation {
         Self::spawn(
             connect,
             notify,
-            RegistrationStore::for_current_user().ok(),
+            current_registration().ok(),
             start,
             notify_sms,
         )
@@ -147,7 +149,7 @@ impl PairingOperation {
         path: PathBuf,
         start: PairingStart,
     ) -> Self {
-        let store = RegistrationStore::new(path);
+        let store = registration_at(path);
         Self::spawn(connect, notify, Some(store), start, drop)
     }
 
@@ -159,7 +161,7 @@ impl PairingOperation {
         worker::spawn(
             connect,
             Arc::new(|| {}),
-            Some(RegistrationStore::new(path)),
+            Some(registration_at(path)),
             PairingStart::Registered,
             Arc::new(move |message| receive(message.original.into())),
             None,
@@ -180,7 +182,7 @@ impl PairingOperation {
             Arc::new(move || {
                 let _ = progress.submit(Command::Refresh);
             }),
-            Some(RegistrationStore::from_storage(core.storage().clone())),
+            Some(core.registration().clone()),
             start,
             Arc::new(move |message| {
                 let _ = receiver.submit(Command::Received(message));
@@ -283,7 +285,7 @@ async fn verify_and_save(
         .commit_provisional(&reference, key.as_bytes(), adding_sender)
         .map_err(|_| PairingOutcome::Failed)?;
     if adding_sender {
-        store.track_pending_add(&reference);
+        pending_add::track_pending_add(store, &reference);
     }
     Ok(())
 }

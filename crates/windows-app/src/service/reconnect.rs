@@ -1,6 +1,9 @@
 use std::{sync::LazyLock, time::Duration};
 
-use receiver_core::service::{SubscriptionError, delivery::DeliveryConnection};
+use receiver_core::{
+    registration::ReceiverCredential,
+    service::{SubscriptionError, delivery::DeliveryConnection},
+};
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until, timeout},
@@ -51,8 +54,7 @@ pub(crate) fn connectivity_improved() {
 
 pub(super) struct Reconnect<'a> {
     service: &'a Service,
-    token: &'a str,
-    receiver_id: &'a str,
+    credential: ReceiverCredential,
     updates: &'a ProgressUpdates,
     state: watch::Receiver<Connectivity>,
     backoff: usize,
@@ -61,14 +63,12 @@ pub(super) struct Reconnect<'a> {
 impl<'a> Reconnect<'a> {
     pub(super) fn new(
         service: &'a Service,
-        token: &'a str,
-        receiver_id: &'a str,
+        credential: ReceiverCredential,
         updates: &'a ProgressUpdates,
     ) -> Self {
         Self {
             service,
-            token,
-            receiver_id,
+            credential,
             updates,
             state: CONNECTIVITY.subscribe(),
             backoff: 0,
@@ -92,9 +92,7 @@ impl<'a> Reconnect<'a> {
             let result = tokio::select! {
                 biased;
                 _ = self.state.wait_for(|state| state.suspended || state.resumes != power.resumes) => continue,
-                result = timeout(Duration::from_secs(15), DeliveryConnection::open(
-                    self.service, self.token,
-                )) => result.unwrap_or(Err(SubscriptionError::Transport)),
+                result = timeout(Duration::from_secs(15), self.credential.connect(self.service)) => result.unwrap_or(Err(SubscriptionError::Transport)),
             };
             match result {
                 Ok(socket) => {
@@ -117,7 +115,11 @@ impl<'a> Reconnect<'a> {
         store: &RegistrationStore,
         mut connection: DeliveryConnection,
     ) {
-        let authenticate = start_processing(store, self.updates, self.receiver_id.to_owned());
+        let authenticate = start_processing(
+            store,
+            self.updates,
+            self.credential.receiver_id().to_owned(),
+        );
         loop {
             self.updates.delivery_status(DeliveryStatus::Ready);
             let loss = connection

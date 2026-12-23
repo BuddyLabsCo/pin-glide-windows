@@ -15,7 +15,8 @@ use super::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub(crate) enum Cleanup {
+#[serde(deny_unknown_fields)]
+pub enum Cleanup {
     PairingRemoved {
         receiver_id: String,
         pairing_id: String,
@@ -28,7 +29,6 @@ pub(crate) enum Cleanup {
 
 type Pending = BTreeMap<PathBuf, Vec<Cleanup>>;
 static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
-static JOURNAL_WRITER: Mutex<()> = Mutex::new(());
 
 fn pending() -> MutexGuard<'static, Pending> {
     PENDING.lock().unwrap_or_else(PoisonError::into_inner)
@@ -85,7 +85,7 @@ impl Cleanup {
 }
 
 impl RegistrationStore {
-    pub(crate) fn record_cleanup(&self, event: Cleanup) {
+    pub fn record_cleanup(&self, event: Cleanup) {
         self.queue_cleanup(Some(event));
     }
 
@@ -95,11 +95,14 @@ impl RegistrationStore {
         }
     }
 
-    pub(crate) fn flush_cleanup_on_shutdown(&self) {
-        let accepted = pending().get(&self.path).cloned().unwrap_or_default();
-        if !accepted.is_empty()
-            && let Err(error) = self.persist_cleanup_intent(&accepted)
-        {
+    pub fn flush_cleanup_on_shutdown(&self) {
+        if !pending().contains_key(&self.path) {
+            return;
+        }
+        if let Err(error) = registration_writer().and_then(|_writer| {
+            let accepted = pending().get(&self.path).cloned().unwrap_or_default();
+            self.persist_cleanup_intent(&accepted)
+        }) {
             eprintln!(
                 "Could not save Receiver cleanup before exit: {}",
                 error.kind()
@@ -124,19 +127,16 @@ impl RegistrationStore {
 
     fn retry_cleanup(&self) {
         loop {
-            let snapshot = pending()[&self.path].clone();
-            if let Err(error) = self.flush_cleanup(&snapshot) {
-                eprintln!(
-                    "Could not persist Receiver cleanup. Will retry: {}",
-                    error.kind()
-                );
-                thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-            let mut pending = pending();
-            if pending[&self.path] == snapshot {
-                pending.remove(&self.path);
-                return;
+            match self.flush_cleanup() {
+                Ok(true) => return,
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!(
+                        "Could not persist Receiver cleanup. Will retry: {}",
+                        error.kind()
+                    );
+                    thread::sleep(Duration::from_secs(1));
+                }
             }
         }
     }
@@ -161,9 +161,10 @@ impl RegistrationStore {
         Ok(durable)
     }
 
-    fn flush_cleanup(&self, events: &[Cleanup]) -> io::Result<()> {
+    fn flush_cleanup(&self) -> io::Result<bool> {
         let _writer = registration_writer()?;
-        let durable = self.persist_cleanup_intent(events)?;
+        let snapshot = pending()[&self.path].clone();
+        let durable = self.persist_cleanup_intent(&snapshot)?;
         let mut registration = Self::read_file(&self.path)?;
         let mut changed = false;
         for event in &durable {
@@ -181,32 +182,21 @@ impl RegistrationStore {
         }) {
             remove_file_if_present(&self.enrollment_path())?;
         }
-        self.retire_cleanup_intent(&durable)
+        remove_file_if_present(&self.cleanup_path())?;
+        let mut pending = pending();
+        if pending[&self.path] != snapshot {
+            return Ok(false);
+        }
+        pending.remove(&self.path);
+        Ok(true)
     }
 
     fn persist_cleanup_intent(&self, accepted: &[Cleanup]) -> io::Result<Vec<Cleanup>> {
-        let _writer = JOURNAL_WRITER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         let mut durable = self.read_cleanup()?;
         if merge(&mut durable, accepted) {
             replace_json(&self.cleanup_path(), &durable)?;
         }
         Ok(durable)
-    }
-
-    fn retire_cleanup_intent(&self, applied: &[Cleanup]) -> io::Result<()> {
-        let _writer = JOURNAL_WRITER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut durable = self.read_cleanup()?;
-        durable.retain(|event| !applied.contains(event));
-        let journal = self.cleanup_path();
-        if durable.is_empty() {
-            remove_file_if_present(&journal)
-        } else {
-            replace_json(&journal, &durable)
-        }
     }
 }
 

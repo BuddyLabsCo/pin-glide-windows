@@ -8,7 +8,8 @@ use tempfile::tempdir;
 #[path = "../../tests/support/dpapi.rs"]
 mod dpapi;
 
-use super::{PairingReference, RegistrationStore, SenderNameError};
+use super::registration_at;
+use receiver_core::registration::{PairingReference, SenderNameError};
 
 #[test]
 fn deletes_only_the_unreadable_pairing_and_keeps_delivery_credentials() {
@@ -29,86 +30,63 @@ fn deletes_only_the_unreadable_pairing_and_keeps_delivery_credentials() {
         .to_string(),
     )
     .unwrap();
-    let store = RegistrationStore::new(path.clone());
+    let store = registration_at(path.clone());
     assert!(store.delete_unreadable_pairing("working").is_err());
     assert_eq!(
         store
-            .sender_devices()
+            .snapshot()
             .unwrap()
+            .pairings
             .iter()
             .map(|device| (device.pairing_id.as_str(), device.needs_repair))
             .collect::<Vec<_>>(),
         [("broken", true), ("short", true), ("working", false)]
     );
     for (id, sender) in [("broken", "first"), ("short", "second")] {
-        assert!(store.delivery_target("receiver", id, sender).is_none());
+        use receiver_core::delivery::{Arrival, Envelope, ReceiveError};
+        let envelope = Envelope {
+            pairing_id: id,
+            crypto_version: 1,
+            nonce: "",
+            ciphertext: "",
+        };
+        assert!(matches!(
+            store.receive(
+                "receiver",
+                sender,
+                Arrival::capture(None),
+                envelope,
+                &Default::default()
+            ),
+            Err(receiver_core::registration::DeliveryRejection::Receive(
+                ReceiveError::PairingKeyUnavailable
+            ))
+        ));
         store.delete_unreadable_pairing(id).unwrap();
         assert!(store.delete_unreadable_pairing(id).is_err());
     }
-    let reopened = RegistrationStore::new(path);
-    let (receiver, token) = reopened.receiver_credential().unwrap();
-    assert_eq!(receiver, "receiver");
-    assert_eq!(token.as_str(), "receiver-token");
-    assert_eq!(reopened.sender_devices().unwrap().len(), 1);
-    let delivery = reopened
-        .delivery_target("receiver", "working", "third")
-        .unwrap();
-    assert_eq!(*delivery.key, [7; 32]);
-    reopened
-        .name_sender("working", &" Working ".encode_utf16().collect::<Vec<_>>())
-        .unwrap();
-    reopened
-        .name_sender("working", &" Travel ".encode_utf16().collect::<Vec<_>>())
-        .unwrap();
-    let delivery = reopened
-        .delivery_target("receiver", "working", "third")
-        .unwrap();
-    assert_eq!(delivery.name, "Travel");
-}
-
-#[test]
-fn saves_only_a_valid_unique_sender_name_and_preserves_it_on_failure() {
-    use super::SenderNameError::{Duplicate, Empty, InvalidCharacter, TooLong};
-
-    let directory = tempdir().unwrap();
-    let path = directory.path().join("registration.json");
-    fs::write(
-        &path,
-        json!({
-            "version": 4,
-            "receiver_id": "receiver",
-            "active_pairings": {
-                "first": {"sender_id": "sender-1", "protected_key": [], "name": "Σender"},
-                "second": {"sender_id": "sender-2", "protected_key": [], "name": "未命名设备-2"}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let store = RegistrationStore::new(path.clone());
-    for (input, expected) in [
-        ("\u{3000}\t".encode_utf16().collect::<Vec<_>>(), Empty),
-        ("ςENDER".encode_utf16().collect(), Duplicate),
-        ("🚀".repeat(41).encode_utf16().collect(), TooLong),
-        (vec![0xd800], InvalidCharacter),
-    ] {
-        assert!(matches!(store.name_sender("second", &input), Err(error) if error == expected));
-        assert_eq!(
-            store.sender_name("second").unwrap().as_deref(),
-            Some("未命名设备-2")
-        );
-    }
-    let name = "🚀".repeat(40);
-    store
-        .name_sender(
-            "second",
-            &format!("　{name}\t").encode_utf16().collect::<Vec<_>>(),
-        )
-        .unwrap();
+    let reopened = registration_at(path.clone());
     assert_eq!(
-        RegistrationStore::new(path).sender_name("second").unwrap(),
-        Some(name)
+        reopened.receiver_credential().unwrap().receiver_id(),
+        "receiver"
     );
+    assert_eq!(reopened.snapshot().unwrap().pairings.len(), 1);
+    reopened
+        .rename_sender("working", &" Working ".encode_utf16().collect::<Vec<_>>())
+        .unwrap();
+    reopened
+        .rename_sender("working", &" Travel ".encode_utf16().collect::<Vec<_>>())
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        dpapi::unprotect(&saved["protected_receiver_token"]),
+        b"receiver-token"
+    );
+    assert_eq!(
+        dpapi::unprotect(&saved["active_pairings"]["working"]["protected_key"]),
+        [7; 32]
+    );
+    assert_eq!(reopened.snapshot().unwrap().pairings[0].name, "Travel");
 }
 
 #[test]
@@ -142,13 +120,13 @@ fn verify_migration(version: u32) {
     }
     let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
     fs::write(&path, &legacy_bytes).unwrap();
-    let store = RegistrationStore::new(path.clone());
+    let store = registration_at(path.clone());
     let expected = [
         ("active-pairing", "未命名设备"),
         ("named-pairing", "未命名设备-2"),
         ("other-pairing", "未命名设备-3"),
     ];
-    let devices = store.sender_devices().unwrap();
+    let devices = store.snapshot().unwrap().pairings;
     assert_eq!(
         devices
             .iter()
@@ -166,14 +144,14 @@ fn verify_migration(version: u32) {
         .unwrap();
     let unchanged_name = "未命名设备".encode_utf16().collect::<Vec<_>>();
     assert!(matches!(
-        store.name_sender("active-pairing", &unchanged_name),
+        store.rename_sender("active-pairing", &unchanged_name),
         Err(SenderNameError::Storage)
     ));
     assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
     drop(locked);
 
     store
-        .name_sender("active-pairing", &unchanged_name)
+        .rename_sender("active-pairing", &unchanged_name)
         .unwrap();
     let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(current["version"], 4);
@@ -190,30 +168,13 @@ fn verify_migration(version: u32) {
         legacy["provisional_pairing"]
     );
     let staged: Value =
-        serde_json::from_slice(&fs::read(store.enrollment_path()).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(path.with_extension("pending.json")).unwrap()).unwrap();
     let pending = &staged["provisional_pairing"];
     assert_eq!(pending["session_id"], "first");
     assert_eq!(pending["receiver_id"], "provisional-receiver");
     assert_eq!(pending["pairing_id"], "provisional-pairing");
     assert_eq!(pending["sender_id"], "provisional-sender");
     assert_eq!(dpapi::unprotect(&pending["protected_key"]), [42; 32]);
-}
-
-#[test]
-fn refuses_unreadable_and_newer_registration_files_without_overwriting_them() {
-    let directory = tempdir().unwrap();
-    let path = directory.path().join("registration.json");
-    let store = RegistrationStore::new(path.clone());
-    for content in [
-        "broken JSON",
-        r#"{"version":5,"active_pairings":{}}"#,
-        r#"{"version":2,"active_pairings":{"unknown":{"protected_key":"invalid"}}}"#,
-    ] {
-        fs::write(&path, content).unwrap();
-        let result = store.commit_provisional(&reference("session"), &[42; 32], false);
-        assert_eq!(result.is_err(), content.contains(r#""version":5"#));
-        assert_eq!(fs::read_to_string(&path).unwrap(), content);
-    }
 }
 
 fn reference(session_id: &str) -> PairingReference<'_> {

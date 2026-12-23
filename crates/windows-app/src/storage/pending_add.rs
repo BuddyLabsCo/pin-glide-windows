@@ -21,38 +21,31 @@ pub(crate) struct AddSenderGuard<'a> {
     session_id: &'a str,
 }
 
-impl RegistrationStore {
-    pub(crate) fn watch_pending_adds(&self) -> watch::Receiver<PendingAdds> {
-        PENDING.subscribe()
-    }
+pub(crate) fn watch_pending_adds() -> watch::Receiver<PendingAdds> {
+    PENDING.subscribe()
+}
 
-    pub(crate) fn pending_add<'a>(&self, pending: &'a PendingAdds) -> Option<&'a PendingAdd> {
-        pending.get(&self.path)
-    }
+pub(crate) fn current_pending_add(store: &RegistrationStore) -> Option<PendingAdd> {
+    PENDING.borrow().get(store.path()).cloned()
+}
 
-    pub(crate) fn current_pending_add(&self) -> Option<PendingAdd> {
-        self.pending_add(&PENDING.borrow()).cloned()
-    }
+pub(crate) fn track_pending_add(store: &RegistrationStore, reference: &PairingReference<'_>) {
+    PENDING.send_modify(|pending| {
+        pending.insert(
+            store.path().to_owned(),
+            PendingAdd {
+                session_id: reference.session_id.into(),
+                receiver_id: reference.receiver_id.into(),
+                sender_id: reference.sender_id.into(),
+                pairing_id: reference.pairing_id.into(),
+            },
+        );
+    });
+}
 
-    pub(crate) fn track_pending_add(&self, reference: &PairingReference<'_>) {
-        PENDING.send_modify(|pending| {
-            pending.insert(
-                self.path.clone(),
-                PendingAdd {
-                    session_id: reference.session_id.into(),
-                    receiver_id: reference.receiver_id.into(),
-                    sender_id: reference.sender_id.into(),
-                    pairing_id: reference.pairing_id.into(),
-                },
-            );
-        });
-    }
-
-    pub(crate) fn pending_add_guard<'a>(&'a self, session_id: &'a str) -> AddSenderGuard<'a> {
-        AddSenderGuard {
-            store: self,
-            session_id,
-        }
+impl<'a> AddSenderGuard<'a> {
+    pub(crate) fn new(store: &'a RegistrationStore, session_id: &'a str) -> Self {
+        Self { store, session_id }
     }
 }
 
@@ -68,10 +61,10 @@ impl Drop for AddSenderGuard<'_> {
     fn drop(&mut self) {
         PENDING.send_if_modified(|pending| {
             let current = pending
-                .get(&self.store.path)
+                .get(self.store.path())
                 .is_some_and(|entry| entry.session_id == self.session_id);
             if current {
-                pending.remove(&self.store.path);
+                pending.remove(self.store.path());
             }
             current
         });

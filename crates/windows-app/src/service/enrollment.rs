@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use receiver_core::{
     pairing::{EnrollmentAction, EnrollmentEvent},
-    service::{PairingAttempt, PairingSession, Redemption, SubscriptionError},
+    service::{PairingAttempt, PairingSession, SubscriptionError},
 };
 
 use super::{
@@ -94,7 +94,7 @@ async fn issue_credential(
                     PairingProgress::CredentialReady
                 });
                 registration.save_registration(|| store.save_enrollment(&pending))?;
-                event = redeem(service, store, &pending, attempt).await?;
+                event = pending.redeem(service, store, attempt).await?;
             }
             EnrollmentAction::Connect(phase) => {
                 pending.phase = phase;
@@ -117,8 +117,10 @@ async fn connect_and_promote(
     attempt: &PairingAttempt,
 ) -> Result<(), PairingOutcome> {
     updates.publish(PairingProgress::Connecting);
-    let token = pending.token(store).map_err(|_| PairingOutcome::Failed)?;
-    let mut receiver = Reconnect::new(service, &token, &pending.receiver_id, updates);
+    let credential = pending
+        .issued_credential(store)
+        .map_err(|_| PairingOutcome::Failed)?;
+    let mut receiver = Reconnect::new(service, credential, updates);
     let opened = tokio::select! {
         biased;
         _ = attempt.cancelled() => return Err(PairingOutcome::Canceled),
@@ -152,38 +154,9 @@ fn start(
         operation_id,
         session.expires_at(),
         session
-            .protected_token(&store.storage)
+            .protected_token(store.storage())
             .map_err(|_| PairingOutcome::Failed)?,
     ))
-}
-
-async fn redeem(
-    service: &Service,
-    store: &RegistrationStore,
-    pending: &Enrollment,
-    attempt: i64,
-) -> Result<EnrollmentEvent<Vec<u8>>, PairingOutcome> {
-    if !pending
-        .phase
-        .can_redeem_at(SystemTime::now(), pending.expires_at)
-    {
-        return Ok(EnrollmentEvent::Rejected);
-    }
-    let Ok(token) = pending.token(store) else {
-        return Ok(EnrollmentEvent::Rejected);
-    };
-    service
-        .redeem(
-            Redemption {
-                session_id: &pending.session_id,
-                receiver_id: &pending.receiver_id,
-                token: &token,
-                operation_id: &pending.operation_id,
-                attempt,
-            },
-            &store.storage,
-        )
-        .await
 }
 
 fn reject<T>(

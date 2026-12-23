@@ -47,6 +47,14 @@ pub(super) fn spawn(
     let worker = thread::Builder::new()
         .name("pairing".into())
         .spawn(move || {
+            let core = core.or_else(|| {
+                let registration = store
+                    .clone()
+                    .unwrap_or_else(|| crate::storage::registration_at(PathBuf::new()));
+                Core::start_with_registration(registration, true, || {})
+                    .ok()
+                    .map(Arc::new)
+            });
             if let Some(reason) = store
                 .as_ref()
                 .and_then(|store| startup_status(start, store))
@@ -54,13 +62,6 @@ pub(super) fn spawn(
                 updates.delivery_status(reason);
                 return;
             }
-            let core = core.or_else(|| {
-                let storage = store.as_ref().map_or_else(
-                    || crate::storage::platform_storage(PathBuf::new()),
-                    |store| store.storage.clone(),
-                );
-                Core::start(storage, true, || {}).ok().map(Arc::new)
-            });
             match (connect(), core) {
                 (Some(service), Some(core)) => {
                     let cancelled = updates.cancel_authentication.clone();
@@ -128,11 +129,7 @@ pub(super) fn shutdown(
     }
 }
 
-pub(super) fn startup_status(
-    start: PairingStart,
-    store: &RegistrationStore,
-) -> Option<DeliveryStatus> {
-    store.resume_cleanup();
+fn startup_status(start: PairingStart, store: &RegistrationStore) -> Option<DeliveryStatus> {
     if !matches!(start, PairingStart::Registered) || store.receiver_credential().is_ok() {
         return None;
     }
@@ -148,11 +145,11 @@ async fn receive_registered(
     store: &RegistrationStore,
     updates: &ProgressUpdates,
 ) {
-    let Ok((receiver_id, token)) = store.receiver_credential() else {
+    let Ok(credential) = store.receiver_credential() else {
         updates.delivery_status(DeliveryStatus::MissingCredential);
         return;
     };
-    let mut receiver = Reconnect::new(service, &token, &receiver_id, updates);
+    let mut receiver = Reconnect::new(service, credential, updates);
     if let Ok(connection) = receiver.open(false).await {
         receiver.receive(store, connection).await;
     }
@@ -205,7 +202,7 @@ pub(super) async fn drive(
         None
     };
     let target = match existing {
-        Some((receiver_id, ref token)) => PairingTarget::AddSender { receiver_id, token },
+        Some(ref credential) => PairingTarget::SavedReceiver(credential),
         None => PairingTarget::NewReceiver,
     };
     let publish = |observer| updates.pairing_changed(observer);
@@ -226,7 +223,7 @@ async fn finish_pairing(
     let session_id = pairing.session().session_id.clone();
     let pending_add = store
         .filter(|_| adding)
-        .map(|store| store.pending_add_guard(&session_id));
+        .map(|store| crate::storage::pending_add::AddSenderGuard::new(store, &session_id));
     let (outcome, exiting) = tokio::select! {
         biased;
         _ = &mut stopping => (PairingOutcome::Canceled, true),

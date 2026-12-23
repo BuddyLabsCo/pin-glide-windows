@@ -5,13 +5,13 @@ use super::{Receiver, StartPairing};
 use crate::service::{
     DeliveryStatus, PairingOperation, PairingOutcome, PairingProgress, PairingStart, Service,
 };
-use crate::storage::SenderNameError;
 use crate::{NamePaste, PairingStage, PairingWindow, platform};
 use i_slint_core::{
     input::{InternalKeyEvent, KeyEvent, KeyEventType},
     window::WindowInner,
 };
 use qrcode::{Color, QrCode};
+use receiver_core::registration::SenderNameError;
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, PlatformError, Rgb8Pixel, SharedPixelBuffer,
 };
@@ -368,7 +368,7 @@ fn finish_naming() {
         let result = if view.window.get_invalid_paste() {
             Err(SenderNameError::InvalidCharacter)
         } else {
-            store.name_sender(&pairing_id, &input.encode_utf16().collect::<Vec<_>>())
+            store.rename_sender(&pairing_id, &input.encode_utf16().collect::<Vec<_>>())
         };
         let error = match result {
             Ok(_) => match view.show_main() {

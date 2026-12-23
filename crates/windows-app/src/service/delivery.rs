@@ -9,7 +9,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use super::{DeliveryStatus, pairing_operation::ProgressUpdates, reconnect::Connectivity};
-use crate::storage::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore};
+use crate::storage::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add};
 
 #[cfg(test)]
 mod tests;
@@ -85,7 +85,7 @@ impl DeliveryHost for Receiver<'_> {
     }
 
     fn hold(&self, text: &str, sender_id: Option<&str>) -> bool {
-        if let Some(pending) = self.store.current_pending_add()
+        if let Some(pending) = pending_add::current_pending_add(&self.store)
             && let Some(sender) = sender_id
             && let Ok(address) = serde_json::from_str::<DeliveryAddress>(text)
             && address.receiver_id == self.receiver_id
@@ -126,7 +126,12 @@ pub(super) fn sender_label(
     store: &RegistrationStore,
     pairing_id: &str,
 ) -> std::io::Result<Option<String>> {
-    store.sender_name(pairing_id)
+    Ok(store
+        .snapshot()?
+        .pairings
+        .into_iter()
+        .find(|row| row.pairing_id == pairing_id)
+        .map(|row| row.name))
 }
 
 #[cfg(all(test, windows))]
@@ -139,13 +144,13 @@ fn delivery_resolves_the_latest_name_for_the_pairing_id() {
         r#"{"version":4,"active_pairings":{"pair-1":{"sender_id":"sender-1","protected_key":[],"name":"Old"}}}"#,
     )
     .unwrap();
-    let store = RegistrationStore::new(path);
+    let store = crate::storage::registration_at(path);
     assert_eq!(
         sender_label(&store, "pair-1").unwrap().as_deref(),
         Some("Old")
     );
     store
-        .name_sender("pair-1", &"Office".encode_utf16().collect::<Vec<_>>())
+        .rename_sender("pair-1", &"Office".encode_utf16().collect::<Vec<_>>())
         .unwrap();
     assert_eq!(
         sender_label(&store, "pair-1").unwrap().as_deref(),
@@ -171,7 +176,7 @@ pub(super) fn start_processing<'a>(
     let inbox = updates.inbox.clone();
     let notify = updates.notify_sms.clone();
     let mut cancelled = updates.cancel_authentication.subscribe();
-    let mut pending = store.watch_pending_adds();
+    let mut pending = pending_add::watch_pending_adds();
     let runtime = tokio::runtime::Handle::current();
     let worker = tokio::task::spawn_blocking(move || {
         let mut held = VecDeque::new();
@@ -208,7 +213,7 @@ pub(super) fn start_processing<'a>(
                             }
                         }
                     };
-                let snapshot = store.pending_add(&pending.borrow_and_update()).cloned();
+                let snapshot = pending.borrow_and_update().get(store.path()).cloned();
                 let is_pending = |delivery: &Delivery| {
                     snapshot.as_ref().is_some_and(|entry| {
                         entry.matches(
@@ -254,15 +259,9 @@ fn authenticate(
     store: &RegistrationStore,
     inbox: &std::sync::Mutex<Inbox>,
 ) -> Result<(Original, String), DeliveryRejection> {
-    let target = store.delivery_target(receiver_id, &delivery.pairing_id, &delivery.sender_id);
-    let (key, sender_name) = target.map_or_else(
-        || (None, String::new()),
-        |target| (Some(target.key), target.name),
-    );
-    let mut inbox = inbox
-        .lock()
-        .map_err(|_| DeliveryRejection::InboxUnavailable)?;
-    let result = inbox.receive(
+    let (original, sender_name) = store.receive(
+        receiver_id,
+        &delivery.sender_id,
         arrival,
         Envelope {
             pairing_id: &delivery.pairing_id,
@@ -270,12 +269,14 @@ fn authenticate(
             nonce: &delivery.nonce,
             ciphertext: &delivery.ciphertext,
         },
-        |_| key,
-    );
-    let original = result.map_err(DeliveryRejection::Receive)?;
+        inbox,
+    )?;
     #[cfg(all(windows, debug_assertions))]
     if let Some(code) = crate::test_environment::take_test_code() {
-        inbox.record_code(&original, code);
+        inbox
+            .lock()
+            .map_err(|_| DeliveryRejection::InboxUnavailable)?
+            .record_code(&original, code);
     }
     Ok((original, sender_name))
 }
