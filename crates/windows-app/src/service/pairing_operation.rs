@@ -10,7 +10,7 @@ use receiver_core::{
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
     service::{
-        ClaimedPairing, PairingAttempt,
+        PairingAttempt,
         delivery::{DeliveryWorker, OriginalTarget},
     },
 };
@@ -18,9 +18,7 @@ use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use super::{DeliveryStatus, Service};
-use crate::storage::{
-    PairingReference, RegistrationStore, current_registration, pending_add, registration_at,
-};
+use crate::storage::{RegistrationStore, current_registration, registration_at};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -255,32 +253,4 @@ impl PairingOperation {
     pub fn shutdown(mut self) {
         worker::shutdown(self.worker.take(), self.store.as_ref());
     }
-}
-
-async fn verify_and_save(
-    pairing: &mut ClaimedPairing,
-    store: Option<&RegistrationStore>,
-) -> Result<(), PairingOutcome> {
-    let init = pairing.next_relay().await?;
-    let (pending, reply) = pairing.begin_confirmation(&init)?;
-    pairing.send_relay(reply).await?;
-    let reply = pairing.next_relay().await?;
-    let key = pending.verify(&reply).map_err(|_| PairingOutcome::Failed)?;
-    let session = pairing.session();
-    let claim = pairing.claim();
-    let reference = PairingReference {
-        session_id: &session.session_id,
-        receiver_id: &session.receiver_id,
-        pairing_id: &claim.pairing_id,
-        sender_id: &claim.sender_id,
-    };
-    let store = store.ok_or(PairingOutcome::Failed)?;
-    let adding_sender = session.adding_sender();
-    store
-        .commit_provisional(&reference, key.as_bytes(), adding_sender)
-        .map_err(|_| PairingOutcome::Failed)?;
-    if adding_sender {
-        pending_add::track_pending_add(store, &reference);
-    }
-    Ok(())
 }

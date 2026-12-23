@@ -70,16 +70,18 @@ test("dependency policy rejects forbidden metadata even when renamed, optional o
     generatedEdge,
     { name: "tokio", source: "registry+fixture" },
     { name: "reqwest", source: "registry+fixture" },
+    { name: "quircs", source: "registry+fixture", kind: "dev" },
     { name: "pin-glide-wss", path: resolve(workspace, "generated/wss-models") },
   );
   assert.deepEqual(dependencyIssues(metadata), []);
-  core.dependencies.push(slintEdge, { ...slintEdge, name: "windows-sys" });
+  core.dependencies.push(slintEdge, { ...slintEdge, name: "windows-sys" }, { name: "quircs", source: "registry+fixture" });
   http.dependencies.push(coreEdge);
   generatedEdge.path = resolve(workspace, "elsewhere");
   assert.deepEqual(dependencyIssues(metadata), [
     "receiver-core: forbidden dependency pin-glide-http",
     "receiver-core: forbidden dependency slint",
     "receiver-core: forbidden dependency windows-sys",
+    "receiver-core: forbidden dependency quircs",
     "windows-app: forbidden dependency pin-glide-http",
     "pin-glide-http: forbidden dependency receiver-core",
   ]);

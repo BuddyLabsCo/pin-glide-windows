@@ -15,7 +15,7 @@ use super::{
 use crate::{
     Core, PairingObserver, PairingStatus,
     pairing::{PairingMaterial, PairingOutcome, pairing_lifetime},
-    registration::ReceiverCredential,
+    registration::{ReceiverCredential, RegistrationStore, pending_add::AddSenderGuard},
 };
 
 pub enum PairingTarget<'a> {
@@ -26,6 +26,7 @@ pub enum PairingTarget<'a> {
 pub struct PairingHandoff {
     pub session: PairingSession,
     pub attempt: PairingAttempt,
+    pub pending_add: Option<AddSenderGuard>,
 }
 
 pub struct ClaimedPairing {
@@ -33,7 +34,8 @@ pub struct ClaimedPairing {
     pub(super) claim: Claim,
     pub(super) events: PairingEvents,
     pub(super) material: PairingMaterial,
-    attempt: PairingAttempt,
+    pub(super) attempt: PairingAttempt,
+    pub(super) store: RegistrationStore,
     pub(super) deadline: Instant,
 }
 
@@ -114,6 +116,7 @@ impl Core {
                     events,
                     material,
                     attempt,
+                    store: self.registration().clone(),
                     deadline,
                 });
             }
@@ -135,20 +138,21 @@ impl Core {
     }
 }
 
+impl PairingAttempt {
+    pub fn save_registration(
+        &self,
+        save: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), PairingOutcome> {
+        self.save_at(PairingStatus::Registering, save)
+    }
+}
+
 impl ClaimedPairing {
-    pub fn session(&self) -> &PairingSession {
-        &self.session
-    }
-
-    pub fn claim(&self) -> &Claim {
-        &self.claim
-    }
-
-    pub fn cancelled(&self) -> impl Future<Output = ()> + use<> {
+    pub(super) fn cancelled(&self) -> impl Future<Output = ()> + use<> {
         self.attempt.cancelled()
     }
 
-    pub fn interrupted(&self) -> impl Future<Output = PairingOutcome> + use<> {
+    pub(super) fn interrupted(&self) -> impl Future<Output = PairingOutcome> + use<> {
         let cancelled = self.cancelled();
         let deadline = self.deadline;
         async move {
@@ -159,7 +163,11 @@ impl ClaimedPairing {
         }
     }
 
-    pub fn finish(mut self, outcome: PairingOutcome) -> (PairingHandoff, PairingOutcome) {
+    pub(super) fn finish(
+        mut self,
+        outcome: PairingOutcome,
+        pending_add: Option<AddSenderGuard>,
+    ) -> (PairingHandoff, PairingOutcome) {
         self.session.cancel_on_drop = None;
         let status = match outcome {
             PairingOutcome::KeyConfirmed(_) if Instant::now() >= self.deadline => {
@@ -180,6 +188,7 @@ impl ClaimedPairing {
             PairingHandoff {
                 session: self.session,
                 attempt: self.attempt,
+                pending_add,
             },
             outcome,
         )
@@ -267,6 +276,9 @@ async fn watch_session(
     };
     if snapshot.state != SessionState::AwaitingConfirmation {
         return Err(outcome(snapshot.state, None));
+    }
+    if snapshot.receiver_confirmed {
+        return Err(PairingOutcome::Failed);
     }
     let claim = snapshot.into_claim().ok_or(PairingOutcome::Failed)?;
     Ok((events, claim))

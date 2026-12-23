@@ -27,9 +27,10 @@ pub(crate) mod socket;
 use socket::accept_socket;
 pub use socket::read_request_parts;
 
-#[path = "sender.rs"]
+#[path = "../../../receiver-core/tests/support/sender.rs"]
 mod sender;
-pub use sender::{decode_pixels, sender_handshake};
+#[allow(unused_imports)]
+pub use sender::{decode_pixels, decode_qr, sender_handshake};
 #[path = "../../../receiver-core/tests/support/tls.rs"]
 pub(crate) mod tls;
 pub use tls::acceptor;
@@ -108,22 +109,6 @@ pub fn send_authenticated_delivery(
 
 pub const TOKEN: &str = "fixture-pairing-b";
 pub const RECEIVER_TOKEN: &str = "fixture-receiver-r";
-
-pub fn decode_qr(code: &qrcode::QrCode) -> Value {
-    let width = (code.width() + 8) * 4;
-    let mut pixels = vec![255; width * width];
-    for row in 0..code.width() {
-        for column in 0..code.width() {
-            if code[(column, row)] == qrcode::Color::Dark {
-                for offset in 0..4 {
-                    let left = ((row + 4) * 4 + offset) * width + (column + 4) * 4;
-                    pixels[left..left + 4].fill(0);
-                }
-            }
-        }
-    }
-    decode_pixels(width, width, &pixels)
-}
 
 pub fn listen() -> (TcpListener, Service) {
     let (listener, origin) = listen_origin();

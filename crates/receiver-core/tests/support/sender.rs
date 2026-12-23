@@ -15,7 +15,27 @@ pub fn decode_pixels(width: usize, height: usize, pixels: &[u8]) -> Value {
     serde_json::from_slice(&qr.decode().unwrap().payload).unwrap()
 }
 
+pub fn decode_qr(code: &qrcode::QrCode) -> Value {
+    let width = (code.width() + 8) * 4;
+    let mut pixels = vec![255; width * width];
+    for row in 0..code.width() {
+        for column in 0..code.width() {
+            if code[(column, row)] == qrcode::Color::Dark {
+                for offset in 0..4 {
+                    let left = ((row + 4) * 4 + offset) * width + (column + 4) * 4;
+                    pixels[left..left + 4].fill(0);
+                }
+            }
+        }
+    }
+    decode_pixels(width, width, &pixels)
+}
+
 pub fn sender_handshake(socket: &mut Socket, qr: &Value) -> [u8; 32] {
+    sender_handshake_with_challenge(socket, qr, true)
+}
+
+pub fn sender_handshake_with_challenge(socket: &mut Socket, qr: &Value, matches: bool) -> [u8; 32] {
     type KemType = hpke::kem::DhP256HkdfSha256;
     let session = qr["sessionId"].as_str().unwrap();
     let decode = |field: &Value| STANDARD.decode(field.as_str().unwrap()).unwrap();
@@ -60,7 +80,7 @@ pub fn sender_handshake(socket: &mut Socket, qr: &Value) -> [u8; 32] {
     .unwrap();
     assert_eq!(plaintext["challengeA"], challenge);
     let confirmation = json!({
-        "type":"key_confirmation", "role":"sender", "challengeW":plaintext["challengeW"],
+        "type":"key_confirmation", "role":"sender", "challengeW":if matches { plaintext["challengeW"].clone() } else { json!(STANDARD.encode([99; 32])) },
     })
     .to_string();
     let nonce = Nonce::from([34; 12]);

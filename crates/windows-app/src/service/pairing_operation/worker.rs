@@ -15,11 +15,9 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     OriginalTarget, PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates,
-    RegistrationStore, Service, SmsReceiver, Worker, verify_and_save,
+    RegistrationStore, Service, SmsReceiver, Worker,
 };
-use crate::service::{
-    DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
-};
+use crate::service::{DeliveryStatus, enrollment::finish_enrollment, reconnect::Reconnect};
 
 pub(super) fn spawn(
     connect: impl FnOnce() -> Option<Service> + Send + 'static,
@@ -199,32 +197,23 @@ async fn drive_pairing(
 
 async fn finish_pairing(
     service: &Service,
-    mut pairing: ClaimedPairing,
+    pairing: ClaimedPairing,
     updates: &ProgressUpdates,
     store: Option<&RegistrationStore>,
     mut stopping: impl Future + Unpin,
 ) {
-    let adding = pairing.session().adding_sender();
-    let session_id = pairing.session().session_id.clone();
-    let pending_add = store
-        .filter(|_| adding)
-        .map(|store| crate::storage::pending_add::AddSenderGuard::new(store, &session_id));
-    let (outcome, exiting) = tokio::select! {
-        biased;
-        _ = &mut stopping => (PairingOutcome::Canceled, true),
-        reason = pairing.interrupted() => (reason, reason == PairingOutcome::Canceled),
-        verified = verify_and_save(&mut pairing, store) => match verified {
-            Err(outcome) => (outcome, false),
-            Ok(()) => tokio::select! {
-                biased;
-                _ = &mut stopping => (PairingOutcome::Canceled, true),
-                _ = pairing.cancelled() => (PairingOutcome::Canceled, true),
-                outcome = pairing.report_confirmation() => (outcome, false),
-            },
-        },
+    let PairingHandoff {
+        session,
+        attempt,
+        pending_add,
+    } = match pairing.confirm(&mut stopping).await {
+        Ok(handoff) => handoff,
+        Err(outcome) => {
+            updates.publish(PairingProgress::Finished(outcome));
+            return;
+        }
     };
-    let (PairingHandoff { session, attempt }, mut outcome) = pairing.finish(outcome);
-    if outcome == PairingOutcome::KeyConfirmed(SessionState::CredentialReady) {
+    if !session.adding_sender() {
         if let Some(store) = store {
             finish_enrollment(service, store, updates, stopping, attempt, Some(session)).await;
         } else {
@@ -232,30 +221,20 @@ async fn finish_pairing(
         }
         return;
     }
-    if adding && let Some(store) = store {
-        if outcome == PairingOutcome::KeyConfirmed(SessionState::Completed) {
-            let result = attempt.promote(|| {
-                store.finish_add_sender(&session.session_id, &session.receiver_id, true)
-            });
-            if let Ok(pairing_id) = result {
-                drop(pending_add);
-                updates.publish(PairingProgress::Completed { pairing_id });
-                return;
-            }
-            outcome = attempt.fail_registration();
+    if let Some(store) = store {
+        let result = attempt
+            .promote(|| store.finish_add_sender(&session.session_id, &session.receiver_id, true));
+        if let Ok(pairing_id) = result {
+            drop(pending_add);
+            updates.publish(PairingProgress::Completed { pairing_id });
+            return;
         }
         let _ = store.finish_add_sender(&session.session_id, &session.receiver_id, false);
-        drop(pending_add);
-    } else if let Some(store) = store {
-        let _ = store.discard_enrollment_key(&session.session_id);
     }
+    let outcome = attempt.fail_registration();
+    drop(pending_add);
     updates.publish(PairingProgress::Finished(outcome));
-    if exiting
-        || matches!(
-            outcome,
-            PairingOutcome::CreateFailed | PairingOutcome::Failed
-        )
-    {
+    if outcome == PairingOutcome::Failed {
         session.cancel().await;
     }
 }

@@ -21,6 +21,8 @@ use tokio_tungstenite::tungstenite::{
 
 #[path = "support/storage.rs"]
 mod platform;
+#[path = "support/sender.rs"]
+mod sender;
 #[path = "support/socket.rs"]
 mod socket;
 #[path = "support/tls.rs"]
@@ -51,6 +53,7 @@ struct Peer {
 }
 
 type Connection = TlsStream<TcpStream>;
+type Socket = WebSocket<Connection>;
 
 impl Peer {
     fn new() -> Self {
@@ -137,7 +140,7 @@ impl Peer {
         request.into_inner()
     }
 
-    fn claim(&self, core: &Core, expiry: &str) -> (ClaimedPairing, WebSocket<Connection>, Value) {
+    fn claim(&self, core: &Core, expiry: &str) -> (ClaimedPairing, Socket, Value, Value) {
         self.claim_for(core, expiry, PairingTarget::NewReceiver)
     }
 
@@ -146,7 +149,7 @@ impl Peer {
         core: &Core,
         expiry: &str,
         target: PairingTarget<'_>,
-    ) -> (ClaimedPairing, WebSocket<Connection>, Value) {
+    ) -> (ClaimedPairing, Socket, Value, Value) {
         let adding = matches!(target, PairingTarget::AddSender(_));
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
@@ -162,13 +165,21 @@ impl Peer {
             });
             let mut session = self.create_session("old", "restricted-old", expiry, expiry, adding);
             let mut events = self.open("old", "restricted-old", &session);
+            let until = Instant::now() + Duration::from_secs(1);
+            let qr = loop {
+                if let Some((code, _)) = core.observe_pairing().and_then(|observer| observer.qr()) {
+                    break sender::decode_qr(&code);
+                }
+                assert!(Instant::now() < until, "QR did not appear");
+                thread::sleep(Duration::from_millis(5));
+            };
             session["state"] = json!("awaiting_confirmation");
             session["senderId"] = json!("sender-1");
             session["pairingId"] = json!("pairing-1");
             send_state(&mut events, &session);
             let claim = worker.join().unwrap();
             wait_for(core, PairingStatus::Confirming);
-            (claim, events, session)
+            (claim, events, session, qr)
         })
     }
 
@@ -189,12 +200,15 @@ impl Peer {
     }
 }
 
-fn send_state(events: &mut WebSocket<Connection>, session: &Value) {
-    events
-        .send(Message::text(
-            json!({"version":2,"type":"pairing_state","session":session}).to_string(),
-        ))
-        .unwrap();
+fn send_event(events: &mut Socket, event: Value) {
+    events.send(Message::text(event.to_string())).unwrap();
+}
+
+fn send_state(events: &mut Socket, session: &Value) {
+    send_event(
+        events,
+        json!({"version":2,"type":"pairing_state","session":session}),
+    );
 }
 
 fn start(directory: &tempfile::TempDir) -> Core {

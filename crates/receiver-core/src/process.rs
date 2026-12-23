@@ -298,11 +298,12 @@ impl PairingAttempt {
         }
     }
 
-    fn registration(&self) -> Result<std::sync::MutexGuard<'_, State>, PairingOutcome> {
+    fn current_for(
+        &self,
+        phase: PairingStatus,
+    ) -> Result<std::sync::MutexGuard<'_, State>, PairingOutcome> {
         let state = self.observer.current().ok_or(PairingOutcome::Canceled)?;
-        if state.snapshot.pairing != Some(PairingStatus::Registering)
-            || *self.observer.cancel.borrow()
-        {
+        if state.snapshot.pairing != Some(phase) || *self.observer.cancel.borrow() {
             return Err(PairingOutcome::Canceled);
         }
         Ok(state)
@@ -318,11 +319,12 @@ impl PairingAttempt {
         }
     }
 
-    pub fn save_registration(
+    pub(crate) fn save_at(
         &self,
+        phase: PairingStatus,
         save: impl FnOnce() -> io::Result<()>,
     ) -> Result<(), PairingOutcome> {
-        let _current = self.registration()?;
+        let _current = self.current_for(phase)?;
         save().map_err(|_| PairingOutcome::Failed)
     }
 
@@ -331,7 +333,7 @@ impl PairingAttempt {
         commit: impl FnOnce() -> io::Result<Option<String>>,
     ) -> Result<String, PairingOutcome> {
         // Cancellation and replacement take the same lock. Release it before waking the host.
-        let mut state = self.registration()?;
+        let mut state = self.current_for(PairingStatus::Registering)?;
         let pairing_id = commit().ok().flatten().ok_or(PairingOutcome::Failed)?;
         state.snapshot.pairing = Some(PairingStatus::Finished(PairingOutcome::KeyConfirmed(
             SessionState::Completed,
