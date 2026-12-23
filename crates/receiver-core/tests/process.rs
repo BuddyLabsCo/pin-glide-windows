@@ -6,9 +6,13 @@ use std::{
 
 use receiver_core::{
     Command, Core, DeliveryStatus, Event, Storage,
-    delivery::{Arrival, Inbox, Original, PopupClose},
+    delivery::{Arrival, Inbox, PopupClose},
 };
 use zeroize::Zeroizing;
+
+#[path = "support/original.rs"]
+mod original;
+use original::queue_original;
 
 fn storage(directory: &tempfile::TempDir) -> Storage {
     Storage {
@@ -76,17 +80,15 @@ fn identical_originals_close_independently_and_lock_releases_queued_displays() {
     let core = Core::start(storage(&directory), true, || {}).unwrap();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let queue = || {
-        let arrival = Arrival::capture(Some(2));
-        let message = Original {
-            source_time: arrival.time,
-            arrival,
-            pairing_id: "phone".into(),
-            body: "Same text".into(),
-        }
-        .from_sender("Phone".into(), &inbox);
-        let source = message.source.clone();
-        core.commands.submit(Command::Received(message)).unwrap();
-        (arrival.order, source)
+        queue_original(
+            &core,
+            &inbox,
+            Arrival::capture(Some(2)),
+            "phone",
+            "Phone",
+            "Same text",
+        )
+        .unwrap()
     };
     let (first, dismissed) = queue();
     let (_, delayed) = queue();
@@ -111,7 +113,9 @@ fn identical_originals_close_independently_and_lock_releases_queued_displays() {
     assert!(waiting.source.is_active());
     assert_eq!(pending.closed(), None);
 
+    let before_lock = Arc::weak_count(&inbox);
     core.commands.submit(Command::SessionLocked).unwrap();
+    assert_eq!(Arc::weak_count(&inbox), before_lock - 1);
     assert_eq!(dismissed.closed(), Some(PopupClose::Dismissed));
     assert_eq!(delayed.closed(), Some(PopupClose::Locked));
     assert!(!waiting.source.is_active());
@@ -126,15 +130,14 @@ fn removal_releases_only_its_original_and_revocation_rejects_all_late_results() 
     let core = Core::start(storage(&directory), true, || {}).unwrap();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let queue = |id: &str| {
-        let arrival = Arrival::capture(Some(1));
-        let original = Original {
-            source_time: arrival.time,
-            arrival,
-            pairing_id: id.to_owned(),
-            body: format!("From {id}"),
-        };
-        core.commands
-            .submit(Command::Received(original.from_sender(id.into(), &inbox)))
+        queue_original(
+            &core,
+            &inbox,
+            Arrival::capture(Some(1)),
+            id,
+            id,
+            &format!("From {id}"),
+        )
     };
     queue("first").unwrap();
     queue("second").unwrap();

@@ -5,7 +5,7 @@ use std::{
 
 use receiver_core::{
     Command,
-    delivery::{Arrival, Inbox, Original, PopupClose, PopupSource},
+    delivery::{Arrival, Inbox, PopupClose, PopupSource},
 };
 use slint::ComponentHandle;
 use windows_sys::Win32::{
@@ -19,6 +19,9 @@ use windows_sys::Win32::{
 
 use super::{Duration, Instant, STACK, SmsWindow, gallery, platform, popup_count, until};
 use crate::{application, ui::settings};
+
+#[path = "../../../../../receiver-core/tests/support/original.rs"]
+mod fixture;
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
@@ -78,21 +81,25 @@ async fn check_independent_deadlines(inbox: &Arc<Mutex<Inbox>>, settings: &crate
     super::pause(450).await;
     phone.invoke_dismiss();
     phone.invoke_dismiss();
+    let core = application::current_core().unwrap();
+    assert_eq!(core.popup_close_submissions(first), 1);
     assert_eq!(dismissed.closed(), Some(PopupClose::Dismissed));
     assert!(!phone.window().is_visible() && phone.get_sms().is_empty());
     assert!(tablet.window().is_visible() && expired.closed().is_none());
     until(Duration::from_secs(2), || expired.closed().is_some()).await;
     assert_eq!(expired.closed(), Some(PopupClose::Expired));
+    assert_eq!(core.popup_close_submissions(second), 1);
     assert!(start.elapsed() >= Duration::from_secs(2));
     assert!(displayed.elapsed() < Duration::from_millis(2300));
     assert!(!tablet.window().is_visible() && tablet.get_sms().is_empty());
 }
 
 async fn check_stale_callbacks(inbox: &Arc<Mutex<Inbox>>, tray: HWND) {
+    let core = application::current_core().unwrap();
     let (first, visible) = queue(inbox, "Phone", "Before lock");
     until(Duration::from_secs(2), || popup_count() == 1).await;
     let phone = window(first);
-    let (_, delayed) = queue(inbox, "Phone", "Delayed");
+    let (locked_id, delayed) = queue(inbox, "Phone", "Delayed");
     application::dispatch();
     // SAFETY: this test owns the tray and sends session events on its window thread.
     unsafe {
@@ -100,7 +107,8 @@ async fn check_stale_callbacks(inbox: &Arc<Mutex<Inbox>>, tray: HWND) {
         assert!(!phone.window().is_visible() && phone.get_sms().is_empty());
         SendMessageW(tray, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, 0);
     }
-    super::pause(60).await;
+    assert_skipped(locked_id).await;
+    assert_eq!(core.popup_close_submissions(first), 0);
     assert_eq!(visible.closed(), Some(PopupClose::Locked));
     assert_eq!(delayed.closed(), Some(PopupClose::Locked));
     assert_eq!(popup_count(), 0);
@@ -109,19 +117,28 @@ async fn check_stale_callbacks(inbox: &Arc<Mutex<Inbox>>, tray: HWND) {
     let (other, _) = queue(inbox, "Tablet", "Before removal");
     until(Duration::from_secs(2), || popup_count() == 2).await;
     let tablet = window(other);
-    queue(inbox, "Tablet", "Removed before display");
+    let (removed_id, _) = queue(inbox, "Tablet", "Removed before display");
     application::dispatch();
     inbox.lock().unwrap().remove_pairing("Tablet".into());
-    application::current_core()
-        .unwrap()
-        .commands
-        .submit(Command::Refresh)
-        .unwrap();
+    core.commands.submit(Command::Refresh).unwrap();
+    assert_skipped(removed_id).await;
+    assert!(super::DISPLAYS.with_borrow(|results| results[&other]));
     until(Duration::from_secs(2), || popup_count() == 1).await;
     assert!(!tablet.window().is_visible() && tablet.get_sms().is_empty());
     let survivor = window(fresh);
     assert_eq!(survivor.get_sms(), "After unlock");
     survivor.invoke_dismiss();
+}
+
+async fn assert_skipped(id: u64) {
+    until(Duration::from_secs(2), || {
+        super::DISPLAYS.with_borrow(|results| results.contains_key(&id))
+    })
+    .await;
+    assert!(
+        !super::DISPLAYS.with_borrow(|results| results[&id]),
+        "stale arrival {id} was displayed"
+    );
 }
 
 async fn check_eviction(inbox: &Arc<Mutex<Inbox>>) {
@@ -137,6 +154,12 @@ async fn check_eviction(inbox: &Arc<Mutex<Inbox>>) {
     }
     until(Duration::from_secs(2), || evicted.closed().is_some()).await;
     assert_eq!(evicted.closed(), Some(PopupClose::Evicted));
+    assert_eq!(
+        application::current_core()
+            .unwrap()
+            .popup_close_submissions(first),
+        1
+    );
     assert_eq!(popup_count(), 5);
     assert!(!oldest.window().is_visible() && oldest.get_sms().is_empty());
     super::close_all();
@@ -161,25 +184,48 @@ async fn check_original_layout(inbox: &Arc<Mutex<Inbox>>) {
             gallery::check_body_only_scroll(popup.window(), 50.0, "sms-long-original-scrolled");
         }
         popup.invoke_dismiss();
+        if key == "sms-long" {
+            check_short_work_area(inbox, &sample.sms, popup.window().scale_factor()).await;
+        }
     }
 }
 
+async fn check_short_work_area(inbox: &Arc<Mutex<Inbox>>, body: &str, scale: f32) {
+    let area = super::fixture_area(252.0, scale);
+    super::WORK_AREA.set(Some(area));
+    let (id, source) = queue(inbox, "我的设备", body);
+    until(Duration::from_secs(2), || {
+        popup_count() == 1 || source.closed().is_some()
+    })
+    .await;
+    assert_eq!(source.closed(), None, "the only original was evicted");
+    let popup = window(id);
+    let bounds = super::bounds(&popup);
+    assert_eq!(bounds.top, area.edges[1] + area.margin());
+    assert_eq!(bounds.bottom, area.edges[3] - area.margin());
+    gallery::check_popup(popup.window(), "sms-short-work-area", 228);
+    gallery::check_body_only_scroll(popup.window(), 50.0, "sms-short-work-area-scrolled");
+    super::WORK_AREA.set(Some(super::fixture_area(900.0, scale)));
+    super::refresh_layout(false);
+    until(Duration::from_secs(2), || {
+        super::extent(super::bounds(&popup))[1] == (240.0 * scale).round() as i32
+    })
+    .await;
+    assert_eq!(source.closed(), None);
+    popup.invoke_dismiss();
+    super::WORK_AREA.set(None);
+}
+
 fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSource) {
-    let arrival = Arrival::capture(platform::popup_epoch());
-    let message = Original {
-        arrival,
-        source_time: arrival.time,
-        pairing_id: sender.into(),
-        body: body.into(),
-    }
-    .from_sender(sender.into(), inbox);
-    let source = message.source.clone();
-    application::current_core()
-        .unwrap()
-        .commands
-        .submit(Command::Received(message))
-        .unwrap();
-    (arrival.order, source)
+    fixture::queue_original(
+        &application::current_core().unwrap(),
+        inbox,
+        Arrival::capture(platform::popup_epoch()),
+        sender,
+        sender,
+        body,
+    )
+    .unwrap()
 }
 
 fn window(order: u64) -> SmsWindow {

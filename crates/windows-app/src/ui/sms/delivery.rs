@@ -1,3 +1,4 @@
+use slint::{CloseRequestResponse, ComponentHandle};
 use windows_sys::Win32::Foundation::HWND;
 
 use crate::{SmsWindow, platform, service::ReceivedSms};
@@ -12,20 +13,34 @@ pub(crate) fn receive(message: ReceivedSms) {
 
 pub(crate) fn show_original(message: ReceivedSms) {
     let arrival = message.original.arrival;
-    let _ = slint::spawn_local(show_sms_for_session(
+    let display = show_sms_for_session(
         message.original.into(),
         message.sender_name,
         platform::chinese(),
         arrival,
         Some(message.source),
-    ));
+    );
+    #[cfg(test)]
+    let display = async move {
+        let shown = display.await.unwrap().is_some();
+        super::tests::DISPLAYS.with_borrow_mut(|results| results.insert(arrival.order, shown));
+    };
+    let _ = slint::spawn_local(display);
 }
 
 pub(super) fn eligible(epoch: u64, source: Option<&PopupSource>) -> bool {
     platform::popup_epoch() == Some(epoch) && source.is_none_or(PopupSource::is_active)
 }
 
-pub(super) fn bind_copy(window: &SmsWindow, owner: HWND, id: u64) {
+pub(super) fn bind_actions(window: &SmsWindow, owner: HWND, id: u64) {
+    window.on_dismiss(move || dismiss(id, PopupClose::Dismissed));
+    window.window().on_close_requested(move || {
+        let _ = slint::invoke_from_event_loop(move || dismiss(id, PopupClose::Dismissed));
+        CloseRequestResponse::KeepWindowShown
+    });
+    if window.get_otp().is_empty() {
+        return;
+    }
     window.on_copy_code(move || {
         let otp = STACK.with_borrow(|stack| {
             let popup = stack.visible.get(&id)?;

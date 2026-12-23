@@ -74,6 +74,8 @@ struct State {
     snapshot: Snapshot,
     pending: VecDeque<Event>,
     popups: HashMap<u64, Weak<OnceLock<PopupClose>>>,
+    #[cfg(feature = "test-support")]
+    popup_closes: HashMap<u64, usize>,
 }
 
 impl PairingStatus {
@@ -139,6 +141,10 @@ impl Commands {
                 return Ok(());
             }
             Command::PopupClosed { order, reason } => {
+                #[cfg(feature = "test-support")]
+                {
+                    *state.popup_closes.entry(order).or_default() += 1;
+                }
                 if let Some(target) = state
                     .popups
                     .remove(&order)
@@ -362,6 +368,8 @@ impl Core {
                 snapshot,
                 pending: VecDeque::from([Event::State(snapshot)]),
                 popups: HashMap::new(),
+                #[cfg(feature = "test-support")]
+                popup_closes: HashMap::new(),
             }),
             wake: Box::new(wake),
         });
@@ -379,6 +387,12 @@ impl Core {
 
     pub fn snapshot(&self) -> Snapshot {
         self.commands.state.lock().unwrap().snapshot()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn popup_close_submissions(&self, order: u64) -> usize {
+        let state = self.commands.state.lock().unwrap();
+        state.popup_closes.get(&order).copied().unwrap_or_default()
     }
 
     pub fn observe_pairing(&self) -> Option<PairingObserver> {

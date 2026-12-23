@@ -7,7 +7,7 @@ use std::{
 
 use i_slint_core::animations::{EasingCurve, easing_curve};
 use slint::{
-    CloseRequestResponse, ComponentHandle, PhysicalPosition, PlatformError, Timer, TimerMode,
+    ComponentHandle, PhysicalPosition, PlatformError, Timer, TimerMode,
     winit_030::WinitWindowAccessor,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -22,6 +22,8 @@ pub(crate) use delivery::{receive, show_original};
 mod expiry;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::popup_count;
 
 thread_local! {
     static STACK: RefCell<Stack> = RefCell::default();
@@ -62,25 +64,28 @@ struct WorkArea {
 }
 
 impl WorkArea {
-    fn read(anchor: &Popup) -> io::Result<Self> {
+    fn read(hwnd: HWND, window: &SmsWindow) -> io::Result<Self> {
         #[cfg(test)]
         if let Some(area) = tests::WORK_AREA.get() {
             return Ok(area);
         }
-        let RECT {
-            left,
-            top,
-            right,
-            bottom,
-        } = platform::popup_work_area(anchor.hwnd)?;
+        let bounds = platform::popup_work_area(hwnd)?;
         Ok(Self {
-            edges: [left, top, right, bottom],
-            scale: anchor.window.window().scale_factor(),
+            edges: [bounds.left, bounds.top, bounds.right, bounds.bottom],
+            scale: window.window().scale_factor(),
         })
     }
 
     fn margin(self) -> i32 {
         (12.0 * self.scale).round() as i32
+    }
+
+    fn available_height(self) -> i32 {
+        (self.edges[3] - self.edges[1] - 2 * self.margin()).max(1)
+    }
+
+    fn constrain(self, window: &SmsWindow) {
+        window.set_available_height(self.available_height() as f32 / self.scale);
     }
 }
 
@@ -164,7 +169,7 @@ impl Stack {
             self.area = None;
             return Ok(());
         };
-        let area = WorkArea::read(anchor)?;
+        let area = WorkArea::read(anchor.hwnd, &anchor.window)?;
         self.layout_in(area, incoming, motion, started)?;
         self.area = Some(area);
         Ok(())
@@ -177,15 +182,18 @@ impl Stack {
         motion: LayoutMotion,
         started: Instant,
     ) -> io::Result<()> {
-        let [_, top, right, work_bottom] = area.edges;
+        let [_, _, right, work_bottom] = area.edges;
         let margin = area.margin();
         let gap = (8.0 * area.scale).round() as i32;
         let bounds = self
             .visible
             .iter()
-            .map(|(&id, popup)| Ok((id, platform::popup_bounds(popup.hwnd)?)))
+            .map(|(&id, popup)| {
+                area.constrain(&popup.window);
+                Ok((id, platform::popup_bounds(popup.hwnd)?))
+            })
             .collect::<io::Result<Vec<_>>>()?;
-        let mut available = work_bottom - top - 2 * margin + gap;
+        let mut available = area.available_height() + gap;
         let fitting = bounds
             .iter()
             .rev()
@@ -194,7 +202,8 @@ impl Stack {
                 available -= rect.bottom - rect.top + gap;
                 available >= 0
             })
-            .count();
+            .count()
+            .max(1);
         let (evicted, retained) = bounds.split_at(bounds.len() - fitting);
         for &(id, _) in evicted {
             self.remove(
@@ -330,11 +339,6 @@ fn start_exit(popup: &mut Popup, started: Instant) -> io::Result<()> {
     })
 }
 
-#[cfg(test)]
-pub(crate) fn popup_count() -> usize {
-    STACK.with_borrow(|stack| stack.visible.len())
-}
-
 pub async fn show_sms(
     sms: Sms,
     sender_name: String,
@@ -380,20 +384,16 @@ async fn show_sms_for_session(
     }) {
         platform::position_popup(owner, position).map_err(native_error)?;
     }
+    WorkArea::read(owner, &window)
+        .map_err(native_error)?
+        .constrain(&window);
     window.show()?;
     if !eligible() {
         clear(&window);
         return Ok(None);
     }
 
-    if !window.get_otp().is_empty() {
-        delivery::bind_copy(&window, owner, id);
-    }
-    window.on_dismiss(move || dismiss(id, PopupClose::Dismissed));
-    window.window().on_close_requested(move || {
-        let _ = slint::invoke_from_event_loop(move || dismiss(id, PopupClose::Dismissed));
-        CloseRequestResponse::KeepWindowShown
-    });
+    delivery::bind_actions(&window, owner, id);
     let animate = platform::animations_enabled();
     let visible = STACK.with_borrow_mut(|stack| {
         if let Some((_, previous)) = stack.visible.range(..id).next_back()
@@ -452,7 +452,7 @@ pub(super) fn refresh_layout(resized: bool) {
         let area = stack
             .visible
             .first_key_value()
-            .and_then(|(_, anchor)| WorkArea::read(anchor).ok());
+            .and_then(|(_, anchor)| WorkArea::read(anchor.hwnd, &anchor.window).ok());
         let size_changed = resized
             && stack.visible.values().any(|popup| {
                 platform::popup_bounds(popup.hwnd).is_ok_and(|bounds| extent(bounds) != popup.size)

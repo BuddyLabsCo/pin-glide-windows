@@ -46,20 +46,22 @@ pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
     let pixel = |position: f32| (position * scale).round() as usize;
     let width = before.width() as usize;
     let row = |position| pixel(position) * width;
+    // At fractional DPI the last body row may straddle the footer boundary.
+    let footer = (before.height() as f32 - 38.0 * scale).ceil() as usize;
     let frames = (before.as_slice(), after.as_slice());
     assert!(
         frames.0[..row(body_top)] == frames.1[..row(body_top)],
         "the SMS header moved"
     );
     assert!(
-        (pixel(body_top)..pixel(202.0)).any(|line| {
+        (pixel(body_top)..footer).any(|line| {
             let text_only = line * width + pixel(16.0)..line * width + pixel(356.0);
             frames.0[text_only.clone()] != frames.1[text_only]
         }),
         "the SMS text did not scroll"
     );
     assert!(
-        frames.0[row(202.0)..] == frames.1[row(202.0)..],
+        frames.0[footer * width..] == frames.1[footer * width..],
         "the Sender footer moved"
     );
     capture(window, name);

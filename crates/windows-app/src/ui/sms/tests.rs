@@ -19,12 +19,17 @@ thread_local! {
     pub(super) static WORK_AREA: Cell<Option<WorkArea>> = const { Cell::new(None) };
     pub(super) static FAIL_DRAW: Cell<Option<HWND>> = const { Cell::new(None) };
     pub(super) static REMOVALS: RefCell<BTreeMap<u64, Instant>> = RefCell::default();
+    pub(super) static DISPLAYS: RefCell<BTreeMap<u64, bool>> = RefCell::default();
     pub(super) static EXPIRY_INTERVAL: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
 const SAMPLE_TIME: u64 = 65;
 const FADE_AT_SAMPLE: f32 = 0.523_360_8;
 const SLIDE_AT_SAMPLE: f32 = 0.439_204_25;
+
+pub(crate) fn popup_count() -> usize {
+    STACK.with_borrow(|stack| stack.visible.len())
+}
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]

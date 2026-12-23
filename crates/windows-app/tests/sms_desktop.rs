@@ -1,6 +1,11 @@
 #![cfg(windows)]
 
-use std::{ptr, sync::mpsc, thread};
+use std::{
+    ptr,
+    sync::{Mutex, mpsc},
+    thread,
+    time::Duration,
+};
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -26,17 +31,19 @@ use windows_sys::Win32::{
     },
 };
 
-use windows_app::{select_backend, set_animation_preference_override, ui::show_sms};
+use windows_app::{SmsWindow, select_backend, set_animation_preference_override, ui::show_sms};
 
 #[path = "support/sms.rs"]
 mod sms;
 use sms::{Sample, capture, check_body_only_scroll, check_popup, samples};
 
 const SENDER_NAME: &str = "我的设备";
+static CLIPBOARD: Mutex<()> = Mutex::new(());
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn renders_stacks_and_dismisses_approved_sms_popups() {
+    let _clipboard = CLIPBOARD.lock().unwrap();
     run_desktop(async {
         check_stack().await;
         for sample in samples() {
@@ -51,6 +58,7 @@ fn copies_the_entire_code_from_its_own_popup() {
     // Winit permits one event loop per process.
     const CHILD: &str = "PIN_GLIDE_SMS_COPY_CHILD";
     if std::env::var_os(CHILD).is_none() {
+        let _clipboard = CLIPBOARD.lock().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -178,10 +186,40 @@ async fn check_sample(sample: &Sample) {
             click(window, LogicalPosition::new(30.0, 95.0));
         }
         "sms-long-code" => dismiss_with_clipboard_busy(window),
+        "sms-no-otp" => check_sender_hover(&popup),
         _ => click(window, LogicalPosition::new(30.0, 95.0)),
     }
     assert!(!window.is_visible());
     assert!(popup.get_sms().is_empty());
+}
+
+fn check_sender_hover(popup: &SmsWindow) {
+    let window = popup.window();
+    let position = LogicalPosition::new(310.0, 110.0);
+    let hover = || {
+        slint::platform::update_timers_and_animations();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        thread::sleep(Duration::from_millis(750));
+        slint::platform::update_timers_and_animations();
+        window.take_snapshot().unwrap()
+    };
+    let prefix = "设备组".repeat(13);
+    popup.set_sender_name(format!("{prefix}甲").into());
+    let elided = window.take_snapshot().unwrap();
+    let first = hover();
+    assert!(
+        first.as_slice() != elided.as_slice(),
+        "missing Sender tooltip"
+    );
+    capture(window, "sms-sender-hover");
+    window.dispatch_event(WindowEvent::PointerExited);
+    popup.set_sender_name(format!("{prefix}乙").into());
+    assert!(window.take_snapshot().unwrap().as_slice() == elided.as_slice());
+    assert!(
+        hover().as_slice() != first.as_slice(),
+        "the 40th character is hidden"
+    );
+    click(window, position);
 }
 
 fn deliver(inbox: &mut Inbox, body: &str, otp: &str) -> Sms {
@@ -290,10 +328,28 @@ fn clipboard_text() -> String {
 }
 
 fn check_control_states(window: &Window) {
+    let label_pixels = || {
+        let frame = window.take_snapshot().unwrap();
+        let pixel = |value: f32| (value * window.scale_factor()).round() as usize;
+        frame
+            .as_slice()
+            .chunks_exact(frame.width() as usize)
+            .take(pixel(82.0))
+            .skip(pixel(54.0))
+            .flat_map(|row| &row[pixel(264.0)..pixel(360.0)])
+            .filter(|color| color.g < 128)
+            .count()
+    };
     let hover = LogicalPosition::new(270.0, 60.0);
     assert_eq!(pixel_at(window, hover), [255, 255, 255]);
+    let resting = label_pixels();
+    assert!(resting > 0);
     window.dispatch_event(WindowEvent::PointerMoved { position: hover });
     assert_eq!(pixel_at(window, hover), [237, 245, 241]);
+    assert!(
+        label_pixels() >= resting * 9 / 10,
+        "hover obscured the Copy code label"
+    );
     capture(window, "sms-copy-hover");
     window.dispatch_event(WindowEvent::PointerExited);
     assert_eq!(pixel_at(window, hover), [255, 255, 255]);
