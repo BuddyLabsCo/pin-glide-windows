@@ -57,14 +57,22 @@ fn credential_ready_must_match_the_session_deadline_before_confirmation() {
 }
 
 #[test]
-fn http_supersession_is_preserved_on_a_quiet_pairing_channel() {
+fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_quiet_channel() {
     let directory = tempfile::tempdir().unwrap();
-    let core = start(&directory);
+    let storage = platform::storage(&directory);
+    let saved = json!({
+        "version": 4, "receiver_id": "receiver-1", "active_pairings": {},
+        "protected_receiver_token": (storage.protect)(b"receiver-r").unwrap(),
+    });
+    std::fs::write(
+        directory.path().join("registration.json"),
+        saved.to_string(),
+    )
+    .unwrap();
+    let core = Core::start(storage, true, || {}).unwrap();
     let peer = Peer::new();
-    let target = PairingTarget::AddSender {
-        receiver_id: "receiver-1".into(),
-        token: "receiver-r",
-    };
+    let credential = core.registration().receiver_credential().unwrap();
+    let target = PairingTarget::AddSender(&credential);
     let (claim, _events, _) = peer.claim_for(&core, EXPIRY, target);
     let actual = report(&core, &peer, claim, |mut connection| {
         let body = json!({

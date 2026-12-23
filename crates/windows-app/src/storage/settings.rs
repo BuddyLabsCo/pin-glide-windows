@@ -1,7 +1,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::MutexGuard,
+    sync::{Mutex, MutexGuard},
 };
 
 use serde::{Deserialize, Serialize};
@@ -9,12 +9,13 @@ use serde_json::{Number, value::RawValue};
 
 use receiver_core::storage::stage_json;
 
-use super::{WRITER, windows};
+use super::windows;
 
 #[cfg(test)]
 mod tests;
 
 const VERSION: u32 = 3;
+static WRITER: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

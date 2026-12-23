@@ -6,7 +6,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 use super::{Service, SubscriptionError, websocket::Socket};
-use crate::{DeliveryStatus, delivery::Arrival};
+use crate::{DeliveryStatus, delivery::Arrival, registration::ReceiverCredential};
 
 #[cfg(test)]
 mod tests;
@@ -102,6 +102,15 @@ struct EventHeader {
 
 pub struct DeliveryConnection {
     socket: Socket,
+}
+
+impl ReceiverCredential {
+    pub async fn connect(
+        &self,
+        service: &Service,
+    ) -> Result<DeliveryConnection, SubscriptionError> {
+        DeliveryConnection::open(service, &self.token).await
+    }
 }
 
 impl DeliveryConnection {

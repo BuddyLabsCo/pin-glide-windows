@@ -11,13 +11,13 @@ type Senders = BTreeMap<String, String>;
 static WATCHED: LazyLock<Mutex<BTreeMap<PathBuf, Weak<PairingSenders>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-pub(crate) struct PairingSenders {
+pub struct PairingSenders {
     receiver_id: String,
     senders: Mutex<Senders>,
 }
 
 impl PairingSenders {
-    pub(crate) fn matches(&self, pairing_id: &str, sender_id: &str) -> io::Result<Option<bool>> {
+    pub fn matches(&self, pairing_id: &str, sender_id: &str) -> io::Result<Option<bool>> {
         let senders = self
             .senders
             .lock()
@@ -27,10 +27,7 @@ impl PairingSenders {
 }
 
 impl RegistrationStore {
-    pub(crate) fn watch_pairing_senders(
-        &self,
-        receiver_id: &str,
-    ) -> io::Result<Arc<PairingSenders>> {
+    pub fn watch_pairing_senders(&self, receiver_id: &str) -> io::Result<Arc<PairingSenders>> {
         let mut watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
         let registration = self.read()?;
         let mut senders = Senders::new();

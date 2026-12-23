@@ -1,17 +1,20 @@
 use std::{io, time::SystemTime};
 
-use receiver_core::pairing::EnrollmentPhase;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+
+use crate::{
+    pairing::{EnrollmentEvent, EnrollmentPhase, PairingOutcome},
+    service::{Redemption, Service},
+};
 
 use super::{
-    ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore, registration_writer,
-    remove_file_if_present, replace_json,
+    ProtectedPairing, ProvisionalPairing, ReceiverCredential, Registration, RegistrationStore,
+    registration_writer, remove_file_if_present, replace_json,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Enrollment {
+pub struct Enrollment {
     pub origin: String,
     pub session_id: String,
     pub receiver_id: String,
@@ -21,7 +24,7 @@ pub(crate) struct Enrollment {
 }
 
 impl Enrollment {
-    pub(crate) fn new(
+    pub fn new(
         origin: String,
         session_id: String,
         receiver_id: String,
@@ -39,13 +42,46 @@ impl Enrollment {
         }
     }
 
-    pub(crate) fn token(&self, store: &RegistrationStore) -> io::Result<Zeroizing<String>> {
-        let (EnrollmentPhase::Attempt0(blob)
-        | EnrollmentPhase::Attempt1(blob)
-        | EnrollmentPhase::Issued(blob)) = &self.phase;
-        let bytes = (store.storage.unprotect)(blob)?;
-        let token = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-        Ok(Zeroizing::new(token.to_owned()))
+    pub fn issued_credential(&self, store: &RegistrationStore) -> io::Result<ReceiverCredential> {
+        let EnrollmentPhase::Issued(blob) = &self.phase else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        ReceiverCredential::recover(&store.storage, &self.receiver_id, blob)
+    }
+
+    pub async fn redeem(
+        &self,
+        service: &Service,
+        store: &RegistrationStore,
+    ) -> Result<EnrollmentEvent<Vec<u8>>, PairingOutcome> {
+        if !self.phase.can_redeem_at(SystemTime::now(), self.expires_at)
+            || self.origin != service.origin()
+        {
+            return Ok(EnrollmentEvent::Rejected);
+        }
+        let (attempt, blob) = match &self.phase {
+            EnrollmentPhase::Attempt0(blob) => (0, blob),
+            EnrollmentPhase::Attempt1(blob) => (1, blob),
+            EnrollmentPhase::Issued(_) => return Ok(EnrollmentEvent::Rejected),
+        };
+        let Ok(bytes) = (store.storage.unprotect)(blob) else {
+            return Ok(EnrollmentEvent::Rejected);
+        };
+        let Ok(token) = std::str::from_utf8(&bytes) else {
+            return Ok(EnrollmentEvent::Rejected);
+        };
+        service
+            .redeem(
+                Redemption {
+                    session_id: &self.session_id,
+                    receiver_id: &self.receiver_id,
+                    token,
+                    operation_id: &self.operation_id,
+                    attempt,
+                },
+                &store.storage,
+            )
+            .await
     }
 
     fn matches(&self, pairing: &ProvisionalPairing) -> bool {
@@ -54,11 +90,6 @@ impl Enrollment {
 }
 
 impl RegistrationStore {
-    #[cfg(test)]
-    pub(crate) fn protect_token(&self, token: &str) -> io::Result<Vec<u8>> {
-        (self.storage.protect)(token.as_bytes())
-    }
-
     pub(super) fn enrollment_path(&self) -> std::path::PathBuf {
         self.path.with_extension("pending.json")
     }
@@ -82,7 +113,7 @@ impl RegistrationStore {
         )
     }
 
-    pub(crate) fn discard_enrollment_key(&self, session_id: &str) -> io::Result<()> {
+    pub fn discard_enrollment_key(&self, session_id: &str) -> io::Result<()> {
         let _writer = registration_writer()?;
         let path = self.enrollment_path();
         let staged = Self::read_file(&path)?;
@@ -109,7 +140,11 @@ impl RegistrationStore {
         Ok(staged)
     }
 
-    pub(crate) fn enrollment(&self) -> io::Result<Option<Enrollment>> {
+    pub fn has_pending_enrollment(&self) -> bool {
+        self.enrollment().is_ok_and(|entry| entry.is_some())
+    }
+
+    pub fn enrollment(&self) -> io::Result<Option<Enrollment>> {
         let staged = self.staged_enrollment()?;
         let active = self.read();
         if let Some(pending) = staged.checked_enrollment()? {
@@ -128,7 +163,7 @@ impl RegistrationStore {
         }
     }
 
-    pub(crate) fn save_enrollment(&self, enrollment: &Enrollment) -> io::Result<()> {
+    pub fn save_enrollment(&self, enrollment: &Enrollment) -> io::Result<()> {
         let _writer = registration_writer()?;
         let mut staged = self.staged_enrollment()?;
         if staged.provisional_pairing.is_some() {
@@ -140,7 +175,7 @@ impl RegistrationStore {
         replace_json(&self.path, &active)
     }
 
-    pub(crate) fn finish_enrollment(
+    pub fn finish_enrollment(
         &self,
         operation_id: &str,
         completed: bool,

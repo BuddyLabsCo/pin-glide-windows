@@ -15,11 +15,12 @@ use super::{
 use crate::{
     Core, PairingObserver, PairingStatus,
     pairing::{PairingMaterial, PairingOutcome, pairing_lifetime},
+    registration::ReceiverCredential,
 };
 
 pub enum PairingTarget<'a> {
     NewReceiver,
-    AddSender { receiver_id: String, token: &'a str },
+    AddSender(&'a ReceiverCredential),
 }
 
 pub struct PairingHandoff {
@@ -74,8 +75,10 @@ impl Core {
             let material = PairingMaterial::generate().map_err(|_| PairingOutcome::CreateFailed)?;
             let result = match target {
                 PairingTarget::NewReceiver => service.new_receiver().await,
-                PairingTarget::AddSender { receiver_id, token } => {
-                    service.add_sender(receiver_id, token).await
+                PairingTarget::AddSender(credential) => {
+                    service
+                        .add_sender(credential.receiver_id().into(), &credential.token)
+                        .await
                 }
             };
             result

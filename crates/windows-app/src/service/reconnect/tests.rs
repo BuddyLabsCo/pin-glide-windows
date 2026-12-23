@@ -40,11 +40,15 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
         r#"{"version":4,"active_pairings":{"fixture":{"sender_id":"sender","protected_key":[]}}}"#,
     )
     .unwrap();
-    let store = RegistrationStore::new(path);
+    let store = crate::storage::registration_at(path);
     let (updates, _) = progress_channel();
     let mut status = updates.delivery.subscribe();
     let (power, state) = watch::channel(Connectivity::default());
-    let mut reconnect = Reconnect::new(&service, TOKEN, "fixture", &updates);
+    let mut reconnect = Reconnect::new(
+        &service,
+        ReceiverCredential::new("fixture", TOKEN).unwrap(),
+        &updates,
+    );
     reconnect.state = state;
     let connection = reconnect.open(false).await.unwrap();
     timeout(Duration::from_secs(8), async {
@@ -106,18 +110,23 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     });
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("registration.json");
-    let store = RegistrationStore::new(path.clone());
-    std::fs::write(&path, json!({
-        "version": 4,
-        "receiver_id": "fixture",
-        "active_pairings": {
-            "pairing": {
-                "sender_id": "sender",
-                "name": "Fixture",
-                "protected_key": store.protect_token(std::str::from_utf8(&[b'K'; 32]).unwrap()).unwrap(),
+    let store = crate::storage::registration_at(path.clone());
+    std::fs::write(
+        &path,
+        json!({
+            "version": 4,
+            "receiver_id": "fixture",
+            "active_pairings": {
+                "pairing": {
+                    "sender_id": "sender",
+                    "name": "Fixture",
+                    "protected_key": (store.storage().protect)(&[b'K'; 32]).unwrap(),
+                }
             }
-        }
-    }).to_string()).unwrap();
+        })
+        .to_string(),
+    )
+    .unwrap();
     let (mut updates, _) = progress_channel();
     let (send, mut originals) = tokio::sync::mpsc::unbounded_channel();
     updates.notify_sms = std::sync::Arc::new(move |message| send.send(message.original).unwrap());
@@ -133,7 +142,11 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     held.await.unwrap();
     let mut status = updates.delivery.subscribe();
     let (power, state) = watch::channel(Connectivity::default());
-    let mut reconnect = Reconnect::new(&service, TOKEN, "fixture", &updates);
+    let mut reconnect = Reconnect::new(
+        &service,
+        ReceiverCredential::new("fixture", TOKEN).unwrap(),
+        &updates,
+    );
     reconnect.state = state;
     let connection = reconnect.open(false).await.unwrap();
     timeout(Duration::from_secs(4), async {

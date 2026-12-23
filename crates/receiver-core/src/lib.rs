@@ -3,6 +3,7 @@
 pub mod delivery;
 pub mod pairing;
 mod process;
+pub mod registration;
 pub mod service;
 pub mod storage;
 

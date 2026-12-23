@@ -26,6 +26,7 @@ crates/
 │   ├── lib.rs          # Public core interface
 │   ├── process.rs      # Runtime, commands, snapshots, events and shutdown
 │   ├── storage.rs      # Per-user storage capabilities and atomic JSON writes
+│   ├── registration/   # Registration, Sender names, staged enrollment and cleanup
 │   ├── service/        # Shared HTTP and WSS client, Pairing sessions and Receipts
 │   ├── pairing/        # Pairing state, QR payload and key confirmation
 │   └── delivery/       # Decryption, message validation and latest OTP
@@ -36,7 +37,7 @@ crates/
     │   ├── service/    # Confirmation, enrollment, delivery worker and reconnect
     │   ├── ui/         # View state, user actions and popup lifetime
     │   ├── platform/   # Clipboard, shortcut, tray, windows and startup
-    │   └── storage/    # Settings, registration and key protection
+    │   └── storage/    # Windows preferences, Local AppData and DPAPI
     └── ui/             # Slint views and assets
 generated/
 ├── http-client/        # OpenAPI client
@@ -66,8 +67,8 @@ within 500 lines.
   earlier of the session and B deadlines. Only the current attempt can
   publish progress. A returning window reads the current progress and
   requests the QR separately. Explicit refresh replaces the attempt.
-  Windows continues confirmation with the claimed session and handles
-  protected registration. Both crates use the local peer in
+  Windows continues confirmation with the claimed session and commits
+  through Core registration. Both crates use the local peer in
   `crates/receiver-core/tests/support/`.
 - Core `pairing/` owns provisional and active keys and the transitions from
   `credential_ready` to `credential_issued`. The first delivery WSS upgrade
@@ -121,7 +122,11 @@ within 500 lines.
   operations at startup. Core supplies the shared staging, flush and atomic
   replacement helpers. Windows owns preference edits and rollback.
   Commit key references and protected blobs together.
-- Use one writer. Stage and flush the new file before replacing the current
+- Core serializes registration, pending enrollment and cleanup journal writes
+  through one writer. Main reads a registration snapshot with status, Pairing
+  IDs, local names and repair flags. Rename by Pairing ID and display the
+  committed name only after replacement succeeds.
+  Stage and flush the new file before replacing the current
   one. Keep the previous committed data on failure. Read supported older
   formats and leave unreadable or newer unsupported files intact.
 - Store interface language and launch-at-login preferences in

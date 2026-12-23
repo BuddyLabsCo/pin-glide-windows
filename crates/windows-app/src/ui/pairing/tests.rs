@@ -244,7 +244,7 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
 fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
     use crate::{
         application::Process, fixture::*, registration_fixture::register,
-        service::PairingOperation, startup_tests::wait_for, storage::RegistrationStore,
+        service::PairingOperation, startup_tests::wait_for, storage::registration_at,
     };
     use slint::{ComponentHandle, Model};
     use std::fs;
@@ -253,9 +253,9 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
         let process_path = register(directory, "Phone B");
         let mut other: serde_json::Value =
             serde_json::from_slice(&fs::read(&process_path).unwrap()).unwrap();
-        let store = RegistrationStore::new(process_path.clone());
+        let store = registration_at(process_path.clone());
         other["receiver_id"] = json!("receiver-B");
-        other["protected_receiver_token"] = json!(store.protect_token("token-B").unwrap());
+        other["protected_receiver_token"] = json!((store.storage().protect)(b"token-B").unwrap());
         fs::write(&process_path, other.to_string()).unwrap();
         let (process_listener, process_service) = crate::fixture::listen();
         process_listener.set_nonblocking(true).unwrap();

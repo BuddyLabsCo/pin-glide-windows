@@ -1,20 +1,21 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    thread::{self, JoinHandle},
+    thread,
 };
 
 use receiver_core::{
     Core,
     delivery::Inbox,
     pairing::PairingOutcome,
+    registration::ReceiverCredential,
     service::{ClaimedPairing, PairingHandoff, PairingTarget},
 };
 use tokio::sync::{oneshot, watch};
 
 use super::{
     PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates, RegistrationStore,
-    Service, SmsReceiver, verify_and_save,
+    Service, SmsReceiver, Worker, verify_and_save,
 };
 use crate::service::{
     DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
@@ -47,21 +48,32 @@ pub(super) fn spawn(
     let worker = thread::Builder::new()
         .name("pairing".into())
         .spawn(move || {
-            if let Some(reason) = store
-                .as_ref()
-                .and_then(|store| startup_status(start, store))
-            {
-                updates.delivery_status(reason);
-                return;
-            }
             let core = core.or_else(|| {
-                let storage = store.as_ref().map_or_else(
-                    || crate::storage::platform_storage(PathBuf::new()),
-                    |store| store.storage.clone(),
-                );
-                Core::start(storage, true, || {}).ok().map(Arc::new)
+                let registration = store
+                    .clone()
+                    .unwrap_or_else(|| crate::storage::registration_at(PathBuf::new()));
+                Core::start_with_registration(registration, true, || {})
+                    .ok()
+                    .map(Arc::new)
             });
-            match (connect(), core) {
+            let registered = if matches!(start, PairingStart::Registered) {
+                let Some(store) = store.as_ref() else {
+                    updates.delivery_status(DeliveryStatus::MissingCredential);
+                    return core;
+                };
+                let Ok(credential) = store.receiver_credential() else {
+                    updates.delivery_status(if store.receiver_revoked() {
+                        DeliveryStatus::Revoked
+                    } else {
+                        DeliveryStatus::MissingCredential
+                    });
+                    return core;
+                };
+                Some((store, credential))
+            } else {
+                None
+            };
+            match (connect(), core.as_deref()) {
                 (Some(service), Some(core)) => {
                     let cancelled = updates.cancel_authentication.clone();
                     let cancel = async {
@@ -73,15 +85,23 @@ pub(super) fn spawn(
                     };
                     core.run(async {
                         let mut cancel = std::pin::pin!(cancel);
-                        drive(
-                            &service,
-                            &updates,
-                            cancel.as_mut(),
-                            &core,
-                            store.as_ref(),
-                            start,
-                        )
-                        .await;
+                        if let Some((store, credential)) = registered {
+                            tokio::select! {
+                                biased;
+                                () = &mut cancel => {}
+                                () = receive_registered(&service, store, &updates, credential) => {}
+                            }
+                        } else {
+                            drive_pairing(
+                                &service,
+                                &updates,
+                                cancel.as_mut(),
+                                core,
+                                store.as_ref(),
+                                start,
+                            )
+                            .await;
+                        }
                         if let Some(mut worker) = updates.authentication.take() {
                             // Keep shutdown responsive while draining accepted deliveries after a denied reconnect.
                             tokio::select! {
@@ -98,6 +118,8 @@ pub(super) fn spawn(
                     updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
                 }
             }
+            // Keep standalone Core cleanup alive after disconnect until the host joins this operation.
+            core
         });
     let worker = worker.ok().map(|worker| (stop, worker));
     if worker.is_none() {
@@ -115,10 +137,7 @@ pub(super) fn spawn(
     }
 }
 
-pub(super) fn shutdown(
-    worker: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
-    store: Option<&RegistrationStore>,
-) {
+pub(super) fn shutdown(worker: Option<Worker>, store: Option<&RegistrationStore>) {
     if let Some((stop, worker)) = worker {
         let _ = stop.send(());
         let _ = worker.join();
@@ -128,37 +147,19 @@ pub(super) fn shutdown(
     }
 }
 
-pub(super) fn startup_status(
-    start: PairingStart,
-    store: &RegistrationStore,
-) -> Option<DeliveryStatus> {
-    store.resume_cleanup();
-    if !matches!(start, PairingStart::Registered) || store.receiver_credential().is_ok() {
-        return None;
-    }
-    Some(if store.receiver_revoked() {
-        DeliveryStatus::Revoked
-    } else {
-        DeliveryStatus::MissingCredential
-    })
-}
-
 async fn receive_registered(
     service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
+    credential: ReceiverCredential,
 ) {
-    let Ok((receiver_id, token)) = store.receiver_credential() else {
-        updates.delivery_status(DeliveryStatus::MissingCredential);
-        return;
-    };
-    let mut receiver = Reconnect::new(service, &token, &receiver_id, updates);
+    let mut receiver = Reconnect::new(service, credential, updates);
     if let Ok(connection) = receiver.open(false).await {
         receiver.receive(store, connection).await;
     }
 }
 
-pub(super) async fn drive(
+async fn drive_pairing(
     service: &Service,
     updates: &ProgressUpdates,
     mut stopping: impl Future + Unpin,
@@ -166,16 +167,6 @@ pub(super) async fn drive(
     store: Option<&RegistrationStore>,
     start: PairingStart,
 ) {
-    if matches!(start, PairingStart::Registered) {
-        if let Some(store) = store {
-            tokio::select! {
-                biased;
-                _ = &mut stopping => {}
-                () = receive_registered(service, store, updates) => {}
-            }
-        }
-        return;
-    }
     if let Some(store) = store {
         match (store.enrollment(), start) {
             (Ok(Some(_)), PairingStart::ResumePending) => {
@@ -205,7 +196,7 @@ pub(super) async fn drive(
         None
     };
     let target = match existing {
-        Some((receiver_id, ref token)) => PairingTarget::AddSender { receiver_id, token },
+        Some(ref credential) => PairingTarget::AddSender(credential),
         None => PairingTarget::NewReceiver,
     };
     let publish = |observer| updates.pairing_changed(observer);
@@ -226,7 +217,7 @@ async fn finish_pairing(
     let session_id = pairing.session().session_id.clone();
     let pending_add = store
         .filter(|_| adding)
-        .map(|store| store.pending_add_guard(&session_id));
+        .map(|store| crate::storage::pending_add::AddSenderGuard::new(store, &session_id));
     let (outcome, exiting) = tokio::select! {
         biased;
         _ = &mut stopping => (PairingOutcome::Canceled, true),

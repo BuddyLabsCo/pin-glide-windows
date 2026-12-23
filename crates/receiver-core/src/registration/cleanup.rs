@@ -1,0 +1,308 @@
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{self, BufReader},
+    path::PathBuf,
+    sync::{
+        LazyLock, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
+    thread,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Registration, RegistrationStore, registration_writer, remove_file_if_present, replace_json,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub enum Cleanup {
+    PairingRemoved {
+        receiver_id: String,
+        pairing_id: String,
+        sender_id: String,
+    },
+    Revoked {
+        receiver_id: String,
+    },
+}
+
+#[derive(Default)]
+struct Queue {
+    owners: usize,
+    events: Vec<Cleanup>,
+    worker: Option<(SyncSender<()>, thread::JoinHandle<()>)>,
+}
+
+type Pending = BTreeMap<PathBuf, Queue>;
+static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn pending() -> MutexGuard<'static, Pending> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Cleanup {
+    pub(super) fn revokes(&self, receiver_id: &str) -> bool {
+        matches!(self, Self::Revoked { receiver_id: revoked } if revoked == receiver_id)
+    }
+
+    pub(super) fn apply(&self, registration: &mut Registration) -> bool {
+        let Some(active_receiver) = registration.receiver_id.as_deref() else {
+            return false;
+        };
+        if self.revokes(active_receiver) {
+            *registration = Registration {
+                receiver_revoked: true,
+                ..Registration::default()
+            };
+            return true;
+        }
+        let Self::PairingRemoved {
+            receiver_id,
+            pairing_id,
+            sender_id,
+        } = self
+        else {
+            return false;
+        };
+        if receiver_id != active_receiver {
+            return false;
+        }
+        let active = registration
+            .active_pairings
+            .get(pairing_id)
+            .is_some_and(|pairing| &pairing.sender_id == sender_id);
+        if active {
+            registration.active_pairings.remove(pairing_id);
+        }
+        let provisional = registration
+            .provisional_pairing
+            .as_ref()
+            .is_some_and(|pairing| {
+                &pairing.receiver_id == receiver_id
+                    && &pairing.pairing_id == pairing_id
+                    && &pairing.sender_id == sender_id
+            });
+        if provisional {
+            registration.provisional_pairing = None;
+            registration.enrollment = None;
+        }
+        active || provisional
+    }
+}
+
+impl RegistrationStore {
+    pub fn record_cleanup(&self, event: Cleanup) {
+        let mut queues = pending();
+        let queue = queues.entry(self.path.clone()).or_default();
+        if !queue.events.contains(&event) {
+            queue.events.push(event);
+        }
+        if queue.owners == 0 {
+            // Delivery can accept a final control frame while the host is joining it.
+            drop(queues);
+            self.flush_cleanup_on_shutdown();
+        } else {
+            self.wake_cleanup(queue);
+        }
+    }
+
+    pub(crate) fn resume_cleanup(&self) {
+        self.attach_cleanup_owner(|| self.cleanup_path().exists());
+    }
+
+    fn attach_cleanup_owner(&self, journal_exists: impl FnOnce() -> bool) {
+        // Keep the queue alive across the filesystem probe so a final flush cannot retire it.
+        let queued = {
+            let mut queues = pending();
+            let queue = queues.entry(self.path.clone()).or_default();
+            queue.owners += 1;
+            !queue.events.is_empty()
+        };
+        if queued || journal_exists() {
+            self.wake_cleanup(pending().get_mut(&self.path).unwrap());
+        }
+    }
+
+    pub(crate) fn stop_cleanup(&self) {
+        let worker = {
+            let mut queues = pending();
+            let queue = queues.get_mut(&self.path).unwrap();
+            queue.owners -= 1;
+            if queue.owners > 0 {
+                return;
+            }
+            queue.worker.take()
+        };
+        if let Some((wake, worker)) = worker {
+            drop(wake);
+            let _ = worker.join();
+        }
+        self.flush_cleanup_on_shutdown();
+    }
+
+    pub fn flush_cleanup_on_shutdown(&self) {
+        {
+            let mut queues = pending();
+            let Some(queue) = queues.get(&self.path) else {
+                return;
+            };
+            if queue.events.is_empty() {
+                if queue.owners == 0 {
+                    queues.remove(&self.path);
+                }
+                return;
+            }
+        }
+        if let Err(error) = registration_writer().and_then(|_writer| {
+            let accepted = self.accepted_cleanup();
+            self.persist_cleanup_intent(&accepted)?;
+            let mut queues = pending();
+            if queues
+                .get(&self.path)
+                .is_some_and(|queue| queue.owners == 0 && queue.events == accepted)
+            {
+                queues.remove(&self.path);
+            }
+            Ok::<_, io::Error>(())
+        }) {
+            eprintln!(
+                "Could not save Receiver cleanup before exit: {}",
+                error.kind()
+            );
+        }
+    }
+
+    fn wake_cleanup(&self, queue: &mut Queue) {
+        let (wake, _) = queue.worker.get_or_insert_with(|| {
+            let (wake, work) = mpsc::sync_channel(1);
+            let store = self.clone();
+            (wake, thread::spawn(move || store.retry_cleanup(work)))
+        });
+        // One notification covers all intents queued before the next write.
+        let _ = wake.try_send(());
+    }
+
+    fn retry_cleanup(&self, work: Receiver<()>) {
+        while work.recv().is_ok() {
+            while let Err(error) = self.flush_cleanup() {
+                eprintln!(
+                    "Could not persist Receiver cleanup. Will retry: {}",
+                    error.kind()
+                );
+                if work.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Disconnected)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn cleanup_path(&self) -> PathBuf {
+        self.path.with_extension("cleanup.json")
+    }
+
+    fn read_cleanup(&self) -> io::Result<Vec<Cleanup>> {
+        match File::open(self.cleanup_path()) {
+            Ok(file) => Ok(serde_json::from_reader(BufReader::new(file))?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn accepted_cleanup(&self) -> Vec<Cleanup> {
+        pending()
+            .get(&self.path)
+            .map(|queue| queue.events.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn known_cleanup(&self) -> io::Result<Vec<Cleanup>> {
+        let mut durable = self.read_cleanup()?;
+        if let Some(queue) = pending().get(&self.path) {
+            merge(&mut durable, &queue.events);
+        }
+        Ok(durable)
+    }
+
+    fn flush_cleanup(&self) -> io::Result<()> {
+        let _writer = registration_writer()?;
+        let snapshot = self.accepted_cleanup();
+        let durable = self.persist_cleanup_intent(&snapshot)?;
+        let mut registration = Self::read_file(&self.path)?;
+        let mut changed = false;
+        for event in &durable {
+            changed |= event.apply(&mut registration);
+        }
+        if changed {
+            registration.version = super::CURRENT_VERSION;
+            replace_json(&self.path, &registration)?;
+        }
+        let staged = Self::read_file(&self.enrollment_path())?;
+        if staged.provisional_pairing.is_some_and(|pairing| {
+            durable
+                .iter()
+                .any(|event| event.revokes(&pairing.receiver_id))
+        }) {
+            remove_file_if_present(&self.enrollment_path())?;
+        }
+        remove_file_if_present(&self.cleanup_path())?;
+        if let Some(queue) = pending().get_mut(&self.path) {
+            queue.events.retain(|event| !snapshot.contains(event));
+        }
+        Ok(())
+    }
+
+    fn persist_cleanup_intent(&self, accepted: &[Cleanup]) -> io::Result<Vec<Cleanup>> {
+        let mut durable = self.read_cleanup()?;
+        if merge(&mut durable, accepted) {
+            replace_json(&self.cleanup_path(), &durable)?;
+        }
+        Ok(durable)
+    }
+}
+
+fn merge(durable: &mut Vec<Cleanup>, entries: &[Cleanup]) -> bool {
+    let before = durable.len();
+    for entry in entries {
+        if !durable.contains(entry) {
+            durable.push(entry.clone());
+        }
+    }
+    durable.len() != before
+}
+
+#[test]
+fn startup_handles_a_final_revocation_during_the_journal_check() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = RegistrationStore::from_storage(crate::Storage {
+        directory: directory.path().to_owned(),
+        protect: |_| unreachable!(),
+        unprotect: |_| unreachable!(),
+    });
+    fs::write(
+        store.path(),
+        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{}}"#,
+    ).unwrap();
+
+    store.attach_cleanup_owner(|| {
+        let saved = store.cleanup_path().exists();
+        // The previous delivery worker accepts its final frame after this filesystem read.
+        store.record_cleanup(Cleanup::Revoked {
+            receiver_id: "receiver".into(),
+        });
+        saved
+    });
+    store.stop_cleanup();
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+    assert_eq!(saved["receiver_revoked"], true);
+    assert!(saved["protected_receiver_token"].is_null());
+    assert!(!store.cleanup_path().exists());
+}

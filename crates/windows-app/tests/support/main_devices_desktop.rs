@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -161,6 +162,13 @@ async fn exercise(state: &str, count: usize, broken: bool) {
     if let Some(server) = server {
         let _socket = server.join().unwrap();
     }
+    if rename {
+        ui::close();
+        let reopened = ui::open_registered(true, path, || None).unwrap().unwrap();
+        let rows = reopened.get_sender_devices();
+        assert_eq!(rows.row_data(0).unwrap().name, RENAMED);
+        assert_eq!(rows.row_data(1).unwrap().name, NAMES[1]);
+    }
 }
 
 fn check_rows(main: &MainWindow, state: &str, count: usize, first_healthy: usize) {
@@ -217,10 +225,11 @@ fn check_rows(main: &MainWindow, state: &str, count: usize, first_healthy: usize
 
 fn save_rename(main: &MainWindow, path: &Path) {
     let window = main.window();
+    let current_name = || main.get_sender_devices().row_data(0).unwrap().name;
     open_row(window, 0);
     send_key(window, Key::Return);
     assert_eq!(
-        main.get_sender_devices().row_data(0).unwrap().name,
+        current_name(),
         NAMES[0],
         "the edited Sender may keep its name"
     );
@@ -229,8 +238,17 @@ fn save_rename(main: &MainWindow, path: &Path) {
     click(window, 200.0, 292.0);
     open_row(window, 0);
     replace_draft(window, RENAMED);
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .unwrap();
     click(window, 330.0, 388.0);
-    assert_eq!(main.get_sender_devices().row_data(0).unwrap().name, RENAMED);
+    assert_editor(window, RENAMED, "无法保存设备名称，请重试。");
+    assert_eq!(current_name(), NAMES[0]);
+    drop(locked);
+    click(window, 330.0, 412.0);
+    assert_eq!(current_name(), RENAMED);
     evidence(window, "main-two-phones-name-saved");
     let saved: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(saved["active_pairings"]["0"]["name"], RENAMED);

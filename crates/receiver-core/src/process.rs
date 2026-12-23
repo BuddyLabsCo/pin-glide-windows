@@ -11,6 +11,7 @@ use crate::{
     Storage,
     delivery::{PopupClose, ReceivedSms},
     pairing::{PairingOutcome, SessionState},
+    registration::RegistrationStore,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,7 +109,7 @@ pub struct PairingObserver {
 
 pub struct Core {
     runtime: tokio::runtime::Runtime,
-    storage: Storage,
+    registration: RegistrationStore,
     pub commands: Arc<Commands>,
 }
 
@@ -347,6 +348,14 @@ impl Core {
         configured: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        Self::start_with_registration(RegistrationStore::from_storage(storage), configured, wake)
+    }
+
+    pub fn start_with_registration(
+        registration: RegistrationStore,
+        configured: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -373,16 +382,21 @@ impl Core {
             }),
             wake: Box::new(wake),
         });
+        registration.resume_cleanup();
         (commands.wake)();
         Ok(Self {
             runtime,
-            storage,
+            registration,
             commands,
         })
     }
 
     pub fn storage(&self) -> &Storage {
-        &self.storage
+        self.registration.storage()
+    }
+
+    pub fn registration(&self) -> &RegistrationStore {
+        &self.registration
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -438,7 +452,9 @@ impl Core {
 
     pub fn stop(&self) {
         let mut state = self.commands.state.lock().unwrap();
-        self.commands.stopping.send_replace(true);
+        if self.commands.stopping.send_replace(true) {
+            return;
+        }
         if let Some(cancel) = state.pairing.take() {
             cancel.send_replace(true);
         }
@@ -446,6 +462,8 @@ impl Core {
         state.snapshot.pairing = None;
         state.pending.clear();
         state.popups.clear();
+        drop(state);
+        self.registration.stop_cleanup();
     }
 }
 

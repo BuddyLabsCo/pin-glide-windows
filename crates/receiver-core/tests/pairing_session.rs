@@ -19,6 +19,8 @@ use tokio_tungstenite::tungstenite::{
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
 
+#[path = "support/storage.rs"]
+mod platform;
 #[path = "support/socket.rs"]
 mod socket;
 #[path = "support/tls.rs"]
@@ -145,7 +147,7 @@ impl Peer {
         expiry: &str,
         target: PairingTarget<'_>,
     ) -> (ClaimedPairing, WebSocket<Connection>, Value) {
-        let adding = matches!(target, PairingTarget::AddSender { .. });
+        let adding = matches!(target, PairingTarget::AddSender(_));
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut claim = None;

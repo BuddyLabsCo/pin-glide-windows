@@ -148,14 +148,20 @@ fn immediate_shutdown_journals_revocation_before_the_previous_cleanup_can_retry(
         || reopened.delivery_status() == DeliveryStatus::Revoked,
         "restart sees revocation",
     );
-    reopened.shutdown();
     drop(locked);
-    for stored in [&path, &reopened_path] {
-        wait_for(
-            || !stored.with_extension("cleanup.json").exists(),
-            "the revoked registration eventually replaces the old file",
-        );
-    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let restarted = receiver_core::Core::start(
+        windows_app::platform_storage(directory.path().into()),
+        false,
+        || {},
+    )
+    .unwrap();
+    wait_for(
+        || !journal.exists() && !reopened_path.with_extension("cleanup.json").exists(),
+        "the live Receivers must finish journal recovery",
+    );
+    assert!(restarted.registration().receiver_revoked());
+    reopened.shutdown();
 }
 
 fn registration() -> String {
@@ -191,6 +197,7 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
     };
 
     static KEY_READS: AtomicUsize = AtomicUsize::new(0);
+    static CREDENTIAL_READS: AtomicUsize = AtomicUsize::new(0);
     static LOOKUP: Mutex<()> = Mutex::new(());
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("registration.json"), registration()).unwrap();
@@ -200,6 +207,8 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
         if value == KEY {
             KEY_READS.fetch_add(1, Ordering::SeqCst);
             drop(LOOKUP.lock().unwrap());
+        } else if value == RECEIVER_TOKEN.as_bytes() {
+            CREDENTIAL_READS.fetch_add(1, Ordering::SeqCst);
         }
         Ok(zeroize::Zeroizing::new(value))
     };
@@ -232,6 +241,7 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
     shutdown.join().unwrap();
     drop(core);
     assert_eq!(KEY_READS.load(Ordering::SeqCst), 1);
+    assert_eq!(CREDENTIAL_READS.load(Ordering::SeqCst), 1);
     assert_eq!(before_release, Err(mpsc::RecvTimeoutError::Timeout));
 }
 

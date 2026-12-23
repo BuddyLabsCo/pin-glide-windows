@@ -1,10 +1,13 @@
 use std::{cell::RefCell, rc::Rc};
 
+use receiver_core::registration::{
+    RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
+};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
 
 use crate::service::{DeliveryStatus, PairingOperation, PairingStart, Service};
-use crate::storage::{RegistrationStore, SenderDevice, SenderNameError};
+use crate::storage::{RegistrationStore, current_registration, registration_at};
 use crate::{MainWindow, SenderRowData, WelcomeWindow, platform};
 
 mod pairing;
@@ -23,13 +26,16 @@ pub(crate) use sms::show_original;
 pub use sms::show_sms;
 
 pub(crate) fn start_receiver() -> bool {
-    let Ok(store) = RegistrationStore::for_current_user() else {
+    let Ok(store) = current_registration() else {
         return false;
     };
-    let pending = store.enrollment().is_ok_and(|entry| entry.is_some());
+    let pending = store.has_pending_enrollment();
     let start = if pending {
         PairingStart::ResumePending
-    } else if store.has_registration() {
+    } else if store
+        .metadata()
+        .map_or(true, |metadata| metadata.has_registration)
+    {
         PairingStart::Registered
     } else {
         return false;
@@ -52,7 +58,7 @@ fn current_receiver() -> Option<Receiver> {
         .or_else(|| MAIN.with_borrow(|main| Some(main.as_ref()?.1.clone())))
         .or_else(|| {
             Some(Receiver {
-                store: RegistrationStore::for_current_user().ok()?,
+                store: current_registration().ok()?,
                 start: Rc::new(pairing::start_operation),
             })
         })
@@ -134,14 +140,17 @@ fn registered_revoked() -> bool {
     })
 }
 
-fn recovery_status(store: &RegistrationStore) -> Option<DeliveryStatus> {
-    if registered_revoked() || store.receiver_revoked() {
-        Some(DeliveryStatus::Revoked)
-    } else if store.has_registration() && store.receiver_credential().is_err() {
-        Some(DeliveryStatus::MissingCredential)
-    } else {
-        None
+fn registration_snapshot(store: &RegistrationStore) -> RegistrationSnapshot {
+    if registered_revoked() {
+        return RegistrationSnapshot {
+            status: RegistrationStatus::Revoked,
+            pairings: Vec::new(),
+        };
     }
+    store.snapshot().unwrap_or(RegistrationSnapshot {
+        status: RegistrationStatus::MissingCredential,
+        pairings: Vec::new(),
+    })
 }
 
 fn notify_progress() {
@@ -166,7 +175,7 @@ pub fn open_registered(
     path: std::path::PathBuf,
     connect: impl Fn() -> Option<Service> + Clone + Send + 'static,
 ) -> Result<Option<MainWindow>, PlatformError> {
-    let store = RegistrationStore::new(path);
+    let store = registration_at(path);
     let registration = store.clone();
     let start: StartPairing = Rc::new(move |notify, start| {
         PairingOperation::spawn(
@@ -272,7 +281,8 @@ fn registered_window(
     chinese: bool,
 ) -> Result<Option<MainWindow>, PlatformError> {
     let store = &receiver.store;
-    if !store.has_registration() && !registered_revoked() {
+    let snapshot = registration_snapshot(store);
+    if snapshot.status == RegistrationStatus::Unregistered {
         return Ok(None);
     }
     let window = MAIN.with_borrow_mut(|main| {
@@ -293,7 +303,9 @@ fn registered_window(
     let pairing_store = store.clone();
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
-        let adding = recovery_status(&pairing_store).is_none() && !pairing::enrolling();
+        let adding = !pairing::enrolling()
+            && !registered_revoked()
+            && pairing_store.receiver_credential().is_ok();
         let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
         match result {
             Ok(pairing) if pairing.window().is_visible() => {
@@ -312,7 +324,7 @@ fn registered_window(
             eprintln!("Could not open Settings: {error}");
         }
     });
-    refresh_main(&window, store);
+    refresh_main(&window, snapshot);
     register_sender_actions(&window, store.clone());
     Ok(Some(window))
 }
@@ -329,19 +341,19 @@ fn refresh_visible_main() {
         if let Some((window, receiver)) = main
             && window.window().is_visible()
         {
-            refresh_main(window, &receiver.store);
+            refresh_main(window, registration_snapshot(&receiver.store));
         }
     });
 }
 
-fn refresh_main(window: &MainWindow, store: &RegistrationStore) {
-    let recovery = recovery_status(store);
-    window.set_receiver_revoked(recovery == Some(DeliveryStatus::Revoked));
-    window.set_receiver_credential_missing(recovery == Some(DeliveryStatus::MissingCredential));
-    let devices = if recovery.is_some() {
-        Vec::new()
+fn refresh_main(window: &MainWindow, snapshot: RegistrationSnapshot) {
+    window.set_receiver_revoked(snapshot.status == RegistrationStatus::Revoked);
+    window
+        .set_receiver_credential_missing(snapshot.status == RegistrationStatus::MissingCredential);
+    let devices = if snapshot.status == RegistrationStatus::Registered {
+        snapshot.pairings
     } else {
-        store.sender_devices().unwrap_or_default()
+        Vec::new()
     };
     set_sender_devices(window, devices);
 }
@@ -389,7 +401,7 @@ fn register_sender_actions(window: &MainWindow, store: RegistrationStore) {
             let index = index as usize;
             let mut row = rows.row_data(index).ok_or(SenderNameError::Storage)?;
             let name = rename_store
-                .name_sender(&row.pairing_id, &draft.encode_utf16().collect::<Vec<_>>())?;
+                .rename_sender(&row.pairing_id, &draft.encode_utf16().collect::<Vec<_>>())?;
             row.name = name.into();
             rows.set_row_data(index, row);
             Ok(())

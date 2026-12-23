@@ -35,7 +35,7 @@ async fn checks_the_existing_socket_after_resume() {
         r#"{"version":4,"active_pairings":{"fixture":{"sender_id":"sender","protected_key":[]}}}"#,
     )
     .unwrap();
-    let store = RegistrationStore::new(path);
+    let store = crate::storage::registration_at(path);
     let (power, mut state) = watch::channel(Connectivity::default());
     let (updates, _progress) = progress_channel();
     let mut status = updates.delivery.subscribe();
