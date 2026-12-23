@@ -169,8 +169,9 @@ within 500 lines.
   data. Uninstall removes app-owned data and registrations.
 - Keep SMS bodies in their popups and the latest OTP in memory. Keep both
   out of persistent storage and logs. Leave the OS clipboard alone on cleanup.
-- Write fixed delivery rejection categories to `Pin Glide/delivery-rejections.log`
-  under Local AppData. Reset the log at 16 KiB and keep the newest record.
+- Core writes UTC timestamps and fixed diagnostic categories to
+  `Pin Glide/diagnostics.log` under Local AppData. Reset before an append would
+  exceed 16 KiB and retain the triggering record. Failed writes do not interrupt reception.
 
 ## 5. Generated code
 

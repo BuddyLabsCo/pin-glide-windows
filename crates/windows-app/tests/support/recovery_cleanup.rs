@@ -364,11 +364,13 @@ fn cleanup_discards_queued_originals_only_for_the_affected_authority() {
             json!({"type":"verification_message"}),
         );
         assert_receipt(&mut socket, "sender-2", "invalid");
-        let log = directory.path().join("delivery-rejections.log");
+        let log = directory.path().join("diagnostics.log");
         wait_for(
             || {
-                fs::read_to_string(&log)
-                    .is_ok_and(|s| s == "InvalidPlaintext\n".repeat(round.into()))
+                fs::read_to_string(&log).is_ok_and(|s| {
+                    s.lines().count() == usize::from(round)
+                        && s.lines().all(|line| line.ends_with(" InvalidPlaintext"))
+                })
             },
             "authentication did not reach the invalid plaintext",
         );
