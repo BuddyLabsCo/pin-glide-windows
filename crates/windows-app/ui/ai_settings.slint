@@ -11,6 +11,7 @@ component RetryLabel inherits Rectangle {
     forward-focus: keys;
     border-width: keys.has-focus ? 1px : 0px;
     border-color: #903d34;
+
     caption := Text {
         text: root.label;
         color: #903d34;
@@ -40,6 +41,7 @@ component CustomField inherits HorizontalLayout {
     in property <string> value;
     in property <string> placeholder;
     height: 30px;
+
     Text {
         width: 116px;
         text: root.label;
@@ -78,17 +80,21 @@ export component AiSettings inherits VerticalLayout {
         border-width: 1px;
         border-radius: 8px;
         height: permission.preferred-height;
+
         permission := VerticalLayout {
             padding: 10px;
             padding-left: 14px;
             padding-right: 14px;
             spacing: 5px;
+
             HorizontalLayout {
                 height: 20px;
                 spacing: 8px;
+
                 Rectangle {
                     horizontal-stretch: 1;
                     min-width: caption.preferred-width;
+
                     caption := Text {
                         width: parent.width;
                         text: root.chinese ? "用 AI 提取验证码" : "Use AI to extract codes";
@@ -136,14 +142,17 @@ export component AiSettings inherits VerticalLayout {
         border-width: 1px;
         border-radius: 8px;
         height: fields.preferred-height;
+
         fields := VerticalLayout {
             padding: 10px;
             padding-left: 14px;
             padding-right: 14px;
             spacing: 5px;
+
             HorizontalLayout {
                 height: 32px;
                 spacing: 8px;
+
                 Text {
                     text: root.chinese ? "模型来源" : "Model source";
                     color: #25322e;
@@ -170,6 +179,7 @@ export component AiSettings inherits VerticalLayout {
 
             if root.custom: VerticalLayout {
                 spacing: 5px;
+
                 CustomField {
                     label: "Base URL";
                     value: root.base-url;

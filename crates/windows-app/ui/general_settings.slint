@@ -230,9 +230,11 @@ export component GeneralSettings inherits VerticalLayout {
         accessible-description: root.ai-status;
         accessible-action-default => { root.open-ai(); }
         forward-focus: ai-focus;
+
         SettingCard {
             label: root.ai-label;
             background: ai-entry.has-hover ? #f9fcfb : white;
+
             Text {
                 text: root.ai-status;
                 color: #65716e;
