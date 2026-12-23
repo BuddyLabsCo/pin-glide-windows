@@ -78,6 +78,40 @@ async fn connection_loop_stops_when_its_platform_state_source_closes() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn network_improvement_does_not_connect_while_suspended() {
+    let source = ConnectivitySource::new(Connectivity {
+        suspended: true,
+        ..Connectivity::default()
+    });
+    let mut connection = ConnectionLoop::new(source.subscribe());
+    let observed = std::cell::Cell::new(None);
+    let pending = connection.open(
+        false,
+        || async { panic!("a suspended connection must not attempt an upgrade") },
+        |status| observed.set(Some(status)),
+    );
+    tokio::pin!(pending);
+
+    assert!(
+        timeout(Duration::from_secs(60), &mut pending)
+            .await
+            .is_err()
+    );
+    assert_eq!(observed.get(), Some(DeliveryStatus::Suspended));
+    source.improved();
+    assert!(
+        timeout(Duration::from_secs(60), &mut pending)
+            .await
+            .is_err()
+    );
+    assert_eq!(observed.get(), Some(DeliveryStatus::Suspended));
+
+    drop(source);
+    let result = timeout(Duration::from_secs(1), &mut pending).await.unwrap();
+    assert!(matches!(result, Err(SubscriptionError::Transport)));
+}
+
 #[test]
 fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
     for (code, reason) in [(401, "Unauthorized"), (403, "Forbidden")] {
