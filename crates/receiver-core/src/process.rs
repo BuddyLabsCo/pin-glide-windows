@@ -1,7 +1,7 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use qrcode::QrCode;
@@ -9,7 +9,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     Storage,
-    delivery::ReceivedSms,
+    delivery::{PopupClose, ReceivedSms},
     pairing::{PairingOutcome, SessionState},
 };
 
@@ -46,6 +46,8 @@ pub struct Snapshot {
 
 pub enum Command {
     CancelPairing,
+    SessionLocked,
+    PopupClosed { order: u64, reason: PopupClose },
     Refresh,
     Delivery(DeliveryStatus),
     Received(ReceivedSms),
@@ -71,6 +73,9 @@ struct State {
     qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
+    popups: HashMap<u64, Weak<OnceLock<PopupClose>>>,
+    #[cfg(feature = "test-support")]
+    popup_closes: HashMap<u64, usize>,
 }
 
 impl PairingStatus {
@@ -126,6 +131,29 @@ impl Commands {
                 }
                 return Ok(());
             }
+            Command::SessionLocked => {
+                for (_, target) in state.popups.drain() {
+                    if let Some(closed) = target.upgrade() {
+                        let _ = closed.set(PopupClose::Locked);
+                    }
+                }
+                state.pending.retain(Event::is_current);
+                return Ok(());
+            }
+            Command::PopupClosed { order, reason } => {
+                #[cfg(feature = "test-support")]
+                {
+                    *state.popup_closes.entry(order).or_default() += 1;
+                }
+                if let Some(target) = state
+                    .popups
+                    .remove(&order)
+                    .and_then(|target| target.upgrade())
+                {
+                    let _ = target.set(reason);
+                }
+                return Ok(());
+            }
             Command::Refresh => {
                 state.pending.retain(Event::is_current);
                 Event::Refresh
@@ -144,6 +172,13 @@ impl Commands {
                 if message.original.arrival.unlocked_epoch.is_none() {
                     return Ok(());
                 }
+                let order = message.original.arrival.order;
+                if state.popups.contains_key(&order) {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                state
+                    .popups
+                    .insert(order, Arc::downgrade(&message.source.closed));
                 Event::Original(message)
             }
         };
@@ -332,6 +367,9 @@ impl Core {
                 qr: None,
                 snapshot,
                 pending: VecDeque::from([Event::State(snapshot)]),
+                popups: HashMap::new(),
+                #[cfg(feature = "test-support")]
+                popup_closes: HashMap::new(),
             }),
             wake: Box::new(wake),
         });
@@ -349,6 +387,12 @@ impl Core {
 
     pub fn snapshot(&self) -> Snapshot {
         self.commands.state.lock().unwrap().snapshot()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn popup_close_submissions(&self, order: u64) -> usize {
+        let state = self.commands.state.lock().unwrap();
+        state.popup_closes.get(&order).copied().unwrap_or_default()
     }
 
     pub fn observe_pairing(&self) -> Option<PairingObserver> {
@@ -371,6 +415,8 @@ impl Core {
                 return Some(event);
             }
         }
+        // A host without a UI may drop an original without creating a popup.
+        state.popups.retain(|_, target| target.strong_count() != 0);
         None
     }
 
@@ -399,6 +445,7 @@ impl Core {
         state.qr = None;
         state.snapshot.pairing = None;
         state.pending.clear();
+        state.popups.clear();
     }
 }
 

@@ -6,9 +6,13 @@ use std::{
 
 use receiver_core::{
     Command, Core, DeliveryStatus, Event, Storage,
-    delivery::{Arrival, Inbox, Original},
+    delivery::{Arrival, Inbox, PopupClose},
 };
 use zeroize::Zeroizing;
+
+#[path = "support/original.rs"]
+mod original;
+use original::queue_original;
 
 fn storage(directory: &tempfile::TempDir) -> Storage {
     Storage {
@@ -71,20 +75,69 @@ fn process_owns_state_and_disables_queued_events_on_shutdown() {
 }
 
 #[test]
+fn identical_originals_close_independently_and_lock_releases_queued_displays() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start(storage(&directory), true, || {}).unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let queue = || {
+        queue_original(
+            &core,
+            &inbox,
+            Arrival::capture(Some(2)),
+            "phone",
+            "Phone",
+            "Same text",
+        )
+        .unwrap()
+    };
+    let (first, dismissed) = queue();
+    let (_, delayed) = queue();
+    let (_, pending) = queue();
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    let Some(Event::Original(message)) = core.next_event() else {
+        panic!("missing first original");
+    };
+    assert_eq!(message.original.arrival.order, first);
+    let Some(Event::Original(waiting)) = core.next_event() else {
+        panic!("missing delayed original");
+    };
+    let close = |reason| {
+        core.commands.submit(Command::PopupClosed {
+            order: first,
+            reason,
+        })
+    };
+    close(PopupClose::Dismissed).unwrap();
+    close(PopupClose::Expired).unwrap();
+    assert_eq!(dismissed.closed(), Some(PopupClose::Dismissed));
+    assert!(waiting.source.is_active());
+    assert_eq!(pending.closed(), None);
+
+    let before_lock = Arc::weak_count(&inbox);
+    core.commands.submit(Command::SessionLocked).unwrap();
+    assert_eq!(Arc::weak_count(&inbox), before_lock - 1);
+    assert_eq!(dismissed.closed(), Some(PopupClose::Dismissed));
+    assert_eq!(delayed.closed(), Some(PopupClose::Locked));
+    assert!(!waiting.source.is_active());
+    assert_eq!(pending.closed(), Some(PopupClose::Locked));
+    assert!(core.next_event().is_none());
+    assert!(inbox.lock().unwrap().accepts("phone"));
+}
+
+#[test]
 fn removal_releases_only_its_original_and_revocation_rejects_all_late_results() {
     let directory = tempfile::tempdir().unwrap();
     let core = Core::start(storage(&directory), true, || {}).unwrap();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let queue = |id: &str| {
-        let arrival = Arrival::capture(Some(1));
-        let original = Original {
-            source_time: arrival.time,
-            arrival,
-            pairing_id: id.to_owned(),
-            body: format!("From {id}"),
-        };
-        core.commands
-            .submit(Command::Received(original.from_sender(id.into(), &inbox)))
+        queue_original(
+            &core,
+            &inbox,
+            Arrival::capture(Some(1)),
+            id,
+            id,
+            &format!("From {id}"),
+        )
     };
     queue("first").unwrap();
     queue("second").unwrap();

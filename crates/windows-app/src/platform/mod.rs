@@ -12,7 +12,7 @@ pub(crate) use clipboard::{ClipboardError, read_unicode_clipboard};
 pub use instance::{ActivationListener, Instance};
 pub(crate) use popup::{
     fade_popup, new_popup, order_popup, popup_attributes, popup_bounds, popup_work_area,
-    position_popup, prepare_popup, prepare_popup_exit,
+    position_popup, prepare_popup, prepare_popup_exit, round_popup,
 };
 pub(crate) use session::popup_epoch;
 pub(crate) use shell_metadata::configure_taskbar;

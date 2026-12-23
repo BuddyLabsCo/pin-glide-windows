@@ -1,11 +1,15 @@
 #![cfg(windows)]
 
-use std::{fs::File, io::Write, path::Path, ptr, sync::mpsc, thread};
+use std::{
+    ptr,
+    sync::{Mutex, mpsc},
+    thread,
+    time::Duration,
+};
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::delivery::{Arrival, Envelope, Inbox, Sms};
-use serde::Deserialize;
 use slint::{
     ComponentHandle, LogicalPosition, Window,
     platform::{Key, PointerEventButton, WindowEvent},
@@ -27,42 +31,64 @@ use windows_sys::Win32::{
     },
 };
 
-use windows_app::{select_backend, set_animation_preference_override, ui::show_sms};
+use windows_app::{SmsWindow, select_backend, set_animation_preference_override, ui::show_sms};
+
+#[path = "support/sms.rs"]
+mod sms;
+use sms::{Sample, capture, check_body_only_scroll, check_popup, samples};
 
 const SENDER_NAME: &str = "我的设备";
+static CLIPBOARD: Mutex<()> = Mutex::new(());
 
-#[derive(Deserialize)]
-struct Sample {
-    key: String,
-    sms: String,
-    otp: String,
+#[test]
+#[ignore = "requires an unlocked interactive Windows desktop"]
+fn renders_stacks_and_dismisses_approved_sms_popups() {
+    let _clipboard = CLIPBOARD.lock().unwrap();
+    run_desktop(async {
+        check_stack().await;
+        for sample in samples() {
+            check_sample(&sample).await;
+        }
+    });
 }
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop and writes a synthetic OTP to the clipboard"]
-fn renders_stacks_and_dismisses_approved_sms_popups() {
+fn copies_the_entire_code_from_its_own_popup() {
+    // Winit permits one event loop per process.
+    const CHILD: &str = "PIN_GLIDE_SMS_COPY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let _clipboard = CLIPBOARD.lock().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "copies_the_entire_code_from_its_own_popup",
+                "--ignored",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    run_desktop(async {
+        let long = samples()
+            .into_iter()
+            .find(|case| case.key == "sms-long-code")
+            .unwrap();
+        check_copy(&mut Inbox::default(), &long.sms, &long.otp).await;
+    });
+}
+
+fn run_desktop(test: impl Future<Output = ()> + 'static) {
     // SAFETY: set DPI awareness before creating any window in this test process.
     let enabled =
         unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     assert_ne!(enabled, 0);
     select_backend().unwrap();
     set_animation_preference_override(Some(false));
-    slint::spawn_local(async {
-        check_stack().await;
-        let gallery = include_str!("../../../docs/prototypes/ui-tool/data/messages.js");
-        let samples: Vec<Sample> = serde_json::from_str(
-            gallery
-                .trim()
-                .strip_prefix("window.UI_CASES = ")
-                .unwrap()
-                .strip_suffix(';')
-                .unwrap(),
-        )
-        .unwrap();
-        let mut inbox = Inbox::default();
-        for sample in &samples {
-            check_sample(&mut inbox, sample).await;
-        }
+    slint::spawn_local(async move {
+        test.await;
         slint::quit_event_loop().unwrap();
     })
     .unwrap();
@@ -132,12 +158,12 @@ async fn native_bounds(window: &Window) -> (RECT, RECT) {
     (bounds, monitor.rcWork)
 }
 
-async fn check_sample(inbox: &mut Inbox, sample: &Sample) {
+async fn check_sample(sample: &Sample) {
     let Sample { key, sms, otp } = sample;
     let height = match key.as_str() {
-        "sms-no-otp" => 129,
+        "sms-no-otp" => 132,
         "sms-long" => 240,
-        _ => 173,
+        _ => 176,
     };
     let message = Sms {
         body: sms.clone(),
@@ -156,17 +182,58 @@ async fn check_sample(inbox: &mut Inbox, sample: &Sample) {
             click(window, LogicalPosition::new(30.0, 95.0));
         }
         "sms-long" => {
-            check_body_only_scroll(window);
+            check_body_only_scroll(window, 94.0, "sms-long-body-scrolled");
             click(window, LogicalPosition::new(30.0, 95.0));
         }
-        "sms-long-code" => {
-            dismiss_with_clipboard_busy(window);
-            check_copy(inbox, sms, otp).await;
-        }
+        "sms-long-code" => dismiss_with_clipboard_busy(window),
+        "sms-no-otp" => check_sender_hover(&popup),
         _ => click(window, LogicalPosition::new(30.0, 95.0)),
     }
     assert!(!window.is_visible());
     assert!(popup.get_sms().is_empty());
+}
+
+fn check_sender_hover(popup: &SmsWindow) {
+    let window = popup.window();
+    let position = LogicalPosition::new(310.0, 110.0);
+    let hover = || {
+        slint::platform::update_timers_and_animations();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        thread::sleep(Duration::from_millis(750));
+        slint::platform::update_timers_and_animations();
+        window.take_snapshot().unwrap()
+    };
+    let prefix = "设备组".repeat(13);
+    popup.set_sender_name(format!("{prefix}甲").into());
+    let elided = window.take_snapshot().unwrap();
+    let scale = window.scale_factor();
+    let pixel = |value: f32| (value * scale).round() as usize;
+    let tooltip_differs = |left: &[slint::Rgba8Pixel], right: &[slint::Rgba8Pixel]| {
+        (pixel(50.0)..pixel(98.0)).any(|y| {
+            let row = y * elided.width() as usize;
+            let region = row + pixel(20.0)..row + pixel(360.0);
+            left[region.clone()] != right[region]
+        })
+    };
+    let first = hover();
+    assert!(
+        tooltip_differs(first.as_slice(), elided.as_slice()),
+        "missing first Sender tooltip"
+    );
+    capture(window, "sms-sender-hover");
+    window.dispatch_event(WindowEvent::PointerExited);
+    popup.set_sender_name(format!("{prefix}乙").into());
+    assert!(window.take_snapshot().unwrap().as_slice() == elided.as_slice());
+    let second = hover();
+    assert!(
+        tooltip_differs(second.as_slice(), elided.as_slice()),
+        "missing second Sender tooltip"
+    );
+    assert!(
+        tooltip_differs(second.as_slice(), first.as_slice()),
+        "the 40th character is hidden"
+    );
+    click(window, position);
 }
 
 fn deliver(inbox: &mut Inbox, body: &str, otp: &str) -> Sms {
@@ -274,60 +341,36 @@ fn clipboard_text() -> String {
     }
 }
 
-fn check_popup(window: &Window, name: &str, height: u32) {
-    let scale = window.scale_factor();
-    let size = window.size().to_logical(scale);
-    assert!((size.width - 380.0).abs() <= 1.0, "{name}: {size:?}");
-    assert!(
-        (size.height - height as f32).abs() <= 1.0,
-        "{name}: {size:?}"
-    );
-    capture(window, name);
-}
-
-fn check_body_only_scroll(window: &Window) {
-    let before = window.take_snapshot().unwrap();
-    window.dispatch_event(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(150.0, 115.0),
-        delta_x: 0.0,
-        delta_y: -3000.0,
-    });
-    let after = window.take_snapshot().unwrap();
-    let scale = window.scale_factor();
-    let pixel = |position: f32| (position * scale).round() as usize;
-    let width = before.width() as usize;
-    let row = |position| pixel(position) * width;
-    let frames = (before.as_slice(), after.as_slice());
-    assert!(
-        frames.0[..row(86.0)] == frames.1[..row(86.0)],
-        "the code row moved"
-    );
-    assert!(
-        (pixel(86.0)..pixel(193.0)).any(|line| {
-            let text_only = line * width + pixel(14.0)..line * width + pixel(356.0);
-            frames.0[text_only.clone()] != frames.1[text_only]
-        }),
-        "the SMS text did not scroll"
-    );
-    assert!(
-        frames.0[row(193.0)..] == frames.1[row(193.0)..],
-        "the Sender footer moved"
-    );
-    capture(window, "sms-long-body-scrolled");
-}
-
 fn check_control_states(window: &Window) {
+    let label_pixels = || {
+        let frame = window.take_snapshot().unwrap();
+        let pixel = |value: f32| (value * window.scale_factor()).round() as usize;
+        frame
+            .as_slice()
+            .chunks_exact(frame.width() as usize)
+            .take(pixel(82.0))
+            .skip(pixel(54.0))
+            .flat_map(|row| &row[pixel(264.0)..pixel(360.0)])
+            .filter(|color| color.g < 128)
+            .count()
+    };
     let hover = LogicalPosition::new(270.0, 60.0);
     assert_eq!(pixel_at(window, hover), [255, 255, 255]);
+    let resting = label_pixels();
+    assert!(resting > 0);
     window.dispatch_event(WindowEvent::PointerMoved { position: hover });
-    assert_eq!(pixel_at(window, hover), [239, 242, 245]);
+    assert_eq!(pixel_at(window, hover), [237, 245, 241]);
+    assert!(
+        label_pixels() >= resting * 9 / 10,
+        "hover obscured the Copy code label"
+    );
     capture(window, "sms-copy-hover");
     window.dispatch_event(WindowEvent::PointerExited);
     assert_eq!(pixel_at(window, hover), [255, 255, 255]);
 
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
-    let button_edge = LogicalPosition::new(318.0, 43.0);
-    let body_edge = LogicalPosition::new(200.0, 87.0);
+    let button_edge = LogicalPosition::new(318.0, 51.0);
+    let body_edge = LogicalPosition::new(200.0, 95.0);
     let mut focused_button = false;
     let mut focused_body = false;
     for _ in 0..2 {
@@ -356,21 +399,6 @@ fn pixel_at(window: &Window, position: LogicalPosition) -> [u8; 3] {
     let point = position.to_physical(window.scale_factor());
     let pixel = &frame.as_slice()[(point.y as u32 * frame.width() + point.x as u32) as usize];
     [pixel.r, pixel.g, pixel.b]
-}
-
-fn capture(window: &Window, name: &str) {
-    if let Some(directory) = std::env::var_os("PINGLIDE_SMS_EVIDENCE_DIR") {
-        let path = Path::new(&directory).join(format!("{name}.ppm"));
-        let pixels = window.take_snapshot().unwrap();
-        let mut file = File::create(path).unwrap();
-        writeln!(file, "P6\n{} {}\n255", pixels.width(), pixels.height()).unwrap();
-        let rgb: Vec<_> = pixels
-            .as_slice()
-            .iter()
-            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
-            .collect();
-        file.write_all(&rgb).unwrap();
-    }
 }
 
 fn click(window: &slint::Window, position: LogicalPosition) {

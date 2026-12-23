@@ -1,11 +1,14 @@
+import { HoverTip } from "hover_tip.slint";
+
 component CopyCodeButton inherits Rectangle {
     in property <string> label;
     callback clicked();
     callback dismissed();
     width: 104px;
-    border-radius: 4px;
+    border-radius: 6px;
     border-width: 1px;
-    border-color: #ececec;
+    border-color: #d8e1dd;
+    background: pointer.has-hover ? #edf5f1 : #ffffff;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
@@ -13,14 +16,9 @@ component CopyCodeButton inherits Rectangle {
 
     Text {
         text: root.label;
-        color: #1a1a1a;
+        color: #25322e;
         horizontal-alignment: center;
         vertical-alignment: center;
-    }
-
-    Rectangle {
-        border-radius: root.border-radius;
-        background: pointer.has-hover ? #284e7912 : transparent;
     }
 
     keyboard := FocusScope {
@@ -54,7 +52,8 @@ component CopyCodeButton inherits Rectangle {
 component SmsBodyText inherits Text {
     color: #25322e;
     font-size: 14px;
-    line-height-factor: 1.12;
+    // Match the prototype's 22px line spacing with Microsoft YaHei UI.
+    line-height-factor: 1.235;
     wrap: word-wrap;
 }
 
@@ -81,21 +80,25 @@ export component SmsWindow inherits Window {
     in property <string> otp;
     in property <string> sms;
     in property <string> sender-name;
-    private property <length> body-top: root.otp != "" ? 86px : 42px;
-    private property <length> footer-height: 47px;
-    private property <bool> scrolls: unscrolled.height > 240px - root.body-top - root.footer-height;
+    in property <length> available-height: 240px;
+    private property <length> body-top: root.otp != "" ? 94px : 50px;
+    private property <length> footer-height: 38px;
+    out property <length> one-line-height: root.body-top + 22px + root.footer-height;
+    private property <bool> scrolls: original-text.height > body.height;
     callback copy-code();
     callback dismiss();
 
     title: root.chinese ? "鹊信 · 新短信" : "Pin Glide · New SMS";
     no-frame: true;
     width: 380px;
-    height: min(240px, root.body-top + original-text.height + root.footer-height);
-    background: #ffffff;
+    height: min(240px, root.available-height, root.body-top + original-text.height + root.footer-height);
+    background: transparent;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
 
     Rectangle {
+        background: #fff;
+        border-radius: 12px;
         border-width: 1px;
         border-color: #dfe5e3;
 
@@ -104,25 +107,37 @@ export component SmsWindow inherits Window {
         }
 
         VerticalLayout {
-            x: 14px;
-            y: 14px;
-            width: root.width - 28px;
-            height: root.body-top - 22px;
+            x: 16px;
+            y: 12px;
+            width: root.width - 32px;
+            height: root.body-top - 20px;
             spacing: 8px;
 
             HorizontalLayout {
-                height: 20px;
-                spacing: 4px;
+                height: 30px;
+                spacing: 7px;
 
-                Image {
-                    source: @image-url("assets/app-icon.png");
-                    width: 20px;
-                    height: 20px;
+                Rectangle {
+                    width: 24px;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 6px;
+                        clip: true;
+
+                        Image {
+                            source: @image-url("assets/app-icon.png");
+                            width: parent.width;
+                            height: parent.height;
+                        }
+                    }
                 }
 
                 Text {
                     text: root.chinese ? "鹊信" : "Pin Glide";
                     font-size: 13px;
+                    font-weight: 600;
                     color: #25322e;
                     vertical-alignment: center;
                 }
@@ -139,8 +154,10 @@ export component SmsWindow inherits Window {
                 Text {
                     horizontal-stretch: 1;
                     text: root.otp;
+                    font-family: "Segoe UI";
                     font-size: 30px;
                     font-weight: 600;
+                    letter-spacing: 0.5px;
                     color: #25322e;
                     overflow: elide;
                     vertical-alignment: center;
@@ -154,17 +171,11 @@ export component SmsWindow inherits Window {
             }
         }
 
-        unscrolled := SmsBodyText {
-            visible: false;
-            width: root.width - 28px;
-            text: root.sms;
-        }
-
         body := Flickable {
-            x: 14px;
+            x: 16px;
             y: root.body-top;
-            width: root.width - 28px - (root.scrolls ? 10px : 0px);
-            height: root.height - root.body-top - root.footer-height;
+            width: root.width - 32px;
+            height: max(0px, root.height - root.body-top - root.footer-height);
             content-height: original-text.height;
             content-width: self.width;
             mouse-drag-pan-enabled: false;
@@ -228,9 +239,10 @@ export component SmsWindow inherits Window {
             width: 10px;
             height: body.height;
             background: #fafafa;
-            visible: root.scrolls;
+            visible: root.scrolls && body.height >= 20px;
+            opacity: rail.has-hover || track.has-hover || track.pressed || up.has-hover || down.has-hover ? 1 : 0;
 
-            TouchArea {
+            rail := TouchArea {
                 scroll-event(event) => {
                     parent.scroll-to(body.content-y + event.delta-y);
                     return accept;
@@ -241,7 +253,7 @@ export component SmsWindow inherits Window {
                 private property <length> start-y;
                 private property <length> start-offset;
                 y: 10px;
-                height: parent.height - 20px;
+                height: max(0px, parent.height - 20px);
 
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
@@ -268,19 +280,19 @@ export component SmsWindow inherits Window {
                     x: 2px;
                     y: scrollbar.travel * -body.content-y / max(1px, scrollbar.overflow-height);
                     width: 6px;
-                    height: max(18px, parent.height * body.height / max(1px, body.content-height));
+                    height: min(parent.height, max(18px, parent.height * body.height / max(1px, body.content-height)));
                     border-radius: 3px;
                     background: #8b8b8b;
                 }
             }
 
-            ScrollArrow {
+            up := ScrollArrow {
                 y: 0;
                 accessible-label: root.chinese ? "向上滚动" : "Scroll up";
                 clicked => { parent.scroll-to(body.content-y + 20px); }
             }
 
-            ScrollArrow {
+            down := ScrollArrow {
                 y: parent.height - self.height;
                 down: true;
                 accessible-label: root.chinese ? "向下滚动" : "Scroll down";
@@ -297,26 +309,49 @@ export component SmsWindow inherits Window {
             border-color: #4c8074;
         }
 
-        VerticalLayout {
-            x: 14px;
-            y: root.height - root.footer-height + 8px;
-            width: root.width - 28px;
-            height: 25px;
-            spacing: 8px;
+        HorizontalLayout {
+            x: 16px;
+            y: root.height - 30px;
+            width: root.width - 32px;
+            height: 18px;
+            spacing: 6px;
 
             Rectangle {
-                height: 1px;
-                background: #dfe5e3;
+                width: 9px;
+
+                Rectangle {
+                    width: 9px;
+                    height: 13px;
+                    border-width: 1px;
+                    border-radius: 2px;
+                    border-color: #63736e;
+
+                    Rectangle {
+                        y: 10px;
+                        width: 3px;
+                        height: 1px;
+                        background: #63736e;
+                    }
+                }
             }
 
-            Text {
-                height: 15px;
-                text: root.sender-name;
-                accessible-role: text;
-                accessible-label: root.sender-name;
-                font-size: 11px;
-                color: #65716e;
-                overflow: elide;
+            HoverTip {
+                horizontal-stretch: 1;
+                tooltip: root.sender-name;
+                viewport-width: root.width;
+                clicked => { root.dismiss(); }
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.sender-name;
+                    accessible-role: text;
+                    accessible-label: root.sender-name;
+                    font-size: 12px;
+                    color: #63736e;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
         }
     }
