@@ -274,12 +274,7 @@ async fn watch_session(
     let PairingEvent::State(snapshot) = event else {
         return Err(PairingOutcome::Failed);
     };
-    if snapshot.state != SessionState::AwaitingConfirmation {
-        return Err(outcome(snapshot.state, None));
-    }
-    if snapshot.receiver_confirmed {
-        return Err(PairingOutcome::Failed);
-    }
+    snapshot.before_receiver_report()?;
     let claim = snapshot.into_claim().ok_or(PairingOutcome::Failed)?;
     Ok((events, claim))
 }

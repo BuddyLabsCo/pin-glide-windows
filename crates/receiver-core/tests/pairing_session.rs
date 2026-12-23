@@ -55,6 +55,13 @@ struct Peer {
 type Connection = TlsStream<TcpStream>;
 type Socket = WebSocket<Connection>;
 
+struct ClaimFixture {
+    claim: ClaimedPairing,
+    events: Socket,
+    session: Value,
+    qr: Value,
+}
+
 impl Peer {
     fn new() -> Self {
         let (listener, origin) = tls::listen("localhost");
@@ -140,16 +147,11 @@ impl Peer {
         request.into_inner()
     }
 
-    fn claim(&self, core: &Core, expiry: &str) -> (ClaimedPairing, Socket, Value, Value) {
+    fn claim(&self, core: &Core, expiry: &str) -> ClaimFixture {
         self.claim_for(core, expiry, PairingTarget::NewReceiver)
     }
 
-    fn claim_for(
-        &self,
-        core: &Core,
-        expiry: &str,
-        target: PairingTarget<'_>,
-    ) -> (ClaimedPairing, Socket, Value, Value) {
+    fn claim_for(&self, core: &Core, expiry: &str, target: PairingTarget<'_>) -> ClaimFixture {
         let adding = matches!(target, PairingTarget::AddSender(_));
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
@@ -179,7 +181,12 @@ impl Peer {
             send_state(&mut events, &session);
             let claim = worker.join().unwrap();
             wait_for(core, PairingStatus::Confirming);
-            (claim, events, session, qr)
+            ClaimFixture {
+                claim,
+                events,
+                session,
+                qr,
+            }
         })
     }
 

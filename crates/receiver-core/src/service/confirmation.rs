@@ -53,6 +53,7 @@ impl ClaimedPairing {
         } else {
             let _ = store.discard_enrollment_key(&session.session_id);
         }
+        drop(handoff.pending_add);
         if cancel
             || (result == PairingOutcome::Canceled && result != outcome)
             || matches!(
@@ -118,12 +119,7 @@ async fn next_relay(events: &mut PairingEvents, claim: &Claim) -> Result<String,
             .map_err(|_| PairingOutcome::Failed)?
         {
             PairingEvent::State(snapshot) if snapshot.matches_claim(claim) => {
-                if snapshot.state != SessionState::AwaitingConfirmation {
-                    return Err(outcome(snapshot.state, None));
-                }
-                if snapshot.receiver_confirmed {
-                    return Err(PairingOutcome::Failed);
-                }
+                snapshot.before_receiver_report()?;
             }
             PairingEvent::Relay(payload) => return Ok(payload),
             _ => return Err(PairingOutcome::Failed),
@@ -155,6 +151,7 @@ async fn wait_for_confirmation(
         },
         response = &mut report => (response, None),
     };
+    let rejected = matches!(&response, Err(CompletionError::Rejected { .. }));
     let fallback = match response {
         Ok(snapshot) if snapshot.matches_claim(claim) && snapshot.receiver_confirmed => {
             if snapshot.state != SessionState::AwaitingConfirmation {
@@ -163,7 +160,6 @@ async fn wait_for_confirmation(
             None
         }
         Ok(_) | Err(CompletionError::InvalidResponse) => return PairingOutcome::Failed,
-        Err(CompletionError::Transport) if early_confirmation.is_some() => None,
         Err(CompletionError::Rejected {
             status: StatusCode::GONE,
             code,
@@ -178,21 +174,27 @@ async fn wait_for_confirmation(
         }) if code.as_deref() == Some("operation_superseded") => Some(PairingOutcome::Superseded),
         _ => Some(PairingOutcome::Failed),
     };
-    if let Some(confirmed) = early_confirmation {
-        return fallback.unwrap_or(confirmed);
-    }
-    let until = if fallback.is_some() {
-        deadline.min(Instant::now() + Duration::from_secs(2))
+    let terminal = if let Some(confirmed) = early_confirmation {
+        confirmed
     } else {
-        deadline
-    };
-    match timeout_at(until, milestone).await {
-        Ok(Some(terminal)) => terminal,
-        Ok(None) => fallback.unwrap_or(PairingOutcome::Failed),
-        Err(_) if until == deadline && fallback != Some(PairingOutcome::Superseded) => {
-            PairingOutcome::Expired
+        let until = if fallback.is_some() {
+            deadline.min(Instant::now() + Duration::from_secs(2))
+        } else {
+            deadline
+        };
+        match timeout_at(until, milestone).await {
+            Ok(Some(terminal)) => terminal,
+            Ok(None) => fallback.unwrap_or(PairingOutcome::Failed),
+            Err(_) if until == deadline && fallback != Some(PairingOutcome::Superseded) => {
+                PairingOutcome::Expired
+            }
+            Err(_) => fallback.unwrap_or(PairingOutcome::Expired),
         }
-        Err(_) => fallback.unwrap_or(PairingOutcome::Expired),
+    };
+    if rejected && matches!(terminal, PairingOutcome::KeyConfirmed(_)) {
+        fallback.unwrap_or(PairingOutcome::Failed)
+    } else {
+        terminal
     }
 }
 
@@ -219,6 +221,78 @@ async fn confirmation_milestone(
 mod tests {
     use super::*;
     use tokio::sync::oneshot;
+    #[tokio::test(start_paused = true)]
+    async fn rejected_receiver_reports_cannot_confirm_in_either_order() {
+        let claim = Claim {
+            pairing_id: "pairing-1".into(),
+            sender_id: "sender-1".into(),
+        };
+        let confirmed = PairingOutcome::KeyConfirmed(SessionState::CredentialReady);
+        for (status, code, expected) in [
+            (
+                StatusCode::UNAUTHORIZED,
+                "credential_invalid",
+                PairingOutcome::Failed,
+            ),
+            (
+                StatusCode::CONFLICT,
+                "operation_superseded",
+                PairingOutcome::Superseded,
+            ),
+            (
+                StatusCode::GONE,
+                "pairing_session_expired",
+                PairingOutcome::Expired,
+            ),
+            (
+                StatusCode::GONE,
+                "pairing_session_closed",
+                PairingOutcome::Failed,
+            ),
+        ] {
+            for report_first in [false, true] {
+                let (send_report, receive_report) = oneshot::channel();
+                let (send_state, receive_state) = oneshot::channel();
+                let result = wait_for_confirmation(
+                    async { receive_report.await.unwrap() },
+                    async { receive_state.await.unwrap() },
+                    &claim,
+                    SessionState::CredentialReady,
+                    Instant::now() + Duration::from_secs(30),
+                );
+                let mut result = std::pin::pin!(result);
+                let rejection = Err(CompletionError::Rejected {
+                    status,
+                    code: Some(code.into()),
+                });
+                let (remaining_report, remaining_state) = if report_first {
+                    send_report.send(rejection).ok().unwrap();
+                    (None, Some(send_state))
+                } else {
+                    send_state.send(Some(confirmed)).unwrap();
+                    (Some((send_report, rejection)), None)
+                };
+                assert!(
+                    result
+                        .as_mut()
+                        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                        .is_pending()
+                );
+                if let Some((send, rejection)) = remaining_report {
+                    send.send(rejection).ok().unwrap();
+                }
+                if let Some(send) = remaining_state {
+                    send.send(Some(confirmed)).unwrap();
+                }
+                assert_eq!(
+                    result.await,
+                    expected,
+                    "{status}, report first: {report_first}"
+                );
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn waits_for_cancellation_after_handling_a_closed_session_response() {
         let claim = Claim {

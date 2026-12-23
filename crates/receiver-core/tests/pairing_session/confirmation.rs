@@ -3,7 +3,12 @@ use super::*;
 fn report(
     core: &Core,
     peer: &Peer,
-    (claim, mut events, session, qr): (ClaimedPairing, Socket, Value, Value),
+    ClaimFixture {
+        claim,
+        mut events,
+        session,
+        qr,
+    }: ClaimFixture,
     expected: PairingOutcome,
     respond: impl FnOnce(Connection, &mut Socket, Value),
 ) -> PairingOutcome {
@@ -38,7 +43,7 @@ fn report(
     })
 }
 
-fn accept_report(peer: &Peer) -> Connection {
+pub(super) fn accept_report(peer: &Peer) -> Connection {
     let mut request = BufReader::new(peer.accept());
     let (line, headers, body) = socket::read_request_parts(&mut request);
     assert_eq!(line, "POST /v2/pairing-sessions/old/complete HTTP/1.1\r\n");
@@ -54,7 +59,7 @@ fn accept_report(peer: &Peer) -> Connection {
     request.into_inner()
 }
 
-fn assert_provisional(core: &Core, key: &[u8; 32]) {
+pub(super) fn assert_provisional(core: &Core, key: &[u8; 32]) {
     let path = core.registration().path();
     let staged_path = if path.with_extension("pending.json").exists() {
         path.with_extension("pending.json")
@@ -92,7 +97,9 @@ fn credential_ready_must_match_the_session_deadline_before_confirmation() {
             &peer,
             peer.claim(&core, EXPIRY),
             expected,
-            |connection, events, mut session| {
+            |mut connection, events, mut session| {
+                session["receiverConfirmed"] = json!(true);
+                write_snapshot(&mut connection, &session).unwrap();
                 let ready = json!({
                     "type":"credential_ready","version":2,"expiresAt":expiry,
                     "sessionId":"old","receiverId":"receiver-1"
@@ -100,10 +107,8 @@ fn credential_ready_must_match_the_session_deadline_before_confirmation() {
                 events.send(Message::text(ready.to_string())).unwrap();
                 session["state"] = json!("credential_ready");
                 session["senderConfirmed"] = json!(true);
-                session["receiverConfirmed"] = json!(true);
                 let state = json!({"type":"pairing_state","version":2,"session":session});
                 let _ = events.send(Message::text(state.to_string()));
-                drop(connection);
             },
         );
         assert_eq!(actual, expected);
@@ -144,9 +149,22 @@ fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_qui
     assert_eq!(actual, PairingOutcome::Superseded);
 }
 
+#[derive(Clone, Copy)]
+enum ConfirmationFailure {
+    Peer,
+    Protection,
+    #[cfg(windows)]
+    Write,
+}
+
 #[test]
 fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
-    for failure in ["peer", "protect", "write"] {
+    for failure in [
+        ConfirmationFailure::Peer,
+        ConfirmationFailure::Protection,
+        #[cfg(windows)]
+        ConfirmationFailure::Write,
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let mut storage = platform::storage(&directory);
         let path = directory.path().join("registration.json");
@@ -156,15 +174,36 @@ fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
         })
         .to_string();
         std::fs::write(&path, &previous).unwrap();
-        if failure == "protect" {
-            storage.protect = |_| Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        if failure == "write" {
-            std::fs::create_dir(path.with_extension("pending.json")).unwrap();
-        }
+        let pending = path.with_extension("pending.json");
+        let _blocked: Option<std::fs::File> = match failure {
+            ConfirmationFailure::Peer => None,
+            ConfirmationFailure::Protection => {
+                storage.protect = |_| Err(std::io::ErrorKind::PermissionDenied.into());
+                None
+            }
+            #[cfg(windows)]
+            ConfirmationFailure::Write => {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::write(&pending, r#"{"version":4,"active_pairings":{}}"#).unwrap();
+                Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(1)
+                        .open(&pending)
+                        .unwrap(),
+                )
+            }
+        };
+        let before = std::fs::read(&pending).ok();
         let core = Core::start(storage, true, || {}).unwrap();
+        assert!(core.registration().enrollment().unwrap().is_none());
         let peer = Peer::new();
-        let (claim, mut events, _, qr) = peer.claim(&core, EXPIRY);
+        let ClaimFixture {
+            claim,
+            mut events,
+            qr,
+            ..
+        } = peer.claim(&core, EXPIRY);
         thread::scope(|scope| {
             let result = scope.spawn(|| {
                 core.run(async {
@@ -174,7 +213,11 @@ fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
                     );
                 });
             });
-            sender::sender_handshake_with_challenge(&mut events, &qr, failure != "peer");
+            sender::sender_handshake_with_challenge(
+                &mut events,
+                &qr,
+                !matches!(failure, ConfirmationFailure::Peer),
+            );
             peer.delete("old", "restricted-old")
                 .write_all(NO_CONTENT)
                 .unwrap();
@@ -185,7 +228,7 @@ fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
             Some(PairingStatus::Finished(PairingOutcome::Failed))
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), previous);
-        assert!(!path.with_extension("pending.json").is_file());
+        assert_eq!(std::fs::read(&pending).ok(), before);
     }
 }
 
@@ -214,7 +257,7 @@ fn confirmation_rejects_mismatched_or_incomplete_report_snapshots() {
             |mut connection, events, mut session| {
                 session["receiverConfirmed"] = json!(true);
                 if over_wss {
-                    write_snapshot(&mut connection, &session);
+                    write_snapshot(&mut connection, &session).unwrap();
                 }
                 session["state"] = json!("credential_ready");
                 session["senderConfirmed"] = json!(true);
@@ -222,7 +265,7 @@ fn confirmation_rejects_mismatched_or_incomplete_report_snapshots() {
                 if over_wss {
                     send_state(events, &session);
                 } else {
-                    write_snapshot(&mut connection, &session);
+                    write_snapshot(&mut connection, &session).unwrap();
                 }
             },
         );
@@ -254,7 +297,7 @@ fn confirmation_preserves_terminal_state_before_policy_close() {
             expected,
             |mut connection, events, mut session| {
                 session["receiverConfirmed"] = json!(true);
-                write_snapshot(&mut connection, &session);
+                write_snapshot(&mut connection, &session).unwrap();
                 session["state"] = json!(state);
                 send_state(events, &session);
                 let _ = events.close(Some(CloseFrame {
@@ -301,10 +344,14 @@ fn local_cancellation_during_the_receiver_report_discards_the_staged_key() {
     );
 }
 
-fn write_snapshot(connection: &mut Connection, snapshot: &Value) {
+pub(super) fn write_snapshot(connection: &mut Connection, snapshot: &Value) -> std::io::Result<()> {
     let body = snapshot.to_string();
-    write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    connection.flush().unwrap();
+    write!(
+        connection,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    connection.flush()
 }
 
 #[test]
@@ -312,7 +359,12 @@ fn early_credential_ready_still_requires_a_valid_receiver_report() {
     let directory = tempfile::tempdir().unwrap();
     let core = Core::start(platform::storage(&directory), true, || {}).unwrap();
     let peer = Peer::new();
-    let (claim, mut events, mut session, qr) = peer.claim(&core, EXPIRY);
+    let ClaimFixture {
+        claim,
+        mut events,
+        mut session,
+        qr,
+    } = peer.claim(&core, EXPIRY);
     thread::scope(|scope| {
         let worker = scope.spawn(|| {
             core.run(async {
@@ -329,7 +381,7 @@ fn early_credential_ready_still_requires_a_valid_receiver_report() {
         send_state(&mut events, &session);
         let mut connection = accept_report(&peer);
         session["senderId"] = json!("other-sender");
-        write_snapshot(&mut connection, &session);
+        write_snapshot(&mut connection, &session).unwrap();
         peer.delete("old", "restricted-old")
             .write_all(NO_CONTENT)
             .unwrap();
@@ -343,3 +395,6 @@ fn early_credential_ready_still_requires_a_valid_receiver_report() {
             .exists()
     );
 }
+
+#[path = "confirmation/reports.rs"]
+mod reports;
