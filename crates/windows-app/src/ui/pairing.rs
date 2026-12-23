@@ -225,6 +225,9 @@ pub(super) fn start_operation(notify: fn(), start: PairingStart) -> PairingOpera
 }
 
 pub(crate) fn connect_service() -> Option<Service> {
+    if crate::test_environment::directory().is_some() {
+        return None;
+    }
     option_env!("PINGLIDE_SERVICE_URL").and_then(|origin| Service::new(origin).ok())
 }
 

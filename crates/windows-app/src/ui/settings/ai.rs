@@ -57,7 +57,11 @@ pub(super) fn render(window: &SettingsWindow) {
     if !window.get_ai_source_failed() {
         window.set_ai_custom(is_custom);
     }
-    window.set_ai_configured(custom.as_ref().is_some_and(|model| model.has_saved_key));
+    window.set_ai_configured(
+        custom
+            .as_ref()
+            .is_some_and(receiver_core::CustomModel::is_configured),
+    );
     window.set_ai_saved_key(custom.as_ref().is_some_and(|model| model.has_saved_key));
     window.set_ai_base_url(
         custom

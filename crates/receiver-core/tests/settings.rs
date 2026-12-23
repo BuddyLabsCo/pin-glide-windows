@@ -1,6 +1,6 @@
-use std::{fs, sync::Barrier};
+use std::fs;
 
-use receiver_core::{Core, ModelSource};
+use receiver_core::{Core, CustomModel, ModelSource, SettingsSnapshot};
 use serde_json::json;
 
 #[path = "support/storage.rs"]
@@ -67,6 +67,9 @@ fn unsupported_settings_fail_closed_and_remain_intact() {
     let core = Core::start(platform::storage(&directory), false, || {}).unwrap();
     assert!(!core.settings().enabled);
     assert!(core.set_extraction_enabled(true).is_err());
+    let canceled = core.extraction_cancellations();
+    assert!(core.set_extraction_enabled(false).is_err());
+    assert!(canceled.has_changed().unwrap());
     assert_eq!(fs::read_to_string(path).unwrap(), bytes);
 }
 
@@ -94,33 +97,65 @@ fn source_changes_preserve_saved_custom_values_without_exposing_the_key() {
     let restarted = Core::start(storage, true, || {}).unwrap();
     restarted.set_extraction_enabled(true).unwrap();
     restarted.set_model_source(ModelSource::Custom).unwrap();
-    let snapshot = restarted.settings().custom.unwrap();
-    assert_eq!(snapshot.base_url, "https://api.example.com/v1");
-    assert_eq!(snapshot.model_name, "demo-chat");
-    assert_eq!(snapshot.reasoning_effort.as_deref(), Some("low"));
-    assert!(snapshot.has_saved_key);
+    let SettingsSnapshot {
+        enabled,
+        source,
+        custom: snapshot,
+    } = restarted.settings();
+    assert!(enabled);
+    assert_eq!(source, ModelSource::Custom);
+    let model = snapshot.unwrap();
+    assert!(model.is_configured());
+    let CustomModel {
+        base_url,
+        model_name,
+        reasoning_effort,
+        has_saved_key,
+    } = model;
+    assert_eq!(base_url, "https://api.example.com/v1");
+    assert_eq!(model_name, "demo-chat");
+    assert_eq!(reasoning_effort.as_deref(), Some("low"));
+    assert!(has_saved_key);
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["custom"], custom);
-    assert!(!format!("{snapshot:?}").contains("synthetic-key"));
 }
 
 #[test]
-fn shutdown_finishes_accepted_saves_and_rejects_new_edits() {
+fn loaded_custom_readiness_requires_all_required_values() {
     let directory = tempfile::tempdir().unwrap();
     let storage = platform::storage(&directory);
-    let core = Core::start(storage.clone(), false, || {}).unwrap();
-    let start = Barrier::new(2);
-    let saved = std::thread::scope(|scope| {
-        let edit = scope.spawn(|| {
-            start.wait();
-            core.set_extraction_enabled(true)
+    let path = directory.path().join("core-settings.json");
+    let key = (storage.protect)(b"synthetic-key").unwrap();
+    for (url, model, has_key, configured) in [
+        ("https://api.example.com/v1", "", true, false),
+        ("https://api.example.com/v1", "   ", true, false),
+        ("https://api.example.com/v1", "model", false, false),
+        ("https:api.example.com", "model", true, false),
+        ("http://api.example.com/v1", "model", true, false),
+        ("http://127.0.0.2:1234/v1", "model", true, true),
+        ("http://[::1]:1234/v1", "model", true, true),
+        ("http://localhost:1234/v1", "model", true, true),
+        ("https://api.example.com/v1", "model", true, true),
+    ] {
+        let custom = json!({
+            "base_url": url,
+            "model_name": model,
+            "reasoning_effort": "low",
+            "protected_api_key": if has_key { key.clone() } else { Vec::new() }
         });
-        start.wait();
-        core.stop();
-        edit.join().unwrap().is_ok()
-    });
-    assert!(core.set_extraction_enabled(true).is_err());
-    drop(core);
-    let restarted = Core::start(storage, false, || {}).unwrap();
-    assert_eq!(restarted.settings().enabled, saved);
+        let bytes =
+            json!({"version":1,"enabled":true,"source":"custom","custom":custom}).to_string();
+        fs::write(&path, &bytes).unwrap();
+        let core = Core::start(storage.clone(), false, || {}).unwrap();
+        let custom = core.settings().custom.unwrap();
+        assert_eq!(
+            custom.is_configured(),
+            configured,
+            "{url} {model:?} {has_key}"
+        );
+        assert_eq!(custom.has_saved_key, has_key);
+        assert_eq!(custom.model_name, model);
+        assert_eq!(custom.base_url, url);
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    }
 }

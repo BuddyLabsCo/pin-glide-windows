@@ -232,6 +232,7 @@ export component GeneralSettings inherits VerticalLayout {
         forward-focus: ai-focus;
         SettingCard {
             label: root.ai-label;
+            background: ai-entry.has-hover ? #f9fcfb : white;
             Text {
                 text: root.ai-status;
                 color: #65716e;
@@ -262,7 +263,7 @@ export component GeneralSettings inherits VerticalLayout {
             }
         }
 
-        TouchArea {
+        ai-entry := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open-ai(); }
         }

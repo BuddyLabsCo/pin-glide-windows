@@ -30,6 +30,34 @@ pub struct CustomModel {
     pub has_saved_key: bool,
 }
 
+impl CustomModel {
+    pub fn is_configured(&self) -> bool {
+        let value = self.base_url.trim();
+        let Some((scheme, _)) = value.split_once("://") else {
+            return false;
+        };
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+            return false;
+        }
+        let Ok(url) = reqwest::Url::parse(value) else {
+            return false;
+        };
+        let loopback = url.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !self.model_name.trim().is_empty()
+            && self.has_saved_key
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SavedCustom {
@@ -121,32 +149,32 @@ impl SettingsStore {
             .map_or_else(SettingsSnapshot::default, SettingsFile::snapshot)
     }
 
-    fn update(&self, change: impl FnOnce(&mut SettingsFile)) -> io::Result<()> {
+    fn update(&self, cancel: bool, change: impl FnOnce(&mut SettingsFile)) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         if state.stopped {
             return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if cancel {
+            self.canceled.send_replace(());
         }
         let mut next = match &state.saved {
             Some(saved) => saved.clone(),
             None => SettingsFile::read(&self.path)?,
         };
         change(&mut next);
+        #[cfg(any(test, feature = "test-support"))]
+        hold_test_save(&self.path)?;
         replace_json(&self.path, &next)?;
         state.saved = Some(next);
         Ok(())
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) -> io::Result<()> {
-        self.update(|next| {
-            if !enabled {
-                self.canceled.send_replace(());
-            }
-            next.enabled = enabled;
-        })
+        self.update(!enabled, |next| next.enabled = enabled)
     }
 
     pub(crate) fn set_source(&self, source: ModelSource) -> io::Result<()> {
-        self.update(|next| next.source = source)
+        self.update(false, |next| next.source = source)
     }
 
     pub(crate) fn cancellations(&self) -> watch::Receiver<()> {
@@ -161,3 +189,24 @@ impl SettingsStore {
         }
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+fn hold_test_save(path: &std::path::Path) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+
+    let hold = path.with_extension("hold");
+    if hold.exists() {
+        fs::write(path.with_extension("accepted"), [])?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while hold.exists() {
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

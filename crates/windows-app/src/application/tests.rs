@@ -20,6 +20,11 @@ use crate::{
 };
 
 #[test]
+fn isolated_fixture_has_no_default_service_connection() {
+    in_test_process(|_| assert!(ui::connect_service().is_none()));
+}
+
+#[test]
 fn explicit_registration_uses_its_own_storage_connector_and_callback() {
     in_test_process(|directory| {
         let _process = Process::start(None).unwrap();

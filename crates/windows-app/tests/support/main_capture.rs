@@ -95,6 +95,23 @@ pub(super) fn accessible_name(handle: usize, expected: &str) -> windows::core::R
 }
 
 #[allow(dead_code)]
+pub(super) fn accessible_description(handle: usize, label: &str) -> Option<String> {
+    use windows::{Win32::UI::Accessibility::IUIAutomationElement6, core::Interface};
+
+    with_automation(|automation| {
+        let Some(element) = named_element(automation, handle, label, None)? else {
+            return Ok(None);
+        };
+        let element: IUIAutomationElement6 = element.cast()?;
+        // SAFETY: COM is initialized and the element belongs to the fixture.
+        Ok(Some(
+            unsafe { element.CurrentFullDescription()? }.to_string(),
+        ))
+    })
+    .unwrap_or(None)
+}
+
+#[allow(dead_code)]
 pub(super) fn live_region_is_polite(handle: usize, label: &str) -> bool {
     use windows::{
         Win32::UI::Accessibility::{IUIAutomationElement2, Polite},

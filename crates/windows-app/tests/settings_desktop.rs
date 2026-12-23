@@ -46,10 +46,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     Globalization::GetUserDefaultUILanguage,
     UI::{
-        HiDpi::{
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-            SetThreadDpiAwarenessContext,
-        },
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::{
             EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
@@ -370,12 +367,16 @@ fn post(window: HWND, message: u32, wparam: usize, lparam: LPARAM) {
 }
 
 fn click(window: HWND, x: isize, y: isize) {
-    // SAFETY: Windows supplies the handle and GetDpiForWindow has no side effects.
-    let dpi = unsafe { GetDpiForWindow(window) } as isize;
-    let point = (x * dpi / 96) | ((y * dpi / 96) << 16);
-    post(window, WM_MOUSEMOVE, 0, point);
+    let point = move_pointer(window, x, y);
     post(window, WM_LBUTTONDOWN, 1, point);
     post(window, WM_LBUTTONUP, 0, point);
+}
+
+fn move_pointer(window: HWND, x: isize, y: isize) -> isize {
+    let dpi = window_size::logical_dpi(window) as isize;
+    let point = (x * dpi / 96) | ((y * dpi / 96) << 16);
+    post(window, WM_MOUSEMOVE, 0, point);
+    point
 }
 
 fn key(window: HWND, code: u16) {
