@@ -23,6 +23,7 @@ mod enrollment;
 pub use enrollment::Enrollment;
 mod pairing_senders;
 pub use pairing_senders::PairingSenders;
+pub mod pending_add;
 mod sender_names;
 pub use sender_names::SenderNameError;
 
@@ -333,6 +334,16 @@ impl RegistrationStore {
             .active_pairings
             .values()
             .any(|pairing| pairing.key(&self.storage).is_some()))
+    }
+
+    /// Readiness for a live Delivery connection.
+    pub fn connected_delivery_status(&self) -> crate::DeliveryStatus {
+        use crate::DeliveryStatus;
+        match self.has_pairings() {
+            Ok(true) => DeliveryStatus::Ready,
+            Ok(false) => DeliveryStatus::Unregistered,
+            Err(_) => DeliveryStatus::Credential,
+        }
     }
 
     fn update<Value, Error>(

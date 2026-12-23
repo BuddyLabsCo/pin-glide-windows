@@ -12,6 +12,7 @@ use tokio_tungstenite::{
 };
 
 use super::*;
+mod processing;
 
 #[tokio::test]
 async fn delivery_worker_joins_after_cancellation_with_an_open_queue() {

@@ -1,7 +1,6 @@
 use std::sync::LazyLock;
 
 use receiver_core::{
-    DeliveryStatus,
     registration::ReceiverCredential,
     service::{
         SubscriptionError,
@@ -92,13 +91,5 @@ impl<'a> Reconnect<'a> {
                 credential.connect(service)
             })
             .await;
-    }
-}
-
-pub(super) fn connected_status(store: &RegistrationStore) -> DeliveryStatus {
-    match store.has_pairings() {
-        Ok(true) => DeliveryStatus::Ready,
-        Ok(false) => DeliveryStatus::Unregistered,
-        Err(_) => DeliveryStatus::Credential,
     }
 }

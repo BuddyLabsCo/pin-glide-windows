@@ -27,14 +27,14 @@ crates/
 │   ├── process.rs      # Runtime, commands, snapshots, events and shutdown
 │   ├── storage.rs      # Per-user storage capabilities and atomic JSON writes
 │   ├── registration/   # Registration, Sender names, staged enrollment and cleanup
-│   ├── service/        # Shared HTTP and WSS client, Pairing sessions and Receipts
+│   ├── service/        # Shared HTTP and WSS client, Pairing sessions and Delivery worker
 │   ├── pairing/        # Pairing state, QR payload and key confirmation
 │   └── delivery/       # Decryption, message validation and latest OTP
 └── windows-app/
     ├── build.rs        # Compile the Slint UI
     ├── src/
     │   ├── main.rs     # Wire modules and start the app
-    │   ├── service/    # Confirmation, enrollment, delivery worker and reconnect
+    │   ├── service/    # Confirmation, enrollment and delivery host adapters
     │   ├── ui/         # View state, user actions and popup lifetime
     │   ├── platform/   # Clipboard, shortcut, tray, windows and startup
     │   └── storage/    # Windows preferences, Local AppData and DPAPI
@@ -83,8 +83,9 @@ within 500 lines.
   worker and its connection running during this operation.
 - The Core delivery transport captures arrival time and order, then attempts
   the Receipt before decryption. It handles heartbeat and Close frames.
-  Core manages connection retries and power transitions. Windows supplies the
-  existing authenticated connection and message authentication.
+  Core manages connection retries, power transitions, ordered delivery release,
+  and verified removal or revocation. Windows supplies the existing authenticated
+  connection and dispatches the result of Core message authentication.
   The same worker owns first enrollment and subsequent reconnects, or starts
   directly with the stored Receiver credential on launch. Windows power and
   connectivity notifications drive retry timing. A failed resume probe

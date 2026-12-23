@@ -242,7 +242,7 @@ impl PairingOperation {
         if status == DeliveryStatus::Ready
             && let Some(store) = &self.store
         {
-            return super::reconnect::connected_status(store);
+            return store.connected_delivery_status();
         }
         status
     }

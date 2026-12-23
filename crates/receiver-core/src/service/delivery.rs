@@ -14,10 +14,12 @@ use tokio_tungstenite::tungstenite::Utf8Bytes;
 use super::{Service, SubscriptionError, websocket::Socket};
 use crate::{DeliveryStatus, delivery::Arrival, registration::ReceiverCredential};
 
+mod processing;
 mod reconnect;
 #[cfg(test)]
 mod tests;
 mod transport;
+pub use processing::hold_pending_delivery;
 pub use reconnect::{ConnectionLoop, Connectivity};
 use transport::Transport;
 

@@ -10,6 +10,7 @@ use crate::{
     fixture::{acceptor, listen, socket, tls::accept_loopback_with_timeout},
     service::pairing_operation::tests::progress_channel,
 };
+use receiver_core::DeliveryStatus;
 
 #[tokio::test]
 async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
