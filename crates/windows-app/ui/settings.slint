@@ -1,6 +1,6 @@
 import { Palette, ScrollView } from "std-widgets.slint";
 import { BackButton } from "back_button.slint";
-import { AiSettings } from "ai_settings.slint";
+import { AiSettings, CustomEdit } from "ai_settings.slint";
 import { GeneralSettings } from "general_settings.slint";
 
 export enum PopupDurationError { None, Invalid, Save }
@@ -47,7 +47,7 @@ export component SettingsWindow inherits Window {
     callback open-ai();
     callback toggle-ai(bool);
     callback choose-ai-source(bool);
-    callback edit-ai-custom(int);
+    callback edit-ai-custom(CustomEdit);
     callback reveal-ai-key();
     callback leave-ai();
     private property <string> ai-label: root.chinese ? "AI 提取验证码" : "AI code extraction";

@@ -83,6 +83,12 @@ struct SavedCustom {
     protected_api_key: Vec<u8>,
 }
 
+impl SavedCustom {
+    fn can_reuse_key(&self, base_url: &str) -> bool {
+        !self.protected_api_key.is_empty() && CustomModel::same_origin(&self.base_url, base_url)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsFile {
@@ -227,10 +233,7 @@ impl SettingsStore {
                 None => next
                     .custom
                     .as_ref()
-                    .filter(|saved| {
-                        !saved.protected_api_key.is_empty()
-                            && CustomModel::same_origin(&saved.base_url, base_url)
-                    })
+                    .filter(|saved| saved.can_reuse_key(base_url))
                     .map(|saved| saved.protected_api_key.clone())
                     .ok_or_else(invalid)?,
             };
@@ -258,10 +261,7 @@ impl SettingsStore {
             .as_ref()
             .filter(|saved| !state.stopped && saved.enabled && saved.source == ModelSource::Custom)
             .and_then(|saved| saved.custom.as_ref())
-            .filter(|saved| {
-                !saved.protected_api_key.is_empty()
-                    && CustomModel::same_origin(&saved.base_url, base_url)
-            })
+            .filter(|saved| saved.can_reuse_key(base_url))
             .ok_or(io::ErrorKind::InvalidInput)?;
         let key = (storage.unprotect)(&saved.protected_api_key)?;
         let key = std::str::from_utf8(&key).map_err(|_| io::ErrorKind::InvalidData)?;

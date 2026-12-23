@@ -3,11 +3,13 @@ use std::{cell::RefCell, rc::Rc};
 use receiver_core::{CustomModel, ModelSource, SettingsSnapshot};
 use slint::ComponentHandle;
 
-use crate::{SettingsWindow, application::current_core};
+use crate::{CustomEdit, SettingsWindow, application::current_core};
 
 #[derive(Default)]
 struct Draft {
     address: String,
+    custom: bool,
+    edited: bool,
     touched: [bool; 3],
 }
 
@@ -23,16 +25,25 @@ pub(super) fn connect(window: &SettingsWindow) {
         }
     });
     let weak = window.as_weak();
+    let toggle_draft = draft.clone();
     window.on_toggle_ai(move |enabled| {
         if let Some(window) = weak.upgrade() {
             window.set_ai_enabled(enabled);
             let saved =
                 current_core().is_some_and(|core| core.set_extraction_enabled(enabled).is_ok());
             window.set_ai_switch_failed(!saved);
-            window.invoke_leave_ai();
+            if !enabled {
+                window.invoke_leave_ai();
+            } else {
+                render(&window);
+                if saved {
+                    retry_pending(&window, &mut toggle_draft.borrow_mut());
+                }
+            }
         }
     });
     let weak = window.as_weak();
+    let source_draft = draft.clone();
     window.on_choose_ai_source(move |custom| {
         if let Some(window) = weak.upgrade() {
             window.set_ai_custom(custom);
@@ -43,7 +54,15 @@ pub(super) fn connect(window: &SettingsWindow) {
             };
             let saved = current_core().is_some_and(|core| core.set_model_source(source).is_ok());
             window.set_ai_source_failed(!saved);
-            window.invoke_leave_ai();
+            let changed = source_draft.borrow().custom != custom;
+            if changed {
+                window.invoke_leave_ai();
+            } else {
+                render(&window);
+                if saved {
+                    retry_pending(&window, &mut source_draft.borrow_mut());
+                }
+            }
         }
     });
     let weak = window.as_weak();
@@ -56,7 +75,7 @@ pub(super) fn connect(window: &SettingsWindow) {
     let weak = window.as_weak();
     window.on_edit_ai_custom(move |field| {
         if let Some(window) = weak.upgrade() {
-            edit(&window, &mut draft.borrow_mut(), field);
+            edit(&window, &mut draft.borrow_mut(), Some(field));
         }
     });
     let weak = window.as_weak();
@@ -118,6 +137,7 @@ fn reset(window: &SettingsWindow, draft: &mut Draft) {
     );
     *draft = Draft {
         address: window.get_ai_base_url().to_string(),
+        custom: window.get_ai_custom(),
         ..Draft::default()
     };
     window.set_ai_saved_key(
@@ -131,6 +151,7 @@ fn reset(window: &SettingsWindow, draft: &mut Draft) {
     window.set_ai_url_invalid(false);
     window.set_ai_model_invalid(false);
     window.set_ai_key_invalid(false);
+    window.set_ai_save_failed(false);
     feedback(
         window,
         if window.get_ai_configured() {
@@ -158,37 +179,48 @@ fn feedback(window: &SettingsWindow, kind: &str) {
     };
     window.set_ai_feedback(message.into());
     window.set_ai_feedback_error(kind != "missing" && !kind.is_empty());
-    window.set_ai_save_failed(kind == "save");
 }
 
-fn edit(window: &SettingsWindow, draft: &mut Draft, field: i32) {
+fn retry_pending(window: &SettingsWindow, draft: &mut Draft) {
+    if draft.edited && window.get_ai_committed_enabled() && window.get_ai_committed_custom() {
+        edit(window, draft, None);
+    }
+}
+
+fn edit(window: &SettingsWindow, draft: &mut Draft, field: Option<CustomEdit>) {
+    if field.is_some() {
+        draft.edited = true;
+    }
     let Some(core) = current_core() else {
-        feedback(window, "save");
+        window.set_ai_save_failed(true);
         return;
     };
     let saved = core.settings().custom;
     let base_url = window.get_ai_base_url();
     let model = window.get_ai_model_name();
     let effort = window.get_ai_effort();
-    if let Some(touched) = draft.touched.get_mut(field as usize) {
-        *touched = true;
-    }
-    if field == 0 {
-        if !CustomModel::same_origin(&draft.address, &base_url)
-            && (CustomModel::valid_base_url(&draft.address) || saved.is_some())
-        {
-            window.set_ai_api_key("".into());
-            window.set_ai_key_revealed(false);
-            window.set_ai_saved_key(
-                saved
-                    .as_ref()
-                    .is_some_and(|model| model.can_reuse_key(&base_url)),
-            );
+    match field {
+        Some(CustomEdit::BaseUrl) => {
+            draft.touched[0] = true;
+            if !CustomModel::same_origin(&draft.address, &base_url)
+                && (CustomModel::valid_base_url(&draft.address) || saved.is_some())
+            {
+                window.set_ai_api_key("".into());
+                window.set_ai_key_revealed(false);
+                window.set_ai_saved_key(
+                    saved
+                        .as_ref()
+                        .is_some_and(|model| model.can_reuse_key(&base_url)),
+                );
+            }
+            draft.address = base_url.to_string();
         }
-        draft.address = base_url.to_string();
-    }
-    if field == 2 {
-        window.set_ai_saved_key(false);
+        Some(CustomEdit::ModelName) => draft.touched[1] = true,
+        Some(CustomEdit::ApiKey) => {
+            draft.touched[2] = true;
+            window.set_ai_saved_key(false);
+        }
+        Some(CustomEdit::Effort) | None => {}
     }
 
     let key = window.get_ai_api_key();
@@ -224,6 +256,8 @@ fn edit(window: &SettingsWindow, draft: &mut Draft, field: i32) {
                     }
         });
     if unchanged {
+        draft.edited = false;
+        window.set_ai_save_failed(false);
         feedback(window, "");
         return;
     }
@@ -231,15 +265,18 @@ fn edit(window: &SettingsWindow, draft: &mut Draft, field: i32) {
         .save_custom_model(&base_url, &model, &effort, (!reuse).then_some(key.as_str()))
         .is_err()
     {
-        feedback(window, "save");
+        window.set_ai_save_failed(true);
+        feedback(window, "");
         return;
     }
-    // Retain actively typed text so rapid consecutive key edits append normally.
-    if !window.get_ai_key_focused() || (reuse && window.get_ai_key_revealed()) {
+    // Retain text only during an active key edit so consecutive keystrokes append normally.
+    if !matches!(field, Some(CustomEdit::ApiKey)) || !window.get_ai_key_focused() {
         window.set_ai_api_key("".into());
     }
     window.set_ai_saved_key(true);
     window.set_ai_key_revealed(false);
+    draft.edited = false;
+    window.set_ai_save_failed(false);
     feedback(window, "");
     render(window);
 }

@@ -177,7 +177,7 @@ fn check_custom_configuration(
         main_capture::edit_value(settings as usize, "Model name", None),
         " "
     );
-    custom::assert_masked(settings);
+    custom::assert_saved_key(settings, "synthetic-key");
     assert_eq!(read_settings(&path), incomplete);
     exit_from_tray(&mut incomplete_app);
     fs::write(&path, saved.to_string()).unwrap();
@@ -209,7 +209,7 @@ fn check_custom_configuration(
         main_capture::edit_value(handle, "Model name", None),
         "demo-chat"
     );
-    custom::assert_masked(settings);
+    custom::assert_saved_key(settings, "synthetic-key");
     click(settings, 325, 170);
     key(settings, VK_UP);
     key(settings, VK_RETURN);

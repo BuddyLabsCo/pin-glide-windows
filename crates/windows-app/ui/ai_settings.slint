@@ -1,10 +1,13 @@
 import { ComboBox, Switch } from "std-widgets.slint";
 import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
 
+export enum CustomEdit { BaseUrl, ModelName, ApiKey, Effort }
+
 component RetryLabel inherits Rectangle {
     in property <string> label;
     in property <color> text-color: #903d34;
     in property <length> font-size: 12px;
+    in property <color> hover-color: transparent;
     callback retry();
     horizontal-stretch: 0;
     min-width: caption.preferred-width;
@@ -12,8 +15,18 @@ component RetryLabel inherits Rectangle {
     accessible-label: root.label;
     accessible-action-default => { root.retry(); }
     forward-focus: keys;
-    border-width: keys.has-focus ? 1px : 0px;
-    border-color: root.text-color;
+    border-radius: 4px;
+    background: press.has-hover ? root.hover-color : transparent;
+
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 7px;
+        border-width: 2px;
+        border-color: #006b60;
+    }
 
     caption := Text {
         text: root.label;
@@ -33,7 +46,7 @@ component RetryLabel inherits Rectangle {
         }
     }
 
-    TouchArea {
+    press := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.retry(); }
     }
@@ -53,23 +66,42 @@ component CustomField inherits HorizontalLayout {
     callback focus-changed(bool);
     height: 30px;
 
-    Text {
+    Rectangle {
         width: 116px;
-        text: root.label;
-        font-size: 13px;
-        vertical-alignment: center;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.label;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { input.focus(); }
+        }
     }
 
     Rectangle {
         border-radius: 4px;
         border-width: 1px;
-        border-color: root.invalid ? #903d34 : input.has-focus ? #006b60 : #d5dfd9;
+        border-color: root.invalid ? #903d34 : #d5dfd9;
         background: white;
         horizontal-stretch: 1;
 
+        if input.has-focus: Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-radius: 7px;
+            border-width: 2px;
+            border-color: #006b60;
+        }
+
         HorizontalLayout {
             padding-left: 9px;
-            padding-right: 8px;
+            padding-right: root.secret ? 1px : 8px;
             spacing: 4px;
 
             SingleLineViewport {
@@ -110,7 +142,9 @@ component CustomField inherits HorizontalLayout {
                 label: root.revealed ? (root.chinese ? "隐藏" : "Hide") : (root.chinese ? "显示" : "Show");
                 text-color: #006b60;
                 font-size: 13px;
-                min-width: 32px;
+                min-width: 46px;
+                height: 28px;
+                hover-color: #edf5f1;
                 retry => { root.reveal(); }
             }
         }
@@ -137,7 +171,7 @@ export component AiSettings inherits VerticalLayout {
     in property <bool> save-failed;
     callback toggle(bool);
     callback choose-source(bool);
-    callback edit-custom(int);
+    callback edit-custom(CustomEdit);
     callback reveal-key();
     callback key-focus(bool);
     private property <string> retry-label: root.chinese ? "保存失败，请重试。" : "Save failed. Retry.";
@@ -255,7 +289,7 @@ export component AiSettings inherits VerticalLayout {
                     value <=> root.base-url;
                     placeholder: "https://api.example.com/v1";
                     invalid: root.url-invalid;
-                    edited => { root.edit-custom(0); }
+                    edited => { root.edit-custom(CustomEdit.BaseUrl); }
                 }
 
                 CustomField {
@@ -263,7 +297,7 @@ export component AiSettings inherits VerticalLayout {
                     value <=> root.model-name;
                     placeholder: root.chinese ? "模型名称" : "Model name";
                     invalid: root.model-invalid;
-                    edited => { root.edit-custom(1); }
+                    edited => { root.edit-custom(CustomEdit.ModelName); }
                 }
 
                 CustomField {
@@ -275,7 +309,7 @@ export component AiSettings inherits VerticalLayout {
                     saved-key: root.saved-key;
                     revealed: root.key-revealed;
                     invalid: root.key-invalid;
-                    edited => { root.edit-custom(2); }
+                    edited => { root.edit-custom(CustomEdit.ApiKey); }
                     reveal => { root.reveal-key(); }
                     focus-changed(focused) => { root.key-focus(focused); }
                 }
@@ -284,21 +318,18 @@ export component AiSettings inherits VerticalLayout {
                     label: "Reasoning Effort";
                     value <=> root.effort;
                     placeholder: root.chinese ? "选填，留空则省略" : "Optional; blank to omit";
-                    edited => { root.edit-custom(3); }
+                    edited => { root.edit-custom(CustomEdit.Effort); }
                 }
 
-                if root.save-failed: HorizontalLayout {
-                    RetryLabel {
-                        label: root.retry-label;
-                        retry => { root.edit-custom(4); }
-                    }
-
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
+                if root.save-failed: Text {
+                    text: root.retry-label;
+                    font-size: 12px;
+                    color: #903d34;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
                 }
 
-                if root.feedback != "" && !root.save-failed: Text {
+                if root.feedback != "": Text {
                     text: root.feedback;
                     font-size: 12px;
                     color: root.feedback-error ? #903d34 : #53655d;
