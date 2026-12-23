@@ -85,7 +85,8 @@ within 500 lines.
   the Receipt before decryption. It handles heartbeat and Close frames.
   Core manages connection retries, power transitions, ordered delivery release,
   and verified removal or revocation. Windows supplies the existing authenticated
-  connection and dispatches the result of Core message authentication.
+  connection. The Core worker authenticates and resolves the Sender, then submits
+  the targeted original event to Core's event receiver for the host to display.
   The same worker owns first enrollment and subsequent reconnects, or starts
   directly with the stored Receiver credential on launch. Windows power and
   connectivity notifications drive retry timing. A failed resume probe
@@ -99,8 +100,10 @@ within 500 lines.
   attempt ends. Leave excess deliveries for that association unacknowledged
   and continue authenticating deliveries from active Pairings. Drain
   released deliveries before authenticating later arrivals for the same Pairing.
-  The tray tooltip shows Ready only while connected
-  with at least one usable active Pairing.
+  Core publishes Ready only while connected with at least one usable active
+  Pairing. The authentication worker refreshes readiness when registration changes
+  without delaying socket control frames. Cancellation and connectivity use
+  portable Core operations.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an

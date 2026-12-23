@@ -30,7 +30,8 @@ fn readiness_requires_at_least_one_usable_pairing_key() {
         "version": 4,
         "receiver_id": "receiver",
         "active_pairings": {
-            "lost": {"sender_id": "sender", "protected_key": [1, 2], "name": "Lost"}
+            "lost": {"sender_id": "sender", "protected_key": [1, 2], "name": "Lost"},
+            "blank": {"sender_id": " \t", "protected_key": (platform.protect)(&[7; 32]).unwrap(), "name": "Blank"}
         }
     });
     fs::write(store.path(), saved.to_string()).unwrap();

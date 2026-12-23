@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use super::{DeliveryStatus, pairing_operation::ProgressUpdates};
 use crate::storage::{PairingSenders, RegistrationStore};
-#[cfg(all(windows, debug_assertions))]
-use receiver_core::registration::DeliveryRejection;
 use receiver_core::service::delivery::{DeliveryHost, DeliveryQueue, hold_pending_delivery};
 
 #[cfg(test)]
@@ -92,27 +90,20 @@ pub(super) fn start_processing<'a>(
     receiver_id: String,
 ) -> Receiver<'a> {
     let pairing_senders = store.watch_pairing_senders(&receiver_id).ok();
-    let worker_store = store.clone();
-    let worker_receiver_id = receiver_id.clone();
-    let inbox = updates.inbox.clone();
-    let notify = updates.notify_sms.clone();
-    let queue = updates.authentication.start_ordered(
+    let queue = updates.authentication.start_authenticated(
         store,
         &receiver_id,
-        move |arrival, sender_id, envelope, cancelled| {
-            let (original, sender_name) =
-                worker_store.receive(&worker_receiver_id, sender_id, arrival, envelope, &inbox)?;
+        updates.inbox.clone(),
+        updates.original_target.clone(),
+        || {
             #[cfg(all(windows, debug_assertions))]
-            if let Some(code) = crate::test_environment::take_test_code() {
-                inbox
-                    .lock()
-                    .map_err(|_| DeliveryRejection::InboxUnavailable)?
-                    .record_code(&original, code);
+            {
+                crate::test_environment::take_test_code()
             }
-            if !*cancelled.borrow() {
-                notify(original.from_sender(sender_name, &inbox));
+            #[cfg(not(all(windows, debug_assertions)))]
+            {
+                None
             }
-            Ok(())
         },
     );
     Receiver {

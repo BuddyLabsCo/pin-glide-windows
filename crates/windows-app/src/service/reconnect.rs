@@ -1,40 +1,28 @@
 use std::sync::LazyLock;
 
+use super::{Service, delivery::start_processing, pairing_operation::ProgressUpdates};
+use crate::storage::RegistrationStore;
 use receiver_core::{
     registration::ReceiverCredential,
     service::{
         SubscriptionError,
-        delivery::{ConnectionLoop, Connectivity, DeliveryConnection},
+        delivery::{ConnectionLoop, ConnectivitySource, DeliveryConnection},
     },
 };
-use tokio::sync::watch;
-
-use super::{Service, delivery::start_processing, pairing_operation::ProgressUpdates};
-use crate::storage::RegistrationStore;
 
 #[cfg(test)]
 mod tests;
 
-static CONNECTIVITY: LazyLock<watch::Sender<Connectivity>> =
-    LazyLock::new(|| watch::channel(Connectivity::default()).0);
+static CONNECTIVITY: LazyLock<ConnectivitySource> = LazyLock::new(ConnectivitySource::default);
 
 #[cfg(windows)]
 pub(crate) fn power_changed(suspended: bool) {
-    CONNECTIVITY.send_if_modified(|state| {
-        if state.suspended == suspended {
-            return false;
-        }
-        state.suspended = suspended;
-        if !suspended {
-            state.resumes += 1;
-        }
-        true
-    });
+    CONNECTIVITY.set_suspended(suspended);
 }
 
 #[cfg(windows)]
 pub(crate) fn connectivity_improved() {
-    CONNECTIVITY.send_modify(|state| state.improvements += 1);
+    CONNECTIVITY.improved();
 }
 
 pub(super) struct Reconnect<'a> {

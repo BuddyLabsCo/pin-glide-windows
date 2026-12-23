@@ -109,6 +109,11 @@ fn originals_are_excluded_from_snapshots_and_files_and_locked_arrivals_stay_priv
         .unwrap()
         .record_code(&message.original, "AB07TEST");
     assert_eq!(inbox.lock().unwrap().latest(), Some("AB07TEST"));
+    let live_snapshots = format!(
+        "{:?} {:?}",
+        core.snapshot(),
+        core.registration().snapshot().unwrap()
+    );
     core.commands.submit(Command::SessionLocked).unwrap();
     assert!(!message.source.is_active());
     queue_original(
@@ -147,6 +152,7 @@ fn originals_are_excluded_from_snapshots_and_files_and_locked_arrivals_stay_priv
         &serde_json::to_string(&key).unwrap(),
     ] {
         assert!(!snapshots.contains(marker));
+        assert!(!live_snapshots.contains(marker));
         assert!(files.iter().all(|file| !file.contains(marker)));
     }
 }

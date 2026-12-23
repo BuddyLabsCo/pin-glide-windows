@@ -1,5 +1,4 @@
 use std::{
-    fs,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -73,11 +72,7 @@ fn registered_login_receives_during_backend_failure() {
                     assert_receipt(&mut socket, "sender-1", &id);
                 }
                 wait_for(
-                    || {
-                        fs::read_to_string(&log).is_ok_and(|log| {
-                            log.lines().count() == 1 && log.ends_with(" InvalidPlaintext\n")
-                        })
-                    },
+                    || has_single_invalid_plaintext(&log),
                     "authentication stalled in the tray",
                 );
                 wait_for(
@@ -304,14 +299,7 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
                     );
                     assert_receipt(&mut socket, "sender-1", &id);
                 }
-                wait_for(
-                    || {
-                        fs::read_to_string(&log).is_ok_and(|log| {
-                            log.lines().count() == 1 && log.ends_with(" InvalidPlaintext\n")
-                        })
-                    },
-                    "missing rejection",
-                );
+                wait_for(|| has_single_invalid_plaintext(&log), "missing rejection");
             }));
             slint::quit_event_loop().unwrap();
             result.unwrap();

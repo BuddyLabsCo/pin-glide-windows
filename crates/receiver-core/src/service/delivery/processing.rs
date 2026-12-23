@@ -1,15 +1,17 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
+use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness};
+use crate::{
+    Command, Commands, DeliveryStatus,
+    delivery::{Arrival, Envelope, Inbox, ReceivedSms},
+    registration::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add},
+};
 use pin_glide_wss::{Delivery, DeviceRevoked, PairingRemoved};
 use serde::Deserialize;
 use tokio::sync::watch;
-
-use super::{DeliveryQueue, DeliveryWorker, QueuedDelivery};
-use crate::{
-    DeliveryStatus,
-    delivery::{Arrival, Envelope, Inbox},
-    registration::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add},
-};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +34,26 @@ pub fn hold_pending_delivery(
         return pending.matches(receiver_id, sender, &address.pairing_id);
     }
     false
+}
+
+#[derive(Clone)]
+pub enum OriginalTarget {
+    Events(Arc<Commands>),
+    Host(Arc<dyn Fn(ReceivedSms) + Send + Sync>),
+}
+
+impl OriginalTarget {
+    fn publish(&self, message: ReceivedSms) {
+        if message.original.arrival.unlocked_epoch.is_none() || !message.source.is_active() {
+            return;
+        }
+        match self {
+            Self::Events(commands) => {
+                let _ = commands.submit(Command::Received(message));
+            }
+            Self::Host(notify) => notify(message),
+        }
+    }
 }
 
 impl DeliveryWorker {
@@ -89,7 +111,40 @@ impl DeliveryWorker {
         }
     }
 
-    pub fn start_ordered(
+    pub fn start_authenticated(
+        &self,
+        store: &RegistrationStore,
+        receiver_id: &str,
+        inbox: Arc<Mutex<Inbox>>,
+        target: OriginalTarget,
+        test_code: fn() -> Option<&'static str>,
+    ) -> &DeliveryQueue {
+        let worker_store = store.clone();
+        let worker_receiver = receiver_id.to_owned();
+        self.start_ordered(
+            store,
+            receiver_id,
+            move |arrival, sender, envelope, cancelled| {
+                let (original, sender_name) =
+                    worker_store.receive(&worker_receiver, sender, arrival, envelope, &inbox)?;
+                if cancelled.is_cancelled() {
+                    return Ok(());
+                }
+                if let Some(code) = test_code() {
+                    inbox
+                        .lock()
+                        .map_err(|_| DeliveryRejection::InboxUnavailable)?
+                        .record_code(&original, code);
+                }
+                if !cancelled.is_cancelled() {
+                    target.publish(original.from_sender(sender_name, &inbox));
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub(crate) fn start_ordered(
         &self,
         store: &RegistrationStore,
         receiver_id: &str,
@@ -97,7 +152,7 @@ impl DeliveryWorker {
             Arrival,
             &str,
             Envelope<'_>,
-            &watch::Receiver<bool>,
+            &DeliveryCancellation,
         ) -> Result<(), DeliveryRejection>
         + Send
         + 'static,
@@ -105,14 +160,32 @@ impl DeliveryWorker {
         let store = store.clone();
         let receiver_id = receiver_id.to_owned();
         let mut pending = pending_add::watch_pending_adds();
-        self.start(move |mut receive, mut cancelled| async move {
+        let mut changes = store.watch_changes();
+        let (ready, status) = watch::channel((u64::MAX, DeliveryStatus::Unregistered));
+        let readiness = Readiness {
+            changes: changes.clone(),
+            status,
+        };
+        let queue = self.start(move |mut receive, cancelled| async move {
+            let refresh = |changes: &mut watch::Receiver<u64>| {
+                let revision = *changes.borrow_and_update();
+                ready.send_replace((revision, store.connected_delivery_status()));
+            };
+            if cancelled.is_cancelled() {
+                return;
+            }
+            refresh(&mut changes);
             let mut held = VecDeque::new();
             // A denied reconnect closes input, but a pending Sender can still be promoted.
             let mut drained = false;
             while !drained || !held.is_empty() {
                 let queued = tokio::select! {
                     biased;
-                    _ = cancelled.wait_for(|stop| *stop) => break,
+                    _ = cancelled.cancelled() => break,
+                    _ = changes.changed(), if !drained => {
+                        refresh(&mut changes);
+                        None
+                    },
                     _ = pending.changed(), if !held.is_empty() => None,
                     queued = receive.recv(), if !drained => {
                         drained = queued.is_none();
@@ -121,7 +194,7 @@ impl DeliveryWorker {
                 };
                 let process_one =
                     |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
-                        if *cancelled.borrow() {
+                        if cancelled.is_cancelled() {
                             return;
                         }
                         let result = delivery.and_then(|delivery| {
@@ -137,7 +210,7 @@ impl DeliveryWorker {
                                 &cancelled,
                             )
                         });
-                        if !*cancelled.borrow()
+                        if !cancelled.is_cancelled()
                             && let Err(category) = result
                         {
                             let _ = store.record_delivery_rejection(category);
@@ -173,6 +246,8 @@ impl DeliveryWorker {
                     Err(_) => process_one(queued, Err(DeliveryRejection::InvalidEnvelope)),
                 }
             }
-        })
+        });
+        assert!(queue.readiness.set(readiness).is_ok());
+        queue
     }
 }

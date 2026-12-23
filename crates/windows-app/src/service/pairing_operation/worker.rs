@@ -14,8 +14,8 @@ use receiver_core::{
 use tokio::sync::{oneshot, watch};
 
 use super::{
-    PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates, RegistrationStore,
-    Service, SmsReceiver, Worker, verify_and_save,
+    OriginalTarget, PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates,
+    RegistrationStore, Service, SmsReceiver, Worker, verify_and_save,
 };
 use crate::service::{
     DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
@@ -41,7 +41,11 @@ pub(super) fn spawn(
         notify: notify.clone(),
         unlocked_epoch,
         inbox: Arc::clone(&inbox),
-        notify_sms,
+        original_target: core
+            .as_ref()
+            .map_or(OriginalTarget::Host(notify_sms), |core| {
+                OriginalTarget::Events(core.commands.clone())
+            }),
     };
     let window_store = store.clone();
     let worker = thread::Builder::new()
@@ -75,13 +79,9 @@ pub(super) fn spawn(
             match (connect(), core.as_deref()) {
                 (Some(service), Some(core)) => {
                     let cancelled = updates.authentication.cancellation();
-                    let cancel = async {
-                        tokio::select! {
-                            _ = stopping => {}
-                            _ = core.stopped() => {}
-                        }
-                        cancelled.send_replace(true);
-                    };
+                    let cancel = core.stop_delivery_when(&cancelled, async {
+                        let _ = stopping.await;
+                    });
                     core.run(async {
                         let mut cancel = std::pin::pin!(cancel);
                         if let Some((store, credential)) = registered {

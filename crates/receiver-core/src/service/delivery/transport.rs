@@ -53,7 +53,12 @@ where
     }
 
     pub(super) async fn run(&mut self, state: &mut impl Power) -> ConnectionLoss {
-        let status = self.drive(state).await;
+        let queue = self.queue;
+        let status = tokio::select! {
+            biased;
+            () = queue.cancelled() => DeliveryStatus::Disconnected,
+            status = self.drive(state) => status,
+        };
         let resume_failed = self.probe.is_some();
         if status == DeliveryStatus::Protocol && !resume_failed {
             let _ = timeout(
@@ -73,6 +78,7 @@ where
 
     async fn drive(&mut self, state: &mut impl Power) -> DeliveryStatus {
         let authenticate = &self.queue.send;
+        let mut readiness = self.queue.readiness.get().cloned();
         let mut resumes = state.current().1;
         let mut capacity = None;
         loop {
@@ -104,6 +110,19 @@ where
             let event = tokio::select! {
                 biased;
                 _ = state.changed(false, resumes) => continue,
+                observed = async {
+                    if let Some(readiness) = &mut readiness {
+                        readiness.changed().await
+                    } else {
+                        std::future::pending::<bool>().await
+                    }
+                }, if self.probe.is_none() => {
+                    if !observed {
+                        return DeliveryStatus::Disconnected;
+                    }
+                    self.updates.delivery_status(self.queue.connected_status());
+                    continue;
+                },
                 permit = async {
                     let queue = authenticate.reserve().await.ok()?;
                     let delivery = if receipt_capacity == Some(false) {
@@ -211,7 +230,7 @@ where
                     .is_some_and(|(expected, _)| payload.as_ref() == expected)
                 {
                     self.probe = None;
-                    self.updates.delivery_status(DeliveryStatus::Ready);
+                    self.updates.delivery_status(self.queue.connected_status());
                 }
             }
             Some(Ok(Message::Close(_))) => {

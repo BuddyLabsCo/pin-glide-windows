@@ -100,6 +100,7 @@ impl RegistrationStore {
         let queue = queues.entry(self.path.clone()).or_default();
         if !queue.events.contains(&event) {
             queue.events.push(event);
+            self.changed();
         }
         if queue.owners == 0 {
             // Delivery can accept a final control frame while the host is joining it.

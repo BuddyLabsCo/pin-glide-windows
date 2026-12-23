@@ -17,14 +17,52 @@ pub struct Connectivity {
     pub improvements: u64,
 }
 
-impl Power for watch::Receiver<Connectivity> {
+pub struct ConnectivitySource(watch::Sender<Connectivity>);
+
+pub struct ConnectivityEvents(watch::Receiver<Connectivity>);
+
+impl Default for ConnectivitySource {
+    fn default() -> Self {
+        Self::new(Connectivity::default())
+    }
+}
+
+impl ConnectivitySource {
+    pub fn new(initial: Connectivity) -> Self {
+        Self(watch::channel(initial).0)
+    }
+
+    pub fn subscribe(&self) -> ConnectivityEvents {
+        ConnectivityEvents(self.0.subscribe())
+    }
+
+    pub fn set_suspended(&self, suspended: bool) {
+        self.0.send_if_modified(|state| {
+            if suspended == state.suspended {
+                return false;
+            }
+            state.suspended = suspended;
+            if !suspended {
+                state.resumes += 1;
+            }
+            true
+        });
+    }
+
+    pub fn improved(&self) {
+        self.0.send_modify(|state| state.improvements += 1);
+    }
+}
+
+impl Power for ConnectivityEvents {
     fn current(&self) -> (bool, u64) {
-        let state = self.borrow();
+        let state = self.0.borrow();
         (state.suspended, state.resumes)
     }
 
     async fn changed(&mut self, suspended: bool, resumes: u64) {
         if self
+            .0
             .wait_for(|state| {
                 state.suspended != suspended || (!suspended && state.resumes != resumes)
             })
@@ -37,12 +75,12 @@ impl Power for watch::Receiver<Connectivity> {
 }
 
 pub struct ConnectionLoop {
-    state: watch::Receiver<Connectivity>,
+    state: ConnectivityEvents,
     backoff: usize,
 }
 
 impl ConnectionLoop {
-    pub fn new(state: watch::Receiver<Connectivity>) -> Self {
+    pub fn new(state: ConnectivityEvents) -> Self {
         Self { state, backoff: 0 }
     }
 
@@ -53,10 +91,16 @@ impl ConnectionLoop {
         status: impl Fn(DeliveryStatus),
     ) -> Result<DeliveryConnection, SubscriptionError> {
         loop {
-            let power = *self.state.borrow_and_update();
+            let power = *self.state.0.borrow_and_update();
             if power.suspended {
                 status(DeliveryStatus::Suspended);
-                if self.state.wait_for(|state| !state.suspended).await.is_err() {
+                if self
+                    .state
+                    .0
+                    .wait_for(|state| !state.suspended)
+                    .await
+                    .is_err()
+                {
                     return Err(SubscriptionError::Transport);
                 }
                 continue;
@@ -66,7 +110,7 @@ impl ConnectionLoop {
             }
             let result = tokio::select! {
                 biased;
-                changed = self.state.wait_for(|state| state.suspended || state.resumes != power.resumes) => {
+                changed = self.state.0.wait_for(|state| state.suspended || state.resumes != power.resumes) => {
                     if changed.is_err() {
                         return Err(SubscriptionError::Transport);
                     }
@@ -80,8 +124,9 @@ impl ConnectionLoop {
                     return Ok(socket);
                 }
                 Err(error) => {
-                    status(upgrade_failure(&error));
-                    if stops_retrying(&error, enrolling) {
+                    let (failure, terminal) = upgrade_failure(&error, enrolling);
+                    status(failure);
+                    if terminal {
                         return Err(error);
                     }
                     self.delay(power).await;
@@ -98,20 +143,23 @@ impl ConnectionLoop {
         connect: impl Fn() -> F,
     ) {
         loop {
-            host.delivery_status(DeliveryStatus::Ready);
+            host.delivery_status(queue.connected_status());
             let loss = connection.run(host, &mut self.state, queue).await;
             host.delivery_status(loss.status);
-            if loss.status == DeliveryStatus::Revoked {
+            if loss.status == DeliveryStatus::Revoked || queue.is_cancelled() {
                 return;
             }
             if !loss.resume_failed {
-                let power = *self.state.borrow_and_update();
-                self.delay(power).await;
+                let power = *self.state.0.borrow_and_update();
+                tokio::select! {
+                    () = queue.cancelled() => return,
+                    () = self.delay(power) => {}
+                }
             }
-            let Ok(next) = self
-                .open(false, &connect, |status| host.delivery_status(status))
-                .await
-            else {
+            let Ok(next) = (tokio::select! {
+                () = queue.cancelled() => return,
+                next = self.open(false, &connect, |status| host.delivery_status(status)) => next,
+            }) else {
                 return;
             };
             connection = next;
@@ -126,7 +174,7 @@ impl ConnectionLoop {
         let wait = Duration::from_millis(base * (800 + u64::from(jitter[0]) * 400 / 255));
         tokio::select! {
             _ = sleep_until(Instant::now() + wait) => {}
-            _ = self.state.wait_for(|state| {
+            _ = self.state.0.wait_for(|state| {
                 state.suspended || state.resumes != previous.resumes
                     || state.improvements != previous.improvements
             }) => {}
@@ -134,23 +182,21 @@ impl ConnectionLoop {
     }
 }
 
-fn upgrade_failure(error: &SubscriptionError) -> DeliveryStatus {
+fn upgrade_failure(error: &SubscriptionError, enrolling: bool) -> (DeliveryStatus, bool) {
     match error {
         SubscriptionError::Rejected { status: 409, code }
             if code.as_deref() == Some("receiver_already_connected") =>
         {
-            DeliveryStatus::Occupied
+            (DeliveryStatus::Occupied, false)
         }
         SubscriptionError::Rejected {
             status: 401 | 403, ..
-        } => DeliveryStatus::Credential,
-        SubscriptionError::Protocol => DeliveryStatus::Protocol,
-        _ => DeliveryStatus::Disconnected,
+        } => (DeliveryStatus::Credential, true),
+        SubscriptionError::Rejected { status, .. } => (
+            DeliveryStatus::Disconnected,
+            enrolling && (400..500).contains(status) && *status != 409,
+        ),
+        SubscriptionError::Protocol => (DeliveryStatus::Protocol, false),
+        _ => (DeliveryStatus::Disconnected, false),
     }
-}
-
-fn stops_retrying(error: &SubscriptionError, enrolling: bool) -> bool {
-    matches!(error, SubscriptionError::Rejected { status, .. }
-        if matches!(*status, 401 | 403)
-            || (enrolling && (400..500).contains(status) && *status != 409))
 }

@@ -1,4 +1,4 @@
-use super::{PairingProgress, Progress, ProgressUpdates, watch};
+use super::{OriginalTarget, PairingProgress, Progress, ProgressUpdates, watch};
 
 #[cfg(windows)]
 #[test]
@@ -31,7 +31,7 @@ pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receive
             delivery: watch::channel(super::DeliveryStatus::Unregistered).0,
             notify: std::sync::Arc::new(|| {}),
             inbox: Default::default(),
-            notify_sms: std::sync::Arc::new(drop),
+            original_target: OriginalTarget::Host(std::sync::Arc::new(drop)),
             unlocked_epoch: || Some(0),
             authentication: Default::default(),
         },

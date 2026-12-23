@@ -1,5 +1,10 @@
 #![allow(dead_code)]
 
+pub fn has_single_invalid_plaintext(log: &std::path::Path) -> bool {
+    std::fs::read_to_string(log)
+        .is_ok_and(|log| log.lines().count() == 1 && log.ends_with(" InvalidPlaintext\n"))
+}
+
 use std::{
     io::{BufReader, Write},
     net::{TcpListener, TcpStream},
