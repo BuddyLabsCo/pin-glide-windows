@@ -104,6 +104,9 @@ pub(super) fn session_changed(unlocked: bool) {
         Some((previous & !1).wrapping_add(2) | u64::from(!unlocked))
     });
     if !unlocked {
+        if let Some(core) = crate::application::current_core() {
+            let _ = core.commands.submit(receiver_core::Command::SessionLocked);
+        }
         crate::ui::close_sms();
     }
 }

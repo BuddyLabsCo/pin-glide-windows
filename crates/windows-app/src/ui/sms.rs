@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
     io,
     time::{Duration, Instant},
@@ -12,7 +12,7 @@ use slint::{
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 
-use receiver_core::delivery::Sms;
+use receiver_core::delivery::{Arrival, PopupClose, Sms};
 
 use crate::{SmsWindow, platform, service::PopupSource};
 
@@ -25,7 +25,6 @@ mod tests;
 
 thread_local! {
     static STACK: RefCell<Stack> = RefCell::default();
-    static NEXT_ID: Cell<u64> = const { Cell::new(0) };
 }
 
 const FADE_DURATION: Duration = Duration::from_millis(180);
@@ -198,14 +197,22 @@ impl Stack {
             .count();
         let (evicted, retained) = bounds.split_at(bounds.len() - fitting);
         for &(id, _) in evicted {
-            self.remove(id, motion.exits() && Some(id) != incoming, started);
+            self.remove(
+                id,
+                PopupClose::Evicted,
+                motion.exits() && Some(id) != incoming,
+                started,
+            );
         }
 
         let mut bottom = work_bottom - margin;
         for &(id, bounds) in retained {
             let popup = self.visible.get_mut(&id).unwrap();
             let [width, height] = extent(bounds);
-            popup.size = [width, height];
+            if popup.size != [width, height] {
+                platform::round_popup(popup.hwnd, width, height, area.scale)?;
+                popup.size = [width, height];
+            }
             bottom -= height;
             let to = Frame {
                 position: PhysicalPosition::new(right - margin - width, bottom),
@@ -240,13 +247,20 @@ impl Stack {
         Ok(())
     }
 
-    fn remove(&mut self, id: u64, animate: bool, started: Instant) -> bool {
+    fn remove(&mut self, id: u64, reason: PopupClose, animate: bool, started: Instant) -> bool {
         let Some(mut popup) = self.visible.remove(&id) else {
             return false;
         };
         #[cfg(test)]
         tests::REMOVALS.with_borrow_mut(|times| times.insert(id, Instant::now()));
         popup.expiry.stop();
+        if popup.source.is_some()
+            && let Some(core) = crate::application::current_core()
+        {
+            let _ = core
+                .commands
+                .submit(receiver_core::Command::PopupClosed { order: id, reason });
+        }
         if animate && start_exit(&mut popup, started).is_ok() {
             self.leaving.push(popup);
         } else {
@@ -326,19 +340,21 @@ pub async fn show_sms(
     sender_name: String,
     chinese: bool,
 ) -> Result<Option<SmsWindow>, PlatformError> {
-    let Some(epoch) = platform::popup_epoch() else {
-        return Ok(None);
-    };
-    show_sms_for_session(sms, sender_name, chinese, epoch, None).await
+    let arrival = Arrival::capture(platform::popup_epoch());
+    show_sms_for_session(sms, sender_name, chinese, arrival, None).await
 }
 
 async fn show_sms_for_session(
     sms: Sms,
     sender_name: String,
     chinese: bool,
-    epoch: u64,
+    arrival: Arrival,
     source: Option<PopupSource>,
 ) -> Result<Option<SmsWindow>, PlatformError> {
+    let Some(epoch) = arrival.unlocked_epoch else {
+        return Ok(None);
+    };
+    let id = arrival.order;
     let eligible = || delivery::eligible(epoch, source.as_ref());
     if !eligible() {
         return Ok(None);
@@ -370,32 +386,17 @@ async fn show_sms_for_session(
         return Ok(None);
     }
 
-    let id = NEXT_ID.get();
-    NEXT_ID.set(id + 1);
-    let popup = window.as_weak();
-    window.on_copy_code(move || {
-        if STACK.with_borrow(|stack| delivery::can_copy(stack, id))
-            && let Some(window) = popup.upgrade()
-        {
-            let otp = window.get_otp();
-            if !otp.is_empty() {
-                platform::write_unicode_clipboard(owner, &otp);
-            }
-        }
-        dismiss(id);
-    });
-    window.on_dismiss(move || dismiss(id));
+    if !window.get_otp().is_empty() {
+        delivery::bind_copy(&window, owner, id);
+    }
+    window.on_dismiss(move || dismiss(id, PopupClose::Dismissed));
     window.window().on_close_requested(move || {
-        let _ = slint::invoke_from_event_loop(move || dismiss(id));
+        let _ = slint::invoke_from_event_loop(move || dismiss(id, PopupClose::Dismissed));
         CloseRequestResponse::KeepWindowShown
     });
-    let timer = Timer::default();
-    if let Some(seconds) = super::settings::popup_duration_seconds() {
-        expiry::start(&timer, id, Instant::now(), Duration::from_secs(seconds));
-    }
     let animate = platform::animations_enabled();
     let visible = STACK.with_borrow_mut(|stack| {
-        if let Some((_, previous)) = stack.visible.last_key_value()
+        if let Some((_, previous)) = stack.visible.range(..id).next_back()
             && let Err(error) = platform::order_popup(owner, previous.hwnd)
         {
             clear(&window);
@@ -407,7 +408,7 @@ async fn show_sms_for_session(
                 window: window.clone_strong(),
                 source,
                 hwnd: owner,
-                expiry: timer,
+                expiry: Timer::default(),
                 motion: None,
                 size: [0; 2],
             },
@@ -416,12 +417,16 @@ async fn show_sms_for_session(
         let motion = LayoutMotion::for_stack(animate);
         let result = stack.layout(Some(id), motion, started);
         if result.is_err() {
-            stack.remove(id, false, started);
+            stack.remove(id, PopupClose::Evicted, false, started);
             let _ = stack.layout(None, LayoutMotion::None, started);
         }
         stack.schedule_frame(animate);
         result.map_err(native_error)?;
-        Ok(stack.visible.contains_key(&id))
+        let Some(popup) = stack.visible.get(&id) else {
+            return Ok(false);
+        };
+        expiry::start(&popup.expiry, id);
+        Ok(true)
     })?;
     if visible {
         native.request_redraw();
@@ -429,11 +434,11 @@ async fn show_sms_for_session(
     Ok(visible.then_some(window))
 }
 
-fn dismiss(id: u64) {
+fn dismiss(id: u64, reason: PopupClose) {
     let animate = platform::animations_enabled();
     STACK.with_borrow_mut(|stack| {
         let started = now();
-        if stack.remove(id, animate, started) {
+        if stack.remove(id, reason, animate, started) {
             let motion = LayoutMotion::for_stack(animate);
             let _ = stack.layout(None, motion, started);
             stack.schedule_frame(animate);
@@ -487,4 +492,5 @@ fn clear(window: &SmsWindow) {
     let _ = window.hide();
     window.set_sms(Default::default());
     window.set_otp(Default::default());
+    window.set_sender_name(Default::default());
 }

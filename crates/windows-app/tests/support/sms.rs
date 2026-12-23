@@ -1,0 +1,81 @@
+use std::{fs::File, io::Write, path::Path};
+
+use serde::Deserialize;
+use slint::{LogicalPosition, Window, platform::WindowEvent};
+
+#[derive(Deserialize)]
+pub struct Sample {
+    pub key: String,
+    pub sms: String,
+    pub otp: String,
+}
+
+pub fn samples() -> Vec<Sample> {
+    let gallery = include_str!("../../../../docs/prototypes/ui-tool/data/messages.js");
+    serde_json::from_str(
+        gallery
+            .trim()
+            .strip_prefix("window.UI_CASES = ")
+            .unwrap()
+            .strip_suffix(';')
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+pub fn check_popup(window: &Window, name: &str, height: u32) {
+    let scale = window.scale_factor();
+    let size = window.size().to_logical(scale);
+    assert!((size.width - 380.0).abs() <= 1.0, "{name}: {size:?}");
+    assert!(
+        (size.height - height as f32).abs() <= 1.0,
+        "{name}: {size:?}"
+    );
+    capture(window, name);
+}
+
+pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
+    let before = window.take_snapshot().unwrap();
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(150.0, 115.0),
+        delta_x: 0.0,
+        delta_y: -3000.0,
+    });
+    let after = window.take_snapshot().unwrap();
+    let scale = window.scale_factor();
+    let pixel = |position: f32| (position * scale).round() as usize;
+    let width = before.width() as usize;
+    let row = |position| pixel(position) * width;
+    let frames = (before.as_slice(), after.as_slice());
+    assert!(
+        frames.0[..row(body_top)] == frames.1[..row(body_top)],
+        "the SMS header moved"
+    );
+    assert!(
+        (pixel(body_top)..pixel(202.0)).any(|line| {
+            let text_only = line * width + pixel(16.0)..line * width + pixel(356.0);
+            frames.0[text_only.clone()] != frames.1[text_only]
+        }),
+        "the SMS text did not scroll"
+    );
+    assert!(
+        frames.0[row(202.0)..] == frames.1[row(202.0)..],
+        "the Sender footer moved"
+    );
+    capture(window, name);
+}
+
+pub fn capture(window: &Window, name: &str) {
+    if let Some(directory) = std::env::var_os("PINGLIDE_SMS_EVIDENCE_DIR") {
+        let path = Path::new(&directory).join(format!("{name}.ppm"));
+        let pixels = window.take_snapshot().unwrap();
+        let mut file = File::create(path).unwrap();
+        writeln!(file, "P6\n{} {}\n255", pixels.width(), pixels.height()).unwrap();
+        let rgb: Vec<_> = pixels
+            .as_slice()
+            .iter()
+            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+            .collect();
+        file.write_all(&rgb).unwrap();
+    }
+}

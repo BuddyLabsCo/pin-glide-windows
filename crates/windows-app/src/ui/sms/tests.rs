@@ -1,13 +1,17 @@
-use std::{fs, path::PathBuf, process::Command};
+use std::{cell::Cell, fs, path::PathBuf, process::Command};
 
-use serde::Deserialize;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_SETTINGCHANGE,
 };
 
 use super::*;
+use gallery::{Sample, samples};
 
+#[path = "../../../tests/support/sms.rs"]
+mod gallery;
+#[cfg(debug_assertions)]
+mod original;
 mod timeout;
 
 thread_local! {
@@ -21,12 +25,6 @@ thread_local! {
 const SAMPLE_TIME: u64 = 65;
 const FADE_AT_SAMPLE: f32 = 0.523_360_8;
 const SLIDE_AT_SAMPLE: f32 = 0.439_204_25;
-
-#[derive(Deserialize)]
-struct Sample {
-    sms: String,
-    otp: String,
-}
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
@@ -53,15 +51,7 @@ fn sms_stack_matches_the_reference_timeline() {
     let tray = platform::Tray::new(&platform::wide("Pin Glide SMS motion fixture")).unwrap();
     let handle = tray.window();
     slint::spawn_local(async move {
-        let gallery = include_str!("../../../../../docs/prototypes/ui-tool/data/messages.js");
-        let samples: Vec<Sample> = serde_json::from_str(
-            gallery
-                .trim()
-                .strip_prefix("window.UI_CASES = ")
-                .unwrap()
-                .trim_end_matches(';'),
-        )
-        .unwrap();
+        let samples = samples();
         platform::set_animation_preference_override(Some(false));
         let probe = show(&samples[0]).await;
         let area = STACK.with_borrow(|stack| stack.area.unwrap());

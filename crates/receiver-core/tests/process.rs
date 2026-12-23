@@ -6,7 +6,7 @@ use std::{
 
 use receiver_core::{
     Command, Core, DeliveryStatus, Event, Storage,
-    delivery::{Arrival, Inbox, Original},
+    delivery::{Arrival, Inbox, Original, PopupClose},
 };
 use zeroize::Zeroizing;
 
@@ -68,6 +68,56 @@ fn process_owns_state_and_disables_queued_events_on_shutdown() {
         unconfigured.snapshot().delivery,
         DeliveryStatus::Unconfigured
     );
+}
+
+#[test]
+fn identical_originals_close_independently_and_lock_releases_queued_displays() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start(storage(&directory), true, || {}).unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let queue = || {
+        let arrival = Arrival::capture(Some(2));
+        let message = Original {
+            source_time: arrival.time,
+            arrival,
+            pairing_id: "phone".into(),
+            body: "Same text".into(),
+        }
+        .from_sender("Phone".into(), &inbox);
+        let source = message.source.clone();
+        core.commands.submit(Command::Received(message)).unwrap();
+        (arrival.order, source)
+    };
+    let (first, dismissed) = queue();
+    let (_, delayed) = queue();
+    let (_, pending) = queue();
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    let Some(Event::Original(message)) = core.next_event() else {
+        panic!("missing first original");
+    };
+    assert_eq!(message.original.arrival.order, first);
+    let Some(Event::Original(waiting)) = core.next_event() else {
+        panic!("missing delayed original");
+    };
+    let close = |reason| {
+        core.commands.submit(Command::PopupClosed {
+            order: first,
+            reason,
+        })
+    };
+    close(PopupClose::Dismissed).unwrap();
+    close(PopupClose::Expired).unwrap();
+    assert_eq!(dismissed.closed(), Some(PopupClose::Dismissed));
+    assert!(waiting.source.is_active());
+    assert_eq!(pending.closed(), None);
+
+    core.commands.submit(Command::SessionLocked).unwrap();
+    assert_eq!(dismissed.closed(), Some(PopupClose::Dismissed));
+    assert_eq!(delayed.closed(), Some(PopupClose::Locked));
+    assert!(!waiting.source.is_active());
+    assert_eq!(pending.closed(), Some(PopupClose::Locked));
+    assert!(core.next_event().is_none());
+    assert!(inbox.lock().unwrap().accepts("phone"));
 }
 
 #[test]

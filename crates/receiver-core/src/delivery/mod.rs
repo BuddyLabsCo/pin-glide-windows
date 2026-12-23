@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::SystemTime,
@@ -44,13 +44,31 @@ pub struct ReceivedSms {
     pub source: PopupSource,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PopupClose {
+    Dismissed,
+    Expired,
+    Evicted,
+    Locked,
+}
+
+#[derive(Clone)]
 pub struct PopupSource {
     pairing_id: String,
     inbox: Weak<Mutex<Inbox>>,
+    pub(crate) closed: Arc<OnceLock<PopupClose>>,
 }
 
 impl PopupSource {
+    pub fn closed(&self) -> Option<PopupClose> {
+        self.closed.get().copied()
+    }
+
     pub fn is_active(&self) -> bool {
+        self.closed().is_none() && self.is_paired()
+    }
+
+    pub fn is_paired(&self) -> bool {
         self.inbox.upgrade().is_some_and(|inbox| {
             inbox
                 .lock()
@@ -64,6 +82,7 @@ impl Original {
         let source = PopupSource {
             pairing_id: self.pairing_id.clone(),
             inbox: Arc::downgrade(inbox),
+            closed: Arc::default(),
         };
         ReceivedSms {
             original: self,

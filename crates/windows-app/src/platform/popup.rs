@@ -10,7 +10,10 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
+    Graphics::Gdi::{
+        CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        MonitorFromWindow, SetWindowRgn,
+    },
     System::RemoteDesktop::{
         WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive,
         WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
@@ -72,6 +75,22 @@ pub(crate) fn prepare_popup(window: &Window) -> io::Result<HWND> {
 pub(crate) fn prepare_popup_exit(hwnd: HWND) -> io::Result<()> {
     add_popup_style(hwnd, WS_EX_TRANSPARENT)?;
     order_popup(hwnd, HWND_TOPMOST)
+}
+
+pub(crate) fn round_popup(hwnd: HWND, width: i32, height: i32, scale: f32) -> io::Result<()> {
+    let diameter = (24.0 * scale).round() as i32;
+    // SAFETY: the live popup takes ownership of the region only when SetWindowRgn succeeds.
+    unsafe {
+        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        if region.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let result = super::win32_result(SetWindowRgn(hwnd, region, 1));
+        if result.is_err() {
+            DeleteObject(region);
+        }
+        result
+    }
 }
 
 pub(crate) fn order_popup(hwnd: HWND, insert_after: HWND) -> io::Result<()> {
