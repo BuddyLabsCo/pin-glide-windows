@@ -75,28 +75,22 @@ fn custom_edits_commit_mask_retry_and_restore() {
     assert_eq!(value(settings, "API Key"), "demo-key");
     click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-ai-custom-revealed");
-    super::super::keyboard::with_pointer_at(settings, 362, 277, || {
-        wait_for(
-            || field_pixel(settings, 375, 268) == [237, 245, 241],
-            "Hide hover must use the approved fill",
-        );
-        capture_client(settings, 420, 392, "settings-ai-custom-hide-hover");
-        click(settings, 362, 277);
-        assert_label(settings, "显示");
-        assert_masked(settings);
-        wait_for(
-            || field_pixel(settings, 375, 268) == [237, 245, 241],
-            "Show hover must use the approved fill",
-        );
-        capture_client(settings, 420, 392, "settings-ai-custom-show-hover");
-    });
+    assert_key_hover(settings, "settings-ai-custom-hide-hover");
+    click(settings, 362, 277);
+    assert_label(settings, "显示");
+    assert_masked(settings);
+    assert_key_hover(settings, "settings-ai-custom-show-hover");
     click(settings, 362, 277);
     assert_label(settings, "隐藏");
     assert_eq!(value(settings, "API Key"), "demo-key");
-    click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-revealed");
-    click(settings, 362, 277);
+    edit(settings, "Reasoning Effort", "medium");
+    wait_custom(&path, "reasoning_effort", "medium");
     assert_label(settings, "显示");
+    assert_masked(settings);
+    assert_saved_key(settings, "demo-key");
+    edit(settings, "Reasoning Effort", "low");
+    wait_custom(&path, "reasoning_effort", "low");
+    assert_eq!(read_settings(&path), committed);
 
     edit(settings, "Base URL", "http://api.example.com/v1");
     edit(settings, "Model name", "demo-chat-3");
@@ -116,6 +110,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     assert_eq!(value(settings, "Base URL"), URL);
     assert_eq!(value(settings, "Model name"), "demo-chat");
     assert_masked(settings);
+    assert_effort_tab_to_back(settings);
 
     let locked = OpenOptions::new()
         .read(true)
@@ -131,13 +126,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     assert!(!main_capture::keyboard_focusable(settings as usize, RETRY));
     assert_eq!(value(settings, "Model name"), "demo-chat-2");
     assert_eq!(read_settings(&path), committed);
-    click(settings, 80, 311);
-    assert_field_focus(settings, 311, false);
-    key(settings, VK_TAB);
-    wait_for(
-        || field_pixel(settings, 148, 311) != [0, 107, 96],
-        "Tab must leave the final input",
-    );
+    assert_effort_tab_to_back(settings);
     click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-ai-custom-save-failed");
     drop(locked);
@@ -322,6 +311,61 @@ fn field_pixel(settings: HWND, x: i32, y: i32) -> Vec<u8> {
         (physical(settings, x), physical(settings, y)),
         (1, 1),
     )
+}
+
+fn assert_key_hover(settings: HWND, state: &str) {
+    // Back's hover fill proves the pointer exit reached the UI.
+    let exited = || {
+        field_pixel(settings, 375, 268) == [255, 255, 255]
+            && field_pixel(settings, 24, 20) == [234, 242, 238]
+    };
+    super::super::keyboard::with_pointer_at(settings, 36, 32, || {
+        wait_for(exited, "key visibility button must start white");
+        super::super::keyboard::with_pointer_at(settings, 362, 277, || {
+            wait_for(
+                || {
+                    let x = physical(settings, 350);
+                    let dpi = window_size::logical_dpi(settings);
+                    let integer_scale = dpi % 96 == 0;
+                    let height = (dpi / 96).max(1) + i32::from(!integer_scale);
+                    let border_at = |y| {
+                        let pixels = main_capture::capture_rgb(
+                            settings,
+                            (x, physical(settings, y)),
+                            (1, height),
+                        );
+                        let (pixels, _) = pixels.as_chunks::<3>();
+                        let matching = |pixel: &[u8; 3]| *pixel == [213, 223, 217];
+                        // Fractional DPI can round the edge into the next physical row.
+                        if integer_scale {
+                            pixels.iter().all(matching)
+                        } else {
+                            pixels.iter().any(matching)
+                        }
+                    };
+                    field_pixel(settings, 375, 268) == [237, 245, 241]
+                        && border_at(261)
+                        && border_at(290)
+                },
+                "hover fill must preserve both key field borders",
+            );
+            capture_client(settings, 420, 392, state);
+        });
+        wait_for(
+            exited,
+            "key visibility button must return to white after pointer exit",
+        );
+    });
+}
+
+fn assert_effort_tab_to_back(settings: HWND) {
+    click(settings, 80, 311);
+    assert_field_focus(settings, 311, false);
+    key(settings, VK_TAB);
+    wait_for(
+        || field_pixel(settings, 21, 32) == [76, 128, 116],
+        "Tab after Reasoning Effort must focus Back to Settings",
+    );
 }
 
 fn assert_field_focus(settings: HWND, y: i32, invalid: bool) {

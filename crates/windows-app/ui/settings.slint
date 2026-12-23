@@ -44,6 +44,7 @@ export component SettingsWindow inherits Window {
     in property <string> ai-feedback;
     in property <bool> ai-feedback-error;
     in property <bool> ai-save-failed;
+    in property <bool> ai-reveal-failed;
     callback open-ai();
     callback toggle-ai(bool);
     callback choose-ai-source(bool);
@@ -145,6 +146,7 @@ export component SettingsWindow inherits Window {
                 feedback: root.ai-feedback;
                 feedback-error: root.ai-feedback-error;
                 save-failed: root.ai-save-failed;
+                reveal-failed: root.ai-reveal-failed;
                 toggle(value) => { root.toggle-ai(value); }
                 choose-source(value) => { root.choose-ai-source(value); }
                 edit-custom(field) => { root.edit-ai-custom(field); }

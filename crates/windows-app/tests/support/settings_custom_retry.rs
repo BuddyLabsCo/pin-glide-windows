@@ -3,6 +3,7 @@ use super::*;
 const KEY: &str = "synthetic-retry-key";
 const MODEL: &str = "retry-model";
 const EFFORT: &str = "retry-effort";
+const REVEAL_ERROR: &str = "无法读取密钥，请重新输入。";
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
@@ -36,7 +37,25 @@ fn failed_source_and_enablement_retries_preserve_and_commit_the_draft() {
         edit(settings, "API Key", KEY);
         assert_label(settings, RETRY);
         assert_eq!(fs::read(&path).unwrap(), previous);
+        click(settings, 210, 35);
+        wait_for(
+            || field_pixel(settings, 148, 206) != [0, 107, 96],
+            "the Base URL must start unfocused",
+        );
+        let hold = path.with_extension("hold");
+        let accepted = path.with_extension("accepted");
+        assert!(!accepted.exists());
+        fs::write(&hold, []).unwrap();
         click(settings, retry_point.0, retry_point.1);
+        wait_for(
+            || accepted.exists(),
+            "the locked retry must enter the writer",
+        );
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        fs::remove_file(hold).unwrap();
+        // The focus transition confirms the UI has finished the locked retry.
+        click(settings, 80, 206);
+        assert_field_focus(settings, 206, false);
         assert_label(settings, RETRY);
         assert_draft(settings);
         assert_eq!(fs::read(&path).unwrap(), previous);
@@ -82,7 +101,7 @@ fn failed_show_keeps_the_pending_write_error_visible_until_edit_succeeds() {
     edit(settings, "Model name", MODEL);
     assert_label(settings, RETRY);
     click(settings, 362, 277);
-    assert_label(settings, "无法读取密钥，请重新输入。");
+    assert_label(settings, REVEAL_ERROR);
     assert_label(settings, RETRY);
     assert_eq!(value(settings, "Model name"), MODEL);
     assert_eq!(fs::read(&path).unwrap(), previous);
@@ -99,8 +118,7 @@ fn failed_show_keeps_the_pending_write_error_visible_until_edit_succeeds() {
     wait_for(
         || {
             !main_capture::accessible_name(settings as usize, RETRY).unwrap()
-                && !main_capture::accessible_name(settings as usize, "无法读取密钥，请重新输入。")
-                    .unwrap()
+                && !main_capture::accessible_name(settings as usize, REVEAL_ERROR).unwrap()
         },
         "successful edit clears both errors",
     );
@@ -114,6 +132,85 @@ fn failed_show_keeps_the_pending_write_error_visible_until_edit_succeeds() {
         "entering a new synthetic key replaces the unreadable value",
     );
     assert_saved_key(settings, KEY);
+    exit_from_tray(&mut child);
+}
+
+#[test]
+#[ignore = "requires an unlocked interactive Windows desktop"]
+fn successful_show_after_enablement_retry_clears_only_the_reveal_error() {
+    // SAFETY: use per-monitor coordinates for this fixture only.
+    unsafe {
+        assert!(!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null())
+    };
+    let fixture = Fixture::new();
+    let (mut child, settings, path) = open_fixture(
+        &fixture,
+        json!({
+            "version":1,"enabled":false,"source":"custom",
+            "custom":{
+                "base_url":URL,"model_name":MODEL,"reasoning_effort":EFFORT,
+                "protected_api_key":super::super::super::dpapi::protect(KEY.as_bytes())
+            }
+        }),
+    );
+    let locked = lock(&path);
+    click(settings, 105, 76);
+    assert_label(settings, RETRY);
+    assert_label(settings, "API Key");
+    click(settings, 362, 277);
+    assert_label(settings, REVEAL_ERROR);
+    assert_masked(settings);
+    drop(locked);
+    click(settings, 280, 76);
+    wait_saved(&path, true, "custom");
+    click(settings, 362, 277);
+    assert_label(settings, "隐藏");
+    assert_eq!(value(settings, "API Key"), KEY);
+    wait_for(
+        || !main_capture::accessible_name(settings as usize, REVEAL_ERROR).unwrap(),
+        "successful Show must clear the stale read error",
+    );
+    click(settings, 362, 277);
+    assert_masked(settings);
+
+    main_capture::toggle(settings as usize, SWITCH);
+    wait_saved(&path, false, "custom");
+    let locked = lock(&path);
+    click(settings, 105, 76);
+    assert_label(settings, RETRY);
+    assert_label(settings, "API Key");
+    edit(settings, "Model name", "");
+    assert_label(settings, "请输入模型名称。");
+    click(settings, 362, 277);
+    assert_label(settings, REVEAL_ERROR);
+    assert_label(settings, "请输入模型名称。");
+    drop(locked);
+    click(settings, 280, 76);
+    wait_saved(&path, true, "custom");
+    click(settings, 362, 277);
+    assert_label(settings, "隐藏");
+    assert_eq!(value(settings, "API Key"), KEY);
+    assert_label(settings, "请输入模型名称。");
+    wait_for(
+        || !main_capture::accessible_name(settings as usize, REVEAL_ERROR).unwrap(),
+        "successful Show must preserve the independent validation error",
+    );
+    click(settings, 362, 277);
+    edit(settings, "Model name", MODEL);
+
+    let locked = lock(&path);
+    edit(settings, "Model name", "retry-updated");
+    assert_label(settings, RETRY);
+    click(settings, 362, 277);
+    assert_label(settings, "隐藏");
+    assert_eq!(value(settings, "API Key"), KEY);
+    assert_label(settings, RETRY);
+    drop(locked);
+    edit(settings, "Model name", "retry-updated");
+    wait_custom(&path, "model_name", "retry-updated");
+    assert_label(settings, "显示");
+    assert_masked(settings);
+    assert!(!main_capture::accessible_name(settings as usize, RETRY).unwrap());
     exit_from_tray(&mut child);
 }
 

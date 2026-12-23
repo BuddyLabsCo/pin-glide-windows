@@ -152,6 +152,7 @@ fn reset(window: &SettingsWindow, draft: &mut Draft) {
     window.set_ai_model_invalid(false);
     window.set_ai_key_invalid(false);
     window.set_ai_save_failed(false);
+    window.set_ai_reveal_failed(false);
     feedback(
         window,
         if window.get_ai_configured() {
@@ -173,8 +174,6 @@ fn feedback(window: &SettingsWindow, kind: &str) {
         ("model", false) => "Enter a model name.",
         ("key", true) => "请输入 API Key。",
         ("key", false) => "Enter an API Key.",
-        ("reveal", true) => "无法读取密钥，请重新输入。",
-        ("reveal", false) => "Could not read the key. Enter it again.",
         _ => "",
     };
     window.set_ai_feedback(message.into());
@@ -207,6 +206,7 @@ fn edit(window: &SettingsWindow, draft: &mut Draft, field: Option<CustomEdit>) {
             {
                 window.set_ai_api_key("".into());
                 window.set_ai_key_revealed(false);
+                window.set_ai_reveal_failed(false);
                 window.set_ai_saved_key(
                     saved
                         .as_ref()
@@ -219,6 +219,7 @@ fn edit(window: &SettingsWindow, draft: &mut Draft, field: Option<CustomEdit>) {
         Some(CustomEdit::ApiKey) => {
             draft.touched[2] = true;
             window.set_ai_saved_key(false);
+            window.set_ai_reveal_failed(false);
         }
         Some(CustomEdit::Effort) | None => {}
     }
@@ -275,6 +276,7 @@ fn edit(window: &SettingsWindow, draft: &mut Draft, field: Option<CustomEdit>) {
     }
     window.set_ai_saved_key(true);
     window.set_ai_key_revealed(false);
+    window.set_ai_reveal_failed(false);
     draft.edited = false;
     window.set_ai_save_failed(false);
     feedback(window, "");
@@ -293,10 +295,11 @@ fn reveal(window: &SettingsWindow) {
         let Some(key) =
             current_core().and_then(|core| core.reveal_custom_key(&window.get_ai_base_url()).ok())
         else {
-            feedback(window, "reveal");
+            window.set_ai_reveal_failed(true);
             return;
         };
         window.set_ai_api_key(key.as_str().into());
     }
+    window.set_ai_reveal_failed(false);
     window.set_ai_key_revealed(true);
 }

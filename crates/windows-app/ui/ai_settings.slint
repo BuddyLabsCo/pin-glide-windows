@@ -102,6 +102,8 @@ component CustomField inherits HorizontalLayout {
         HorizontalLayout {
             padding-left: 9px;
             padding-right: root.secret ? 1px : 8px;
+            padding-top: root.secret ? 1px : 0px;
+            padding-bottom: root.secret ? 1px : 0px;
             spacing: 4px;
 
             SingleLineViewport {
@@ -169,6 +171,7 @@ export component AiSettings inherits VerticalLayout {
     in property <string> feedback;
     in property <bool> feedback-error;
     in property <bool> save-failed;
+    in property <bool> reveal-failed;
     callback toggle(bool);
     callback choose-source(bool);
     callback edit-custom(CustomEdit);
@@ -333,6 +336,14 @@ export component AiSettings inherits VerticalLayout {
                     text: root.feedback;
                     font-size: 12px;
                     color: root.feedback-error ? #903d34 : #53655d;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                if root.reveal-failed: Text {
+                    text: root.chinese ? "无法读取密钥，请重新输入。" : "Could not read the key. Enter it again.";
+                    font-size: 12px;
+                    color: #903d34;
                     wrap: word-wrap;
                     accessible-live-region: polite;
                 }
