@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     io::{BufReader, Write},
     net::TcpListener,
     process::Command,
@@ -23,7 +22,7 @@ use slint::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
-use super::{PAIRING, PairingStage, PairingWindow, Service};
+use super::{PAIRING, PairingStage, PairingWindow};
 use crate::{
     service::{
         pairing_operation::tests::{
@@ -34,14 +33,6 @@ use crate::{
     startup_tests::select_test_backend,
     ui::{self, WELCOME},
 };
-
-thread_local! {
-    static SERVICES: RefCell<Vec<Service>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(super) fn connect() -> Option<Service> {
-    SERVICES.with_borrow_mut(Vec::pop)
-}
 
 enum Step {
     FirstQr,
@@ -58,6 +49,10 @@ enum Step {
 fn closes_reopens_and_refreshes_the_pairing_view() {
     const CHILD: &str = "PIN_GLIDE_PAIRING_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::Builder::new()
+            .prefix("PinGlideTest-")
+            .tempdir()
+            .unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -65,6 +60,7 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
                 "--ignored",
             ])
             .env(CHILD, "1")
+            .env("PINGLIDE_TEST_DIRECTORY", directory.path())
             .status()
             .unwrap();
         assert!(
@@ -75,9 +71,8 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
     }
     select_test_backend().unwrap();
     let (listener, origin) = listen("localhost");
-    SERVICES.with_borrow_mut(|services| {
-        services.extend((0..2).map(|_| local_service(&listener, &origin, true)));
-    });
+    let service = local_service(&listener, &origin, true);
+    let process = crate::application::Process::start(Some(service)).unwrap();
     let created = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = mpsc::channel();
     let fixture = desktop_sessions(listener, Arc::clone(&created), stopped);
@@ -99,7 +94,7 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
     });
     slint::run_event_loop_until_quit().unwrap();
     timer.stop();
-    ui::close();
+    drop(process);
     stop.send(()).unwrap();
     fixture.join().unwrap();
 }
@@ -172,7 +167,7 @@ fn desktop_sessions(
             let mut creation = BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
             assert_eq!(
                 read_request(&mut creation),
-                "POST /v1/pairing-sessions HTTP/1.1\r\n"
+                "POST /v2/pairing-sessions HTTP/1.1\r\n"
             );
             created.fetch_add(1, Ordering::SeqCst);
             let expiry = OffsetDateTime::now_utc() + Duration::from_secs(lifetime);
@@ -191,7 +186,7 @@ fn desktop_sessions(
             drop(creation);
             let mut socket = accept_events(
                 acceptor.accept(accept_loopback(&listener)).unwrap(),
-                &format!("/v1/pairing-sessions/{session}/events"),
+                &format!("/v2/pairing-sessions/{session}/events"),
             );
             send_state(&mut socket, state);
             let _ = socket.read();
@@ -200,7 +195,7 @@ fn desktop_sessions(
                     BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
                 assert_eq!(
                     read_request(&mut request),
-                    "DELETE /v1/pairing-sessions/session-2 HTTP/1.1\r\n"
+                    "DELETE /v2/pairing-sessions/session-2 HTTP/1.1\r\n"
                 );
                 request
                     .get_mut()

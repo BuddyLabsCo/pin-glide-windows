@@ -47,7 +47,7 @@ pub fn send_authenticated_delivery(
     send_event(
         socket,
         json!({
-            "type":"delivery", "version":1, "receiverId":"receiver-1",
+            "type":"delivery", "version":2, "receiverId":"receiver-1",
             "senderId":sender_id, "pairingId":pairing_id,
             "messageId":message_id, "cryptoVersion":1,
             "nonce":STANDARD.encode(nonce), "ciphertext":STANDARD.encode(ciphertext),
@@ -106,7 +106,7 @@ pub fn accept_completion(connection: Connection, session_id: &str) -> BufReader<
     let (request, headers, body) = read_request_parts(&mut stream);
     assert_eq!(
         request,
-        format!("POST /v1/pairing-sessions/{session_id}/complete HTTP/1.1\r\n")
+        format!("POST /v2/pairing-sessions/{session_id}/complete HTTP/1.1\r\n")
     );
     assert_bearer(&headers);
     assert_eq!(
@@ -142,7 +142,7 @@ pub fn assert_delete(stream: Connection, session: &str) {
     let (request, headers, _) = read_request_parts(&mut stream);
     assert_eq!(
         request,
-        format!("DELETE /v1/pairing-sessions/{session} HTTP/1.1\r\n")
+        format!("DELETE /v2/pairing-sessions/{session} HTTP/1.1\r\n")
     );
     assert_bearer(&headers);
     no_content(stream.get_mut());
@@ -151,7 +151,7 @@ pub fn assert_delete(stream: Connection, session: &str) {
 pub fn accept_creation(connection: Connection, snapshot: &Value) {
     let mut stream = BufReader::new(connection);
     let (request, _, _) = read_request_parts(&mut stream);
-    assert_eq!(request, "POST /v1/pairing-sessions HTTP/1.1\r\n");
+    assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
     write_response(
         stream.get_mut(),
         "201 Created",
@@ -166,13 +166,13 @@ pub fn accept_creation(connection: Connection, snapshot: &Value) {
 pub fn accept_events(connection: Connection, session: &str) -> Socket {
     accept_socket(
         connection,
-        &format!("/v1/pairing-sessions/{session}/events"),
+        &format!("/v2/pairing-sessions/{session}/events"),
         TOKEN,
     )
 }
 
 pub fn accept_delivery(connection: Connection) -> Socket {
-    accept_socket(connection, "/v1/receiver/events", RECEIVER_TOKEN)
+    accept_socket(connection, "/v2/receiver/events", RECEIVER_TOKEN)
 }
 
 pub fn snapshot(session: &str, state: &str, lifetime: u64) -> Value {
@@ -198,7 +198,7 @@ pub fn claim(mut snapshot: Value) -> Value {
 pub fn send_state(socket: &mut Socket, snapshot: impl std::borrow::Borrow<Value>) {
     send_event(
         socket,
-        json!({"type":"pairing_state","version":1,"session":snapshot.borrow()}),
+        json!({"type":"pairing_state","version":2,"session":snapshot.borrow()}),
     );
 }
 

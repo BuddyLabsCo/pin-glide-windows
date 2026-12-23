@@ -1,4 +1,57 @@
-use crate::{platform, ui};
+use std::{cell::RefCell, sync::Arc};
+
+use receiver_core::{Core, Event};
+
+use crate::{platform, service::Service, ui};
+
+thread_local! {
+    static PROCESS: RefCell<Option<(Arc<Core>, Option<Service>)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn current_core() -> Option<Arc<Core>> {
+    PROCESS.with_borrow(|process| process.as_ref().map(|(core, _)| core.clone()))
+}
+
+pub(crate) fn current_service() -> Option<Service> {
+    PROCESS.with_borrow(|process| process.as_ref()?.1.clone())
+}
+
+fn dispatch() {
+    let Some(core) = current_core() else { return };
+    while let Some(event) = core.next_event() {
+        match event {
+            Event::State(snapshot) => platform::set_delivery_status(snapshot.delivery),
+            Event::Refresh => ui::refresh_progress(),
+            Event::Original(message) => ui::show_original(message),
+        }
+    }
+}
+
+pub(crate) struct Process;
+
+impl Process {
+    pub(crate) fn start(service: Option<Service>) -> std::io::Result<Self> {
+        let core = Core::start(
+            crate::storage::current_storage()?,
+            service.is_some(),
+            || {
+                let _ = slint::invoke_from_event_loop(dispatch);
+            },
+        )?;
+        PROCESS.set(Some((Arc::new(core), service)));
+        Ok(Self)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(core) = current_core() {
+            core.stop();
+        }
+        ui::close();
+        PROCESS.take();
+    }
+}
 
 pub fn launch(explicit: bool) -> Result<(), Box<dyn std::error::Error>> {
     launch_app(explicit, ui::connect_service)
@@ -85,20 +138,25 @@ pub(crate) fn run_with_connection(
             None
         }
     };
+    let _process = Process::start(connect())?;
     let mut backend_ready = false;
+    let mut resumed = false;
     loop {
         let ui_result = (|| {
             if !backend_ready {
                 select_backend()?;
                 backend_ready = true;
             }
-            ui::resume_pairing(connect)?;
+            dispatch();
+            if !resumed {
+                ui::resume_pairing(connect)?;
+                resumed = true;
+            }
             if explicit {
                 ui::open();
             }
             slint::run_event_loop_until_quit()
         })();
-        ui::close();
         match ui_result {
             Ok(()) => return Ok(()),
             Err(error) => eprintln!("Could not run the Welcome interface: {error}"),

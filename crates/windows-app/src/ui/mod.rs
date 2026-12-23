@@ -14,10 +14,12 @@ mod sms;
 pub(crate) use sms::{popup_count, receive as receive_sms};
 
 pub(crate) use pairing::connect_service;
+pub(crate) use pairing::refresh_progress;
 pub use pairing::{open_pairing, visible_pairing};
 pub(crate) use settings::initialize as initialize_preferences;
 pub use settings::settings_visible;
 pub(crate) use settings::{finish_shortcut_capture, restore_shortcut};
+pub(crate) use sms::show_original;
 pub use sms::show_sms;
 
 pub(crate) fn resume_pairing(connect: fn() -> Option<Service>) -> Result<(), PlatformError> {
@@ -93,7 +95,13 @@ fn update_delivery_status() {
         .with_borrow(|operation| operation.as_ref().map(PairingOperation::delivery_status))
         .or_else(pairing::delivery_status)
         .unwrap_or(DeliveryStatus::Unregistered);
-    platform::set_delivery_status(status);
+    if let Some(core) = crate::application::current_core() {
+        let _ = core
+            .commands
+            .submit(receiver_core::Command::Delivery(status));
+    } else {
+        platform::set_delivery_status(status);
+    }
 }
 
 fn registered_revoked() -> bool {
@@ -114,6 +122,10 @@ fn recovery_status(store: &RegistrationStore) -> Option<DeliveryStatus> {
     }
 }
 
+fn notify_progress() {
+    let _ = slint::invoke_from_event_loop(refresh_progress);
+}
+
 fn refresh_delivery_ui() {
     sms::close_invalid();
     let store = REGISTERED
@@ -131,7 +143,7 @@ fn start_registered(
 ) {
     let operation = PairingOperation::spawn(
         connect,
-        pairing::notify_progress,
+        notify_progress,
         Some(store),
         PairingStart::Registered,
         sms::receive,

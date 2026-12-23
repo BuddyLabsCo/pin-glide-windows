@@ -41,37 +41,39 @@ const MODIFIERS: u32 = MOD_CONTROL | MOD_ALT;
 #[ignore = "requires an unlocked Windows desktop and copies a synthetic OTP"]
 fn tray_shortcut_copies_with_another_process_focused() {
     match std::env::var(MODE).as_deref() {
-        Ok("receiver") => return windows_app::launch_with_connection(false, connect).unwrap(),
+        Ok("receiver") => {
+            windows_app::set_next_test_code("482913");
+            return windows_app::launch_with_connection(false, connect).unwrap();
+        }
         Ok("foreground") => return foreground_app(),
         _ => {}
     }
     // SAFETY: use physical coordinates for the test windows.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let fixture = Fixture::new();
-    let otp = format!("PIN-GLIDE-SYNTHETIC-OTP-{}", std::process::id());
-    let expected = otp.clone();
     let (listener, origin) = service_fixture::listen_origin();
     seed(fixture.path());
     let (deliver, ready) = mpsc::channel();
     let server = thread::spawn(move || {
         let mut socket = accept_delivery(accept(&acceptor(), &listener));
         ready.recv_timeout(Duration::from_secs(10)).unwrap();
-        for (sequence, message_id, otp) in [(1, "with-code", otp.as_str()), (2, "without-code", "")]
-        {
+        for (sequence, message_id) in [(1, "with-result"), (2, "without-result")] {
             send_authenticated_delivery(
                 &mut socket,
                 "pairing-1",
                 "sender-1",
                 &[7; 32],
                 (message_id, sequence),
-                json!({"type":"verification_message","smsText":"Synthetic SMS","otp":otp}),
+                json!({"type":"verification_message","smsText":"Synthetic SMS"}),
             );
             loop {
                 match socket.read().unwrap() {
                     Message::Text(text) => {
                         let receipt: Value = serde_json::from_str(&text).unwrap();
-                        assert_eq!(receipt["type"], "receipt");
-                        assert_eq!(receipt["messageId"], message_id);
+                        assert_eq!(
+                            receipt,
+                            json!({"type":"receipt","version":2,"senderId":"sender-1","messageId":message_id})
+                        );
                         break;
                     }
                     Message::Ping(_) => socket.flush().unwrap(),
@@ -121,7 +123,7 @@ fn tray_shortcut_copies_with_another_process_focused() {
         "Windows did not deliver the global shortcut",
     );
     wait_for_dispatch(&fixture, "Some(Written)");
-    assert_eq!(clipboard_text().as_deref(), Some(expected.as_str()));
+    assert_eq!(clipboard_text().as_deref(), Some("482913"));
     assert_eq!(keyboard::foreground(), foreground);
     assert!(!has_visible_window(receiver.0.id()));
     drop(receiver);

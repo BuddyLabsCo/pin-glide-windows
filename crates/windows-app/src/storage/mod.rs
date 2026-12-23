@@ -6,6 +6,7 @@ use std::{
     sync::Mutex,
 };
 
+use receiver_core::{Storage, storage::replace_json};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -35,6 +36,7 @@ static WRITER: Mutex<()> = Mutex::new(());
 #[derive(Clone)]
 pub(crate) struct RegistrationStore {
     path: PathBuf,
+    pub(crate) storage: Storage,
 }
 
 pub(crate) struct PairingReference<'a> {
@@ -66,8 +68,8 @@ struct ProtectedPairing {
 }
 
 impl ProtectedPairing {
-    fn key(&self) -> Option<Zeroizing<[u8; 32]>> {
-        let bytes = unprotect(&self.protected_key).ok()?;
+    fn key(&self, storage: &Storage) -> Option<Zeroizing<[u8; 32]>> {
+        let bytes = (storage.unprotect)(&self.protected_key).ok()?;
         let mut key = Zeroizing::new([0; 32]);
         key.as_mut_slice()
             .copy_from_slice(<&[u8; 32]>::try_from(bytes.as_slice()).ok()?);
@@ -110,12 +112,26 @@ struct LegacyRegistration {
 
 impl RegistrationStore {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path }
+        let storage = platform_storage(path.parent().unwrap_or(Path::new("")).to_owned());
+        Self { path, storage }
+    }
+
+    pub(crate) fn from_storage(storage: Storage) -> Self {
+        Self {
+            path: storage.directory.join("registration.json"),
+            storage,
+        }
     }
 
     pub(crate) fn for_current_user() -> io::Result<Self> {
         #[cfg(windows)]
-        return Ok(Self::new(windows::app_data()?.join("registration.json")));
+        {
+            let storage = match crate::application::current_core() {
+                Some(core) => core.storage().clone(),
+                None => current_storage()?,
+            };
+            Ok(Self::from_storage(storage))
+        }
         #[cfg(not(windows))]
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -131,7 +147,7 @@ impl RegistrationStore {
             receiver_id: reference.receiver_id.into(),
             pairing_id: reference.pairing_id.into(),
             sender_id: reference.sender_id.into(),
-            protected_key: protect(key)?,
+            protected_key: (self.storage.protect)(key)?,
         };
         if !adding_sender {
             return self.stage_enrollment_key(pairing);
@@ -197,7 +213,7 @@ impl RegistrationStore {
             return None;
         }
         Some(DeliveryTarget {
-            key: pairing.key()?,
+            key: pairing.key(&self.storage)?,
             name: pairing.name?,
         })
     }
@@ -210,7 +226,7 @@ impl RegistrationStore {
             .into_iter()
             .map(|(pairing_id, pairing)| SenderDevice {
                 pairing_id,
-                needs_repair: pairing.key().is_none(),
+                needs_repair: pairing.key(&self.storage).is_none(),
                 name: pairing.name.unwrap_or_default(),
             })
             .collect())
@@ -223,7 +239,7 @@ impl RegistrationStore {
                 .active_pairings
                 .get(pairing_id)
                 .ok_or(io::ErrorKind::NotFound)?;
-            if pairing.key().is_some() {
+            if pairing.key(&self.storage).is_some() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             next.active_pairings.remove(pairing_id);
@@ -238,7 +254,7 @@ impl RegistrationStore {
         let (Some(id), Some(protected)) = (id, protected) else {
             return Err(io::ErrorKind::NotFound.into());
         };
-        let bytes = unprotect(&protected)?;
+        let bytes = (self.storage.unprotect)(&protected)?;
         let token = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
         if token.is_empty() {
             return Err(io::ErrorKind::InvalidData.into());
@@ -347,22 +363,17 @@ fn remove_file_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    stage_json(path, value)?
-        .persist(path)
-        .map_err(|error| error.error)?;
-    Ok(())
+#[cfg(windows)]
+pub(crate) fn current_storage() -> io::Result<Storage> {
+    windows::app_data().map(platform_storage)
 }
 
-fn stage_json(path: &Path, value: &impl Serialize) -> io::Result<tempfile::NamedTempFile> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    fs::create_dir_all(directory)?;
-    let mut stage = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(stage.as_file_mut(), value).map_err(io::Error::from)?;
-    stage.as_file().sync_all()?;
-    Ok(stage)
+pub fn platform_storage(directory: PathBuf) -> Storage {
+    Storage {
+        directory,
+        protect,
+        unprotect,
+    }
 }
 
 impl Registration {

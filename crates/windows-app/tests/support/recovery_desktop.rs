@@ -10,6 +10,10 @@ use std::sync::OnceLock;
 use tokio_tungstenite::tungstenite::Message;
 use windows_app::{service::DeliveryStatus, set_animation_preference_override, ui};
 
+#[cfg(debug_assertions)]
+#[path = "mod.rs"]
+mod support;
+
 use super::sms_windows;
 use crate::{
     add_sender_desktop::{dpapi, evidence, registration, wait_for},
@@ -91,12 +95,58 @@ fn startup_resumes_an_issued_replacement_with_unusable_old_credentials() {
             );
             assert!(active["receiver_revoked"].is_null());
             assert!(!path.with_extension("pending.json").exists());
+            check_hidden_delivery(&mut socket);
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
         });
         slint::quit_event_loop().unwrap();
         verify.unwrap();
     });
     launch_with_connection(false, || SERVICE.get().cloned()).unwrap();
     server.join().unwrap();
+}
+
+#[cfg(debug_assertions)]
+fn check_hidden_delivery(socket: &mut Socket) {
+    use crate::main_capture::{accessible_name, main_window};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    assert!(main_window().is_none());
+    for (sequence, text) in [(1, "First original"), (2, "After reopening")] {
+        send_authenticated_delivery(
+            socket,
+            "new-pairing",
+            "new-sender",
+            &[21; 32],
+            (text, sequence),
+            json!({"type":"verification_message", "smsText": text}),
+        );
+        let receipt: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(
+            receipt,
+            json!({"type":"receipt", "version":2, "senderId":"new-sender", "messageId":text})
+        );
+        support::wait_for(
+            || {
+                let windows = sms_windows();
+                windows.len() == usize::from(sequence)
+                    && windows.iter().any(|&handle| {
+                        accessible_name(handle as usize, text).unwrap_or(false)
+                            && accessible_name(handle as usize, "未命名设备").unwrap_or(false)
+                    })
+            },
+            "missing original and Sender",
+        );
+        if sequence == 1 {
+            slint::invoke_from_event_loop(ui::open).unwrap();
+            support::wait_for(|| main_window().is_some(), "Main did not reopen");
+            let window = main_window().unwrap();
+            // SAFETY: this is the test process's visible Main window.
+            assert_ne!(unsafe { PostMessageW(window, WM_CLOSE, 0, 0) }, 0);
+            support::wait_for(|| main_window().is_none(), "Main did not close");
+        }
+    }
 }
 
 #[test]
@@ -147,11 +197,11 @@ async fn exercise() {
             json!({
                 "type": "verification_message",
                 "smsText": "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。",
-                "otp": "482913",
             }),
         );
         let receipt: Value =
             serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(receipt["version"], 2);
         assert_eq!(receipt["messageId"], "synthetic");
         next.recv_timeout(Duration::from_secs(10)).unwrap();
         send_authenticated_delivery(
@@ -163,28 +213,28 @@ async fn exercise() {
             json!({
                 "type": "verification_message",
                 "smsText": "【鹊信】您的包裹已送达前台。\n请于 20:00 前领取。",
-                "otp": "",
             }),
         );
         let receipt: Value =
             serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(receipt["version"], 2);
         assert_eq!(receipt["messageId"], "parcel");
         next.recv_timeout(Duration::from_secs(10)).unwrap();
         send_event(
             &mut socket,
-            json!({"type":"pairing_removed","version":1,"pairingId":"0","senderId":"sender-1"}),
+            json!({"type":"pairing_removed","version":2,"pairingId":"0","senderId":"sender-1"}),
         );
         socket.send(Message::Ping(vec![29].into())).unwrap();
         assert_eq!(socket.read().unwrap(), Message::Pong(vec![29].into()));
         next.recv_timeout(Duration::from_secs(10)).unwrap();
         send_event(
             &mut socket,
-            json!({"type":"pairing_removed","version":1,"pairingId":"1","senderId":"sender-2"}),
+            json!({"type":"pairing_removed","version":2,"pairingId":"1","senderId":"sender-2"}),
         );
         next.recv_timeout(Duration::from_secs(10)).unwrap();
         send_event(
             &mut socket,
-            json!({"type":"device_revoked","version":1,"receiverId":"receiver-1"}),
+            json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
         );
         assert_peer_left(&mut socket);
     });

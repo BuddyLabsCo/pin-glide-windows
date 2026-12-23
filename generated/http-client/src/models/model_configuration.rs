@@ -13,51 +13,23 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelConfiguration {
-    /// Workspace-specific OpenAI-compatible base URL the Sender appends /chat/completions to
     #[serde(rename = "baseUrl")]
     pub base_url: String,
-    /// Inference settings the Sender sends to the provider unchanged
-    #[serde(rename = "inference")]
-    pub inference: Box<models::ModelInference>,
-    /// The only model provider the adopted profile permits
+    #[serde(rename = "model")]
+    pub model: String,
     #[serde(rename = "provider")]
-    pub provider: Provider,
-    /// The adopted provider region; the service never switches it implicitly
+    pub provider: String,
     #[serde(rename = "region")]
-    pub region: Region,
+    pub region: String,
 }
 
 impl ModelConfiguration {
-    pub fn new(base_url: String, inference: models::ModelInference, provider: Provider, region: Region) -> ModelConfiguration {
+    pub fn new(base_url: String, model: String, provider: String, region: String) -> ModelConfiguration {
         ModelConfiguration {
             base_url,
-            inference: Box::new(inference),
+            model,
             provider,
             region,
         }
-    }
-}
-/// The only model provider the adopted profile permits
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-pub enum Provider {
-    #[serde(rename = "bailian")]
-    Bailian,
-}
-
-impl Default for Provider {
-    fn default() -> Provider {
-        Self::Bailian
-    }
-}
-/// The adopted provider region; the service never switches it implicitly
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-pub enum Region {
-    #[serde(rename = "cn-beijing")]
-    CnBeijing,
-}
-
-impl Default for Region {
-    fn default() -> Region {
-        Self::CnBeijing
     }
 }

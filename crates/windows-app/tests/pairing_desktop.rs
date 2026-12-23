@@ -395,7 +395,7 @@ fn issue_sessions(
                     send_event(
                         &mut socket,
                         json!({
-                                    "version":1, "type":"pairing_relay", "sessionId":session_id,
+                                    "version":2, "type":"pairing_relay", "sessionId":session_id,
                                     "side":"sender", "payload":"invalid",
                         }),
                     );
@@ -471,7 +471,7 @@ fn issue_credential(
         let mut upgrade = BufReader::new(connection);
         assert_eq!(
             read_request_parts(&mut upgrade).0,
-            "GET /v1/receiver/events HTTP/1.1\r\n"
+            "GET /v2/receiver/events HTTP/1.1\r\n"
         );
         write_response(
             upgrade.get_mut(),
@@ -492,7 +492,7 @@ fn assert_redeem(connection: &mut BufReader<Connection>, session_id: &str, attem
     let (request, headers, body) = read_request_parts(connection);
     assert_eq!(
         request,
-        format!("POST /v1/pairing-sessions/{session_id}/receiver-token HTTP/1.1\r\n")
+        format!("POST /v2/pairing-sessions/{session_id}/receiver-token HTTP/1.1\r\n")
     );
     assert_bearer(&headers);
     let body: Value = serde_json::from_slice(&body).unwrap();

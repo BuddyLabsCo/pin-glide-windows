@@ -18,7 +18,7 @@ use crate::{SmsWindow, platform, service::PopupSource};
 
 mod delivery;
 pub(super) use delivery::close_invalid;
-pub(crate) use delivery::receive;
+pub(crate) use delivery::{receive, show_original};
 mod expiry;
 #[cfg(test)]
 mod tests;

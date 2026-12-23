@@ -12,24 +12,28 @@ use crate::models;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WeChatLoginRequest {
-    /// Client-supplied device name; trimmed before validating 1 to 64 Unicode characters; required on both creation and restoration
+pub struct LoginCompleteRequest {
+    /// Context ID issued by login initialization
+    #[serde(rename = "contextId")]
+    pub context_id: String,
+    /// Device name, trimmed and validated as 1 to 64 Unicode characters
     #[serde(rename = "deviceName")]
     pub device_name: String,
-    /// Saved Sender ID to restore; omit it to register this installation as a new Sender
+    /// Signed Casdoor ID token for the login context
+    #[serde(rename = "idToken")]
+    pub id_token: String,
+    /// Saved Sender ID. Omit to register a new installation.
     #[serde(rename = "senderId", skip_serializing_if = "Option::is_none")]
     pub sender_id: Option<String>,
-    /// Fresh single-use WeChat authorization code obtained by the Android client
-    #[serde(rename = "wechatCode")]
-    pub wechat_code: String,
 }
 
-impl WeChatLoginRequest {
-    pub fn new(device_name: String, wechat_code: String) -> WeChatLoginRequest {
-        WeChatLoginRequest {
+impl LoginCompleteRequest {
+    pub fn new(context_id: String, device_name: String, id_token: String) -> LoginCompleteRequest {
+        LoginCompleteRequest {
+            context_id,
             device_name,
+            id_token,
             sender_id: None,
-            wechat_code,
         }
     }
 }

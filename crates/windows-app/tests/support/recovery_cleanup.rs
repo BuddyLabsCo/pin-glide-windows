@@ -10,7 +10,7 @@ const KEY: [u8; 32] = [11; 32];
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
-fn mismatched_sender_does_not_remove_the_pairing_or_its_current_code() {
+fn mismatched_sender_preserves_the_pairing_across_reconnect() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("registration.json");
     let original = registration();
@@ -20,41 +20,36 @@ fn mismatched_sender_does_not_remove_the_pairing_or_its_current_code() {
     let server = thread::spawn(move || {
         let tls = acceptor();
         let mut socket = accept_delivery(accept(&tls, &listener));
-        send_code(&mut socket, "123456", 1);
+        send_sms(&mut socket, "first", 1);
         proceed_received.recv_timeout(LIMIT).unwrap();
         send_event(
             &mut socket,
-            json!({"type":"pairing_removed","version":1,"pairingId":"pairing-1","senderId":"other-sender"}),
+            json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"other-sender"}),
         );
         assert!(
             matches!(socket.read().unwrap(), Message::Close(Some(frame)) if frame.code == CloseCode::Protocol)
         );
         proceed_received.recv_timeout(LIMIT).unwrap();
         let mut next = accept_delivery(accept(&tls, &listener));
-        send_code(&mut next, "654321", 2);
+        send_sms(&mut next, "second", 2);
     });
-    let operation = PairingOperation::start_with_registration(
+    let (send, messages) = mpsc::channel();
+    let operation = PairingOperation::start_receiving_with_registration(
         move || Some(service),
-        || {},
         path.clone(),
-        PairingStart::Registered,
+        move |message| send.send(message.body).unwrap(),
     );
-    let current = |expected| {
-        operation
-            .latest_otp()
-            .is_some_and(|otp| otp.as_str() == expected)
-    };
-    wait_for(|| current("123456"), "the first code was authenticated");
+    assert_eq!(messages.recv_timeout(LIMIT).unwrap(), "first");
     proceed.send(()).unwrap();
     wait_for(
         || operation.delivery_status() == DeliveryStatus::Protocol,
         "conflicting Sender identity triggers a protocol close",
     );
-    assert!(current("123456"));
+    assert!(operation.latest_otp().is_none());
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     assert!(!path.with_extension("cleanup.json").exists());
     proceed.send(()).unwrap();
-    wait_for(|| current("654321"), "the Pairing can still deliver");
+    assert_eq!(messages.recv_timeout(LIMIT).unwrap(), "second");
     server.join().unwrap();
     operation.shutdown();
 }
@@ -77,12 +72,12 @@ fn immediate_shutdown_journals_revocation_before_the_previous_cleanup_can_retry(
         let mut socket = accept_delivery(accept(&acceptor(), &listener));
         send_event(
             &mut socket,
-            json!({"type":"pairing_removed","version":1,"pairingId":"pairing-1","senderId":"sender-1"}),
+            json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}),
         );
         revoking.recv_timeout(LIMIT).unwrap();
         send_event(
             &mut socket,
-            json!({"type":"device_revoked","version":1,"receiverId":"receiver-1"}),
+            json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
         );
         assert_peer_left(&mut socket);
     });
@@ -155,18 +150,21 @@ fn registration() -> String {
     }).to_string()
 }
 
-fn send_code(socket: &mut Socket, code: &str, sequence: u8) {
+fn send_sms(socket: &mut Socket, body: &str, sequence: u8) {
     send_authenticated_delivery(
         socket,
         "pairing-1",
         "sender-1",
         &KEY,
-        (code, sequence),
+        (body, sequence),
         json!({
-            "type":"verification_message", "smsText":"Synthetic SMS", "otp":code,
+            "type":"verification_message", "smsText":body,
         }),
     );
     let receipt: serde_json::Value =
         serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(receipt["messageId"], code);
+    assert_eq!(
+        receipt,
+        json!({"type":"receipt", "version":2, "senderId":"sender-1", "messageId":body})
+    );
 }

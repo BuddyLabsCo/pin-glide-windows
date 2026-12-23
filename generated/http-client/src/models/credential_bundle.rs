@@ -22,10 +22,10 @@ pub struct CredentialBundle {
     /// Sender registration ID (deviceId); save it to restore this installation
     #[serde(rename = "senderId")]
     pub sender_id: String,
-    /// Upload and model-credential access sent in the Authorization header, valid for three hours
+    /// Message upload and result access sent in the Authorization header, valid for three hours
     #[serde(rename = "uploader")]
     pub uploader: Box<models::IssuedCredential>,
-    /// Management credential sent in the Authorization header, valid for three hours
+    /// Management access sent in the Authorization header, valid for three hours
     #[serde(rename = "userSession")]
     pub user_session: Box<models::IssuedCredential>,
 }

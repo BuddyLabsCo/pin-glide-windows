@@ -6,9 +6,13 @@ and [UI decision][ui].
 
 ## 1. Runtime shape
 
-One Cargo workspace and one app process per Windows user. `windows-app` owns
-the Slint event loop and Windows integration. `receiver-core` owns Receiver
-logic and runs on its own in Linux CI.
+One Cargo workspace and one app process per Windows user. The process starts
+one `receiver-core` before entering the Slint loop. Core owns its private
+runtime and queues portable state and original SMS events. The Windows host
+drains the queue on the Slint thread. Closing a window, activating the tray
+instance or retrying the UI loop reuses the running Core and its operations.
+Exit stops commands, clears queued events, cancels work and joins the workers
+before releasing the runtime. The host waits for accepted cleanup intents.
 
 ## 2. Repository layout
 
@@ -16,6 +20,8 @@ logic and runs on its own in Linux CI.
 crates/
 ├── receiver-core/src/
 │   ├── lib.rs          # Public core interface
+│   ├── process.rs      # Runtime, commands, snapshots, events and shutdown
+│   ├── storage.rs      # Per-user storage capabilities and atomic JSON writes
 │   ├── pairing/        # Pairing state, QR payload and key confirmation
 │   └── delivery/       # Decryption, message validation and latest OTP
 └── windows-app/
@@ -44,9 +50,13 @@ within 500 lines.
 
 ## 3. Module rules
 
-- `windows-app` depends on `receiver-core`. Only `service/` consumes generated
-  DTOs. Core interfaces use portable types and take no Slint, Windows, transport,
-  or generated crate dependencies. Cargo metadata checks crate dependencies.
+- `windows-app` depends on `receiver-core`. Core can use the portable Service
+  libraries and the two generated clients internally. Its public boundary
+  uses portable Rust types. Cargo metadata checks the allowed dependencies
+  and generated crate paths, including renamed and target-specific edges.
+  For this first path the Windows Service and registration adapters still
+  drive Pairing, connection management and protected registration on behalf
+  of Core. See the [Core decision][core] and [host decision][host].
 - Core `pairing/` owns provisional and active keys and the transitions from
   `credential_ready` to `credential_issued`. The first delivery WSS upgrade
   completes enrollment. The service adapter uses R for add-Sender creation and
@@ -73,19 +83,27 @@ within 500 lines.
   released deliveries before authenticating later arrivals for the same Pairing.
   The tray tooltip shows Ready only while connected
   with at least one active Pairing.
-  Core `delivery/` selects the key by Pairing ID and orders OTPs by `receivedAt`
-  with arrival time as fallback and arrival order as the tiebreaker. An empty
-  OTP still allows the full SMS popup and leaves the latest OTP alone.
+  Core `delivery/` authenticates ordinary and Test messages using the same
+  Pairing key. A `verification_message` requires string `smsText`. Ignore any
+  Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
+  arrival time and the unlocked session epoch, if any. Preserve a usable UTC
+  `receivedAt` or fall back to arrival time. A targeted original event carries
+  this metadata, the text and the local Sender name. The popup initially
+  displays only the original. Only an independent nonempty result can update
+  the latest OTP, ordered by source time and then arrival sequence.
 - Slint renders state and emits actions. Rust owns popup copy and shortcut
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.
   A Windows lock clears visible SMS popups and invalidates pending display
-  callbacks. Delivery still updates the latest OTP while locked.
+  callbacks. A locked arrival still receives a Receipt and authentication.
+  Ordinary snapshots exclude message content, OTPs, keys and credentials.
 
 ## 4. Persistent state
 
-- Store settings and Receiver registration in separate versioned files under
-  per-user Local AppData. Use current-user DPAPI for credentials and keys.
+- Store settings and Receiver registration in separate versioned files.
+  Windows supplies the Local AppData directory and current-user DPAPI
+  operations at startup. Core supplies the shared staging, flush and atomic
+  replacement helpers. Windows owns preference edits and rollback.
   Commit key references and protected blobs together.
 - Use one writer. Stage and flush the new file before replacing the current
   one. Keep the previous committed data on failure. Read supported older
@@ -140,8 +158,8 @@ within 500 lines.
 | `generated/http-client/` | `openapi.yaml`, OpenAPI Generator `7.27.0`, async `reqwest` with `native-tls` |
 | `generated/wss-models/` | `asyncapi.yaml`, AsyncAPI Parser `3.6.6`, named payloads passed to Modelina `5.10.1` |
 
-Use both [Service `v1.0.2` assets][service] from commit
-`fb134954164acfc360816c36beeaec04863958ab`. The tag, commit, asset hashes,
+Use both [Service `v1.0.4` assets][service] from commit
+`a6a2426ffca2fcd00aea67595373195da9e5946c`. The tag, commit, asset hashes,
 and generator versions live in `scripts/contracts/service.lock.json`.
 With Node, Java, and authenticated GitHub CLI available, run
 `npm ci --prefix scripts/contracts --ignore-scripts` and
@@ -149,8 +167,10 @@ With Node, Java, and authenticated GitHub CLI available, run
 crates against a clean regeneration. Use `--write` to update the crates and
 commit them with the workspace lockfile. CI runs the same drift check.
 
-The app owns WebSocket transport and checks message type and version. Preserve
-optional wire fields and the required empty-OTP value. The Service adapter
+The Service adapter uses `/v2` routes and negotiates `pin-glide.v2` for both
+Pairing and Receiver events. Check application frame type and version 2 in
+both directions. The QR and encryption profiles remain at version 1.
+Preserve optional wire fields. The Service adapter
 creates `new_receiver` sessions using the installation's HTTPS origin and
 native certificate and hostname verification. The explicit compile-time Cargo
 feature `development-transport` additionally permits HTTP origins and WS
@@ -162,7 +182,7 @@ Unsigned packaging does not enable development transport by itself.
 
 Place Rust unit tests next to their modules. Put integration tests and
 synthetic fixtures in the owning crate's `tests/` directory. Cover pairing
-transitions, receipt ordering, empty OTP, and storage upgrades at their
+transitions, Receipt ordering, original-only messages and storage upgrades at their
 interfaces. Keep quality gate script tests in `scripts/quality/*.test.mjs`.
 Keep the Windows installer lifecycle test with its NSIS source in
 `packaging/windows/`. See [Windows Receiver distribution](packaging/windows/README.md)
@@ -178,7 +198,8 @@ for its invocation and the packaged Receiver's interactive first-use test.
 | `node scripts/quality/check.mjs source` | Rust and Slint formatting and handwritten file size |
 | `node scripts/quality/check.mjs dependencies` | Workspace dependency direction |
 | `node scripts/quality/check.mjs lint` | Windows x64 MSVC Clippy with warnings denied |
-| `node scripts/quality/check.mjs core` | Portable core lint and tests |
+| `node scripts/quality/check.mjs core` | Standalone Core compilation and Clippy |
+| `cargo test --locked -p receiver-core` | Core tests, including a temporary directory and substitute protection |
 | `node scripts/quality/check.mjs build` | Windows x64 MSVC Debug link |
 | `node scripts/quality/check.mjs release` | Windows x64 MSVC Release link |
 | `node scripts/quality/check.mjs advisories` | RustSec advisories |
@@ -223,14 +244,17 @@ explicit exception to the documentation-only rule because Receiver tests
 include its contents at compile time. Packaging Markdown has no build
 consumers. The production publication helper supplies `releaseIdentity`
 to the release-proposal tests, so its changes select both test groups.
-Service contracts uses the same complete Git comparison on
-`scripts/contracts/**`, `generated/**`, `Cargo.lock`, and its workflow.
-CI calls the reusable contracts workflow only when selected, avoiding
-GitHub's native changed-file filter limit. A selected contracts check
-still runs after unrelated Format failures, but not on cancellation or
-the weekly advisory schedule.
+The four required job names are `Format`, `Portable core`, `Windows` and
+`Service contracts`. Portable core compiles and lints Core on Ubuntu.
+Service contracts runs directly in `ci.yml` on Ubuntu and uses the same
+complete Git comparison on `scripts/contracts/**`, `generated/**`,
+`Cargo.lock` and `.github/workflows/ci.yml`. Its job condition skips
+unrelated changes, cancellation and the weekly advisory schedule. A selected
+regeneration still runs after an unrelated later Format failure. Before
+merging, check the reported names and conclusions for both selected and
+skipped paths and verify that regeneration failure blocks merging.
 
-Windows runs Clippy, Debug linking, default and development-transport tests
+Windows runs Core tests, Clippy, Debug linking, default and development-transport tests
 on one runner and in a single Cargo target directory. Main also links
 Release unless the packaging checks already link the production-mode
 Receiver. Packaging uses a synthetic HTTPS origin, unsigned
@@ -271,4 +295,6 @@ to enable live pairing. Use the same origin in the Sender build.
 [functional]: https://github.com/BuddyLabsCo/pin-glide-windows/issues/2#issuecomment-6875824783
 [time]: https://github.com/BuddyLabsCo/pin-glide-windows/issues/2#issuecomment-6879752448
 [ui]: https://github.com/BuddyLabsCo/pin-glide-windows/issues/3#issuecomment-7076999601
-[service]: https://github.com/BuddyLabsCo/pin-glide-service/releases/tag/v1.0.2
+[service]: https://github.com/BuddyLabsCo/pin-glide-service/releases/tag/v1.0.4
+[core]: https://github.com/BuddyLabsCo/pin-glide-windows/issues/57#issuecomment-7934078026
+[host]: https://github.com/BuddyLabsCo/pin-glide-windows/issues/59#issuecomment-7937429348

@@ -13,7 +13,7 @@ export function classifyChanges(paths) {
     packaging,
     release: quality || matches(/^scripts\/release\/|^\.github\/workflows\/auto-release-pr\.yml$|^packaging\/windows\/production-publication\.mjs$/),
     advisories: dependency || quality || matches(/^deny\.toml$/),
-    contracts: matches(/^scripts\/contracts\/|^generated\/|^Cargo\.lock$|^\.github\/workflows\/contracts\.yml$/),
+    contracts: matches(/^scripts\/contracts\/|^generated\/|^Cargo\.lock$|^\.github\/workflows\/ci\.yml$/),
   };
 }
 

@@ -66,7 +66,7 @@ test("packaging inputs and shared build configuration require the real installer
   }
   for (const path of ["scripts/quality/check.mjs", ".github/workflows/ci.yml", ".github/actions/quality/action.yml"]) {
     assert.deepEqual(classifyChanges([path]), {
-      windows: true, packaging: true, release: true, advisories: true, contracts: false,
+      windows: true, packaging: true, release: true, advisories: true, contracts: path === ".github/workflows/ci.yml",
     }, path);
   }
 });
@@ -75,17 +75,23 @@ test("advisory policy and contract tooling need no Windows compilation", () => {
   assert.deepEqual(classifyChanges(["deny.toml"]), {
     windows: false, packaging: false, release: false, advisories: true, contracts: false,
   });
-  for (const path of ["scripts/contracts/service.lock.json", ".github/workflows/contracts.yml"]) {
-    assert.deepEqual(classifyChanges([path]), {
-      windows: false, packaging: false, release: false, advisories: false, contracts: true,
-    }, path);
-  }
+  assert.deepEqual(classifyChanges(["scripts/contracts/service.lock.json"]), {
+    windows: false, packaging: false, release: false, advisories: false, contracts: true,
+  });
 });
 
 test("selected contract checks survive Format failures but not cancellation or scheduled runs", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const required = Array.from(workflow.matchAll(/^    name: (.+)$/gm), (match) => match[1]);
+  assert.deepEqual(required.sort(), ["Format", "Portable core", "Service contracts", "Windows"]);
+  const windows = workflow.slice(workflow.indexOf("  build:"));
+  assert.match(windows, /run: cargo test --locked -p receiver-core/);
   const job = workflow.match(/^  contracts:\r?\n(?:    .*\r?\n)+/m)?.[0];
   assert.ok(job, "Missing Service contracts job");
+  assert.match(job, /^    name: Service contracts$/m);
+  assert.match(job, /^    runs-on: ubuntu-latest$/m);
+  assert.match(job, /run: node scripts\/contracts\/generate\.mjs --check/);
+  assert.doesNotMatch(job, /^    uses:/m);
   assert.match(job, /^    if: \$\{\{ !cancelled\(\) && github\.event_name != 'schedule' && needs\.quality\.outputs\.contracts == 'true' \}\}$/m);
 });
 

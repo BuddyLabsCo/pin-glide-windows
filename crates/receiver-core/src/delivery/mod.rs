@@ -1,14 +1,75 @@
-use std::{collections::HashSet, time::SystemTime};
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::SystemTime,
+};
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, ext::SystemTimeExt, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
 
 pub struct Arrival {
     pub time: SystemTime,
     pub order: u64,
+    pub unlocked_epoch: Option<u64>,
+}
+
+impl Arrival {
+    pub fn capture(unlocked_epoch: Option<u64>) -> Self {
+        static ORDER: AtomicU64 = AtomicU64::new(0);
+        Self {
+            time: SystemTime::now(),
+            order: ORDER.fetch_add(1, Ordering::Relaxed),
+            unlocked_epoch,
+        }
+    }
+}
+
+pub struct Original {
+    pub arrival: Arrival,
+    pub source_time: SystemTime,
+    pub pairing_id: String,
+    pub body: String,
+}
+
+pub struct ReceivedSms {
+    pub original: Original,
+    pub sender_name: String,
+    pub source: PopupSource,
+}
+
+pub struct PopupSource {
+    pairing_id: String,
+    inbox: Weak<Mutex<Inbox>>,
+}
+
+impl PopupSource {
+    pub fn is_active(&self) -> bool {
+        self.inbox.upgrade().is_some_and(|inbox| {
+            inbox
+                .lock()
+                .is_ok_and(|inbox| inbox.accepts(&self.pairing_id))
+        })
+    }
+}
+
+impl Original {
+    pub fn from_sender(self, sender_name: String, inbox: &Arc<Mutex<Inbox>>) -> ReceivedSms {
+        let source = PopupSource {
+            pairing_id: self.pairing_id.clone(),
+            inbox: Arc::downgrade(inbox),
+        };
+        ReceivedSms {
+            original: self,
+            sender_name,
+            source,
+        }
+    }
 }
 
 pub struct Envelope<'a> {
@@ -21,6 +82,15 @@ pub struct Envelope<'a> {
 pub struct Sms {
     pub body: String,
     pub otp: String,
+}
+
+impl From<Original> for Sms {
+    fn from(original: Original) -> Self {
+        Self {
+            body: original.body,
+            otp: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,7 +119,6 @@ pub struct Inbox {
 enum Plaintext {
     VerificationMessage {
         sms_text: String,
-        otp: String,
         received_at: Option<serde_json::Value>,
     },
 }
@@ -60,7 +129,7 @@ impl Inbox {
         arrival: Arrival,
         envelope: Envelope<'_>,
         key_for_pairing: impl FnOnce(&str) -> Option<Zeroizing<[u8; 32]>>,
-    ) -> Result<Sms, ReceiveError> {
+    ) -> Result<Original, ReceiveError> {
         if envelope.crypto_version != 1 {
             return Err(ReceiveError::UnsupportedCrypto);
         }
@@ -79,24 +148,34 @@ impl Inbox {
         );
         let Plaintext::VerificationMessage {
             sms_text,
-            otp,
             received_at,
         } = serde_json::from_slice(&plaintext).map_err(|_| ReceiveError::InvalidPlaintext)?;
-        let effective_time = received_at
+        let source_time = received_at
             .as_ref()
             .and_then(serde_json::Value::as_str)
             .and_then(|stamp| OffsetDateTime::parse(stamp, &Rfc3339).ok())
             .filter(|stamp| stamp.offset().is_utc())
-            .map_or(arrival.time, SystemTime::from);
-        let order = (effective_time, arrival.order);
-        if !otp.is_empty() && self.latest_order.is_none_or(|latest| order > latest) {
-            self.latest_order = Some(order);
-            self.latest = Some((envelope.pairing_id.into(), Zeroizing::new(otp.clone())));
-        }
-        Ok(Sms {
+            .and_then(|stamp| {
+                SystemTime::UNIX_EPOCH.checked_add_signed(stamp - OffsetDateTime::UNIX_EPOCH)
+            })
+            .unwrap_or(arrival.time);
+        Ok(Original {
+            arrival,
+            source_time,
+            pairing_id: envelope.pairing_id.into(),
             body: sms_text,
-            otp,
         })
+    }
+
+    pub fn record_code(&mut self, original: &Original, code: &str) {
+        let order = (original.source_time, original.arrival.order);
+        if !code.is_empty()
+            && self.accepts(&original.pairing_id)
+            && self.latest_order.is_none_or(|latest| order > latest)
+        {
+            self.latest_order = Some(order);
+            self.latest = Some((original.pairing_id.clone(), Zeroizing::new(code.to_owned())));
+        }
     }
 
     pub fn latest(&self) -> Option<&str> {

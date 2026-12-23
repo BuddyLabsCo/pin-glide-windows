@@ -7,7 +7,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, value::RawValue};
 
-use super::{WRITER, stage_json, windows};
+use receiver_core::storage::stage_json;
+
+use super::{WRITER, windows};
 
 #[cfg(test)]
 mod tests;

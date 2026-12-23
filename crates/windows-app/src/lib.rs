@@ -1,5 +1,7 @@
 pub mod service;
 mod storage;
+#[cfg(windows)]
+pub use storage::platform_storage;
 
 #[cfg(windows)]
 slint::include_modules!();
@@ -10,6 +12,8 @@ mod application;
 mod platform;
 #[cfg(windows)]
 mod test_environment;
+#[cfg(all(windows, debug_assertions))]
+pub use test_environment::set_next_test_code;
 #[cfg(windows)]
 pub mod ui;
 #[cfg(all(windows, debug_assertions))]

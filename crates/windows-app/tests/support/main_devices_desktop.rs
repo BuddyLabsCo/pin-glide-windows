@@ -252,13 +252,12 @@ fn send_rename_sms(socket: &mut Socket) {
         json!({
             "type":"verification_message",
             "smsText":"【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。",
-            "otp":"482913",
         }),
     );
     let receipt = socket.read().unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(receipt.to_text().unwrap()).unwrap(),
-        json!({"type":"receipt", "version":1, "senderId":NAMES[0], "messageId":"after-rename"}),
+        json!({"type":"receipt", "version":2, "senderId":NAMES[0], "messageId":"after-rename"}),
     );
 }
 

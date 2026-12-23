@@ -1,10 +1,10 @@
 {
   "repository": "BuddyLabsCo/pin-glide-service",
-  "tag": "v1.0.2",
-  "commit": "fb134954164acfc360816c36beeaec04863958ab",
+  "tag": "v1.0.4",
+  "commit": "a6a2426ffca2fcd00aea67595373195da9e5946c",
   "assets": {
-    "openapi.yaml": "238d7f568370daf23250b38ea762d9d1dd8d299a457f1e51932ee85cf2943d19",
-    "asyncapi.yaml": "ce5ac6ddc9cdd8a8a76fafc9e04c20830fc914b6c77a7882c4f3d9ede162a5d3"
+    "openapi.yaml": "f2cd2078237ad0fb2f2fc73d7f83a0418fd94845247607a8f717697671577652",
+    "asyncapi.yaml": "4eb7159441d01cc7fb5c4815fe77f030ce8b3dcbacdfc955b93be065c3bdf23f"
   },
   "generators": {
     "openapi": {

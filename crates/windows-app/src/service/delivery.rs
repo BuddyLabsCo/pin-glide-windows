@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use pin_glide_wss::{Delivery, DeviceRevoked, PairingRemoved, Receipt};
-use receiver_core::delivery::{Arrival, Envelope, Inbox, Sms};
+use receiver_core::delivery::{Arrival, Envelope, Inbox, Original};
 use serde::Deserialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc, watch};
 use tokio_tungstenite::tungstenite::Utf8Bytes;
@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::Utf8Bytes;
 use super::{
     DeliveryStatus, Service,
     pairing_events::{PairingEventError, Socket},
-    pairing_operation::{ProgressUpdates, SmsReceiver},
+    pairing_operation::ProgressUpdates,
     reconnect::Connectivity,
 };
 
@@ -19,34 +19,6 @@ use crate::storage::{Cleanup, DeliveryRejection, PairingSenders, RegistrationSto
 mod tests;
 mod transport;
 use transport::Transport;
-
-pub(crate) struct ReceivedSms {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub sms: Sms,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub sender_name: String,
-    #[cfg(windows)]
-    pub epoch: u64,
-    #[cfg(windows)]
-    pub source: PopupSource,
-}
-
-#[cfg(windows)]
-pub(crate) struct PopupSource {
-    pairing_id: String,
-    inbox: std::sync::Weak<std::sync::Mutex<Inbox>>,
-}
-
-#[cfg(windows)]
-impl PopupSource {
-    pub(crate) fn is_active(&self) -> bool {
-        self.inbox.upgrade().is_some_and(|inbox| {
-            inbox
-                .lock()
-                .is_ok_and(|inbox| inbox.accepts(&self.pairing_id))
-        })
-    }
-}
 
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 const HEARTBEAT_LIMIT: Duration = Duration::from_secs(20);
@@ -63,8 +35,6 @@ pub(super) struct IncomingDelivery {
     text: Utf8Bytes,
     arrival: Arrival,
     hold_capacity: Option<OwnedSemaphorePermit>,
-    #[cfg(windows)]
-    epoch: Option<u64>,
 }
 
 pub(super) struct QueuedDelivery {
@@ -211,7 +181,7 @@ pub(super) struct DeliveryConnection {
 impl DeliveryConnection {
     pub(super) async fn open(service: &Service, token: &str) -> Result<Self, PairingEventError> {
         service
-            .websocket("/v1/receiver/events", token)
+            .websocket("/v2/receiver/events", token)
             .await
             .map(|socket| Self { socket })
     }
@@ -220,11 +190,10 @@ impl DeliveryConnection {
         self,
         updates: &ProgressUpdates,
         state: &mut watch::Receiver<Connectivity>,
-        order: &mut u64,
         authenticate: &DeliveryQueue,
     ) -> ConnectionLoss {
         Transport::new(self.socket, updates, Some(authenticate))
-            .run(state, order, &authenticate.send)
+            .run(state, &authenticate.send)
             .await
     }
 }
@@ -252,32 +221,11 @@ pub(super) fn start_processing(
         let mut held = VecDeque::new();
         let process = |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
             let incoming = queued.incoming;
-            #[cfg(windows)]
-            let source = delivery.as_ref().ok().map(|delivery| PopupSource {
-                pairing_id: delivery.pairing_id.clone(),
-                inbox: Arc::downgrade(&inbox),
-            });
             let result = delivery.and_then(|delivery| {
                 authenticate(&receiver_id, delivery, incoming.arrival, &store, &inbox)
             });
             match result {
-                Ok((sms, sender_name)) => match &notify {
-                    SmsReceiver::Observe(receive) => receive(sms),
-                    SmsReceiver::Popup(notify) => {
-                        #[cfg(windows)]
-                        let Some(epoch) = incoming.epoch else {
-                            return;
-                        };
-                        notify(ReceivedSms {
-                            sms,
-                            sender_name,
-                            #[cfg(windows)]
-                            epoch,
-                            #[cfg(windows)]
-                            source: source.expect("an authenticated Delivery has a Pairing"),
-                        });
-                    }
-                },
+                Ok((original, sender_name)) => notify(original.from_sender(sender_name, &inbox)),
                 Err(category) => {
                     let _ = store.record_delivery_rejection(category);
                 }
@@ -329,7 +277,7 @@ pub(super) fn start_processing(
 }
 
 fn receipt(header: &EventHeader) -> Result<Option<String>, PairingEventError> {
-    if header.version != 1 {
+    if header.version != 2 {
         return Err(PairingEventError::Protocol);
     }
     match header.kind.as_str() {
@@ -341,7 +289,7 @@ fn receipt(header: &EventHeader) -> Result<Option<String>, PairingEventError> {
         sender_id: correlation(header.sender_id.as_deref())?.into(),
         message_id: correlation(header.message_id.as_deref())?.into(),
         reserved_type: "receipt".into(),
-        version: 1,
+        version: 2,
     };
     serde_json::to_string(&receipt)
         .map(Some)
@@ -354,7 +302,7 @@ fn authenticate(
     arrival: Arrival,
     store: &RegistrationStore,
     inbox: &std::sync::Mutex<Inbox>,
-) -> Result<(Sms, String), DeliveryRejection> {
+) -> Result<(Original, String), DeliveryRejection> {
     let target = store.delivery_target(receiver_id, &delivery.pairing_id, &delivery.sender_id);
     let (key, sender_name) = target.map_or_else(
         || (None, String::new()),
@@ -373,8 +321,12 @@ fn authenticate(
         },
         |_| key,
     );
-    let sms = result.map_err(DeliveryRejection::Receive)?;
-    Ok((sms, sender_name))
+    let original = result.map_err(DeliveryRejection::Receive)?;
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(code) = crate::test_environment::take_test_code() {
+        inbox.record_code(&original, code);
+    }
+    Ok((original, sender_name))
 }
 
 fn correlation(value: Option<&str>) -> Result<&str, PairingEventError> {

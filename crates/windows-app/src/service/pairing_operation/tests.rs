@@ -50,7 +50,7 @@ fn script_service(script: Script) -> (Service, std::thread::JoinHandle<()>) {
                     BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
                 assert_eq!(
                     read_request(&mut request),
-                    "DELETE /v1/pairing-sessions/session-1 HTTP/1.1\r\n"
+                    "DELETE /v2/pairing-sessions/session-1 HTTP/1.1\r\n"
                 );
                 received.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -63,7 +63,7 @@ fn script_service(script: Script) -> (Service, std::thread::JoinHandle<()>) {
                 let mut request = BufReader::new(connection);
                 assert_eq!(
                     read_request(&mut request),
-                    "GET /v1/pairing-sessions/session-1/events HTTP/1.1\r\n"
+                    "GET /v2/pairing-sessions/session-1/events HTTP/1.1\r\n"
                 );
                 let body = json!({"code": code, "detail": "test rejection"});
                 write_response(request.get_mut(), status, &body);
@@ -77,7 +77,7 @@ fn accept_creation(connection: impl Read + Write) {
     let mut creation = BufReader::new(connection);
     assert_eq!(
         read_request(&mut creation),
-        "POST /v1/pairing-sessions HTTP/1.1\r\n"
+        "POST /v2/pairing-sessions HTTP/1.1\r\n"
     );
     let created = json!({
         "session": snapshot("awaiting_authorization"),
@@ -118,7 +118,7 @@ pub(crate) fn snapshot(state: &str) -> Value {
 }
 
 fn send_events(connection: impl Read + Write, frames: &mpsc::Receiver<Option<&str>>) {
-    let mut socket = accept_events(connection, "/v1/pairing-sessions/session-1/events");
+    let mut socket = accept_events(connection, "/v2/pairing-sessions/session-1/events");
     for state in frames {
         let Some(state) = state else {
             let _ = socket.close(Some(CloseFrame {
@@ -146,7 +146,7 @@ pub(crate) fn send_state(
         socket,
         json!({
             "type": "pairing_state",
-            "version": 1,
+            "version": 2,
             "session": state,
         }),
     );
@@ -178,9 +178,10 @@ pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receive
         ProgressUpdates {
             snapshot,
             delivery: watch::channel(super::DeliveryStatus::Unregistered).0,
-            notify: || {},
+            notify: std::sync::Arc::new(|| {}),
             inbox: Default::default(),
-            notify_sms: super::SmsReceiver::Popup(drop),
+            notify_sms: std::sync::Arc::new(drop),
+            unlocked_epoch: || Some(0),
             delivery_capacity: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 crate::service::delivery::MAX_PENDING_DELIVERIES,
             )),
@@ -199,7 +200,7 @@ async fn preserves_terminal_state_before_policy_close_and_reports_unexpected_clo
         let (send, frames) = mpsc::channel();
         let (service, server) = script_service(Script::Events(frames));
         let (updates, progress) = progress_channel();
-        let (_stop, stopping) = oneshot::channel();
+        let stopping = std::future::pending::<()>();
         let operation = PairingOperation {
             delivery: updates.delivery.subscribe(),
             progress,
@@ -264,7 +265,7 @@ async fn upgrade_rejection_distinguishes_expiry_from_other_failures() {
     ] {
         let (service, server) = script_service(Script::Rejected(status, code));
         let (updates, progress) = progress_channel();
-        let (_stop, stopping) = oneshot::channel();
+        let stopping = std::future::pending::<()>();
         drive(
             &service,
             &updates,
@@ -286,7 +287,7 @@ async fn the_countdown_reaches_expiry_on_the_operation_deadline() {
     let (send, frames) = mpsc::channel();
     let (service, server) = script_service(Script::Events(frames));
     let (updates, progress) = progress_channel();
-    let (_stop, stopping) = oneshot::channel();
+    let stopping = std::future::pending::<()>();
     let operation = PairingOperation {
         delivery: updates.delivery.subscribe(),
         progress,

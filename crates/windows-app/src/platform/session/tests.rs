@@ -29,10 +29,15 @@ use crate::{
     ui,
 };
 
+static LOCKED: AtomicUsize = AtomicUsize::new(0);
 static QUEUED_POPUPS: AtomicUsize = AtomicUsize::new(0);
 const TOKEN: &str = "fixture-receiver-r";
 
 fn queue_popup(message: ReceivedSms) {
+    if message.original.arrival.unlocked_epoch.is_none() {
+        LOCKED.fetch_add(1, Ordering::Release);
+        return;
+    }
     ui::receive_sms(message);
     QUEUED_POPUPS.fetch_add(1, Ordering::Release);
 }
@@ -56,9 +61,9 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
     let (ack, receipts) = mpsc::channel();
     let server = thread::spawn(move || {
         let stream = acceptor().accept(accept_loopback(&listener)).unwrap();
-        let mut socket = socket::accept_socket(stream, "/v1/receiver/events", TOKEN);
-        while let Ok((sequence, otp)) = messages.recv() {
-            deliver_sms(&mut socket, sequence, otp);
+        let mut socket = socket::accept_socket(stream, "/v2/receiver/events", TOKEN);
+        while let Ok(sequence) = messages.recv() {
+            deliver_sms(&mut socket, sequence);
             ack.send(sequence).unwrap();
         }
     });
@@ -84,7 +89,7 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
             // SAFETY: the test owns the live tray window on the current thread.
             unsafe { SendMessageW(handle as _, message, event as usize, 0) };
         };
-        deliver.send((1, "111111")).unwrap();
+        deliver.send(1).unwrap();
         assert_eq!(receipts.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
         wait_for(
             || QUEUED_POPUPS.load(Ordering::Acquire) == 1,
@@ -95,16 +100,13 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
             assert!(!popup.window().is_visible());
             assert!(popup.get_sms().is_empty() && popup.get_otp().is_empty());
         }
-        deliver.send((2, "222222")).unwrap();
+        deliver.send(2).unwrap();
         assert_eq!(receipts.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
         wait_for(
-            || {
-                operation
-                    .latest_otp()
-                    .is_some_and(|otp| otp.as_str() == "222222")
-            },
-            "locked delivery did not update the latest OTP",
+            || LOCKED.load(Ordering::Acquire) == 1,
+            "locked delivery did not authenticate",
         );
+        assert!(operation.latest_otp().is_none());
         assert_eq!(QUEUED_POPUPS.load(Ordering::Acquire), 1);
         signal(WM_POWERBROADCAST, PBT_APMSUSPEND);
         signal(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
@@ -113,7 +115,7 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
         assert!(!first.window().is_visible() && !second.window().is_visible());
         next_gui_turn().await;
         assert_eq!(ui::popup_count(), 0, "queued SMS reappeared after unlock");
-        deliver.send((3, "333333")).unwrap();
+        deliver.send(3).unwrap();
         assert_eq!(receipts.recv_timeout(Duration::from_secs(5)).unwrap(), 3);
         wait_for(
             || QUEUED_POPUPS.load(Ordering::Acquire) == 2,
@@ -147,15 +149,11 @@ fn registration(directory: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-fn deliver_sms(
-    socket: &mut WebSocket<native_tls::TlsStream<std::net::TcpStream>>,
-    sequence: u8,
-    otp: &str,
-) {
+fn deliver_sms(socket: &mut WebSocket<native_tls::TlsStream<std::net::TcpStream>>, sequence: u8) {
     let nonce = [sequence; 12];
     let cipher = Aes256Gcm::new_from_slice(b"abcdefghijklmnopqrstuvwxyz123456").unwrap();
     let sms = json!({
-        "type": "verification_message", "smsText": "Synthetic SMS from the Service", "otp": otp,
+        "type": "verification_message", "smsText": "Synthetic SMS from the Service",
     });
     let ciphertext = cipher
         .encrypt(&Nonce::from(nonce), sms.to_string().as_bytes())
@@ -164,7 +162,7 @@ fn deliver_sms(
     socket
         .send(Message::text(
             json!({
-                "version":1, "type":"delivery", "cryptoVersion":1, "nonce":STANDARD.encode(nonce),
+                "version":2, "type":"delivery", "cryptoVersion":1, "nonce":STANDARD.encode(nonce),
                 "ciphertext":STANDARD.encode(ciphertext), "messageId":message_id,
                 "receiverId":"receiver-1", "pairingId":"pairing-1", "senderId":"sender-1",
             })
@@ -181,7 +179,7 @@ fn deliver_sms(
     assert_eq!(
         receipt,
         json!({
-            "version":1,"type":"receipt","senderId":"sender-1","messageId":message_id,
+            "version":2,"type":"receipt","senderId":"sender-1","messageId":message_id,
         })
     );
 }

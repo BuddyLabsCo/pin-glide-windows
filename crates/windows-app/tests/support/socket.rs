@@ -42,10 +42,10 @@ pub fn accept_socket<Stream: Read + Write>(
             request.headers()["authorization"],
             format!("Bearer {token}")
         );
-        assert_eq!(request.headers()["sec-websocket-protocol"], "pin-glide.v1");
+        assert_eq!(request.headers()["sec-websocket-protocol"], "pin-glide.v2");
         response
             .headers_mut()
-            .insert("sec-websocket-protocol", "pin-glide.v1".parse().unwrap());
+            .insert("sec-websocket-protocol", "pin-glide.v2".parse().unwrap());
         Ok(response)
     });
     socket.unwrap()

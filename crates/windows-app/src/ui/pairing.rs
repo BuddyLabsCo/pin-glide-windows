@@ -154,9 +154,9 @@ fn create_view(
     let previous = PAIRING.with_borrow_mut(|pairing| {
         let mut view = View {
             window: window.clone_strong(),
-            operation: start(notify_progress, PairingStart::ResumePending),
+            operation: start(super::notify_progress, PairingStart::ResumePending),
             rendered_code: None,
-            start: Box::new(move || start(notify_progress, PairingStart::Fresh)),
+            start: Box::new(move || start(super::notify_progress, PairingStart::Fresh)),
             named: false,
         };
         view.render();
@@ -244,19 +244,7 @@ pub(super) fn shutdown() {
 }
 
 fn start_operation(notify: fn(), start: PairingStart) -> PairingOperation {
-    PairingOperation::start_receiving(operation_service(), notify, start, super::sms::receive)
-}
-
-fn operation_service() -> impl FnOnce() -> Option<Service> + Send {
-    #[cfg(test)]
-    let fixture = tests::connect();
-    move || {
-        #[cfg(test)]
-        if fixture.is_some() {
-            return fixture;
-        }
-        connect_service()
-    }
+    PairingOperation::start_receiving(connect_service, notify, start, super::sms::receive)
 }
 
 pub(crate) fn connect_service() -> Option<Service> {
@@ -271,21 +259,19 @@ pub(super) fn latest_otp() -> Option<zeroize::Zeroizing<String>> {
     PAIRING.with_borrow(|view| view.as_ref()?.operation.latest_otp())
 }
 
-pub(super) fn notify_progress() {
-    let _ = slint::invoke_from_event_loop(|| {
-        retire_unavailable();
-        PAIRING.with_borrow_mut(|pairing| {
-            if let Some(view) = pairing {
-                view.render();
-                if !view.window.get_adding_device()
-                    && view.window.get_stage() == PairingStage::Completed
-                {
-                    super::replace_registered(None);
-                }
+pub(crate) fn refresh_progress() {
+    retire_unavailable();
+    PAIRING.with_borrow_mut(|pairing| {
+        if let Some(view) = pairing {
+            view.render();
+            if !view.window.get_adding_device()
+                && view.window.get_stage() == PairingStage::Completed
+            {
+                super::replace_registered(None);
             }
-        });
-        super::refresh_delivery_ui();
+        }
     });
+    super::refresh_delivery_ui();
 }
 
 fn retire_unavailable() {

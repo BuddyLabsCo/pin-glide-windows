@@ -16,20 +16,20 @@ pub struct AuthorizeRequest {
     /// Replacement for the claiming Sender's own alias; omit it to preserve the current alias
     #[serde(rename = "alias", skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
-    /// Fresh QQ authorization; required for recover_receiver when no WeChat proof is sent
-    #[serde(rename = "qqCode", skip_serializing_if = "Option::is_none")]
-    pub qq_code: Option<String>,
-    /// Fresh WeChat authorization; required for recover_receiver when no QQ proof is sent
-    #[serde(rename = "wechatCode", skip_serializing_if = "Option::is_none")]
-    pub wechat_code: Option<String>,
+    /// Owner context bound to the Receiver and Pairing Session, required for recover_receiver
+    #[serde(rename = "contextId", skip_serializing_if = "Option::is_none")]
+    pub context_id: Option<String>,
+    /// Signed Casdoor ID token with the owner nonce and fresh auth_time, required for recover_receiver
+    #[serde(rename = "idToken", skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
 }
 
 impl AuthorizeRequest {
     pub fn new() -> AuthorizeRequest {
         AuthorizeRequest {
             alias: None,
-            qq_code: None,
-            wechat_code: None,
+            context_id: None,
+            id_token: None,
         }
     }
 }

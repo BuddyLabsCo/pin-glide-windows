@@ -13,23 +13,35 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountProfile {
-    /// Internal opaque service Account identifier; not a numeric QQ number or OpenID
-    #[serde(rename = "accountId")]
-    pub account_id: String,
-    /// Cached QQ avatar URL; null when no profile has been cached
-    #[serde(rename = "avatarUrl", deserialize_with = "Option::deserialize")]
-    pub avatar_url: Option<String>,
-    /// Cached QQ nickname; null when no profile has been cached
-    #[serde(rename = "nickname", deserialize_with = "Option::deserialize")]
-    pub nickname: Option<String>,
+    /// Email address
+    #[serde(rename = "email", deserialize_with = "Option::deserialize")]
+    pub email: Option<String>,
+    /// Whether Casdoor has verified the email address
+    #[serde(rename = "email_verified", deserialize_with = "Option::deserialize")]
+    pub email_verified: Option<bool>,
+    /// Display name
+    #[serde(rename = "name", deserialize_with = "Option::deserialize")]
+    pub name: Option<String>,
+    /// Profile picture URL
+    #[serde(rename = "picture", deserialize_with = "Option::deserialize")]
+    pub picture: Option<String>,
+    /// Casdoor username
+    #[serde(rename = "preferred_username", deserialize_with = "Option::deserialize")]
+    pub preferred_username: Option<String>,
+    /// Verified Casdoor subject UUID
+    #[serde(rename = "sub")]
+    pub sub: String,
 }
 
 impl AccountProfile {
-    pub fn new(account_id: String, avatar_url: Option<String>, nickname: Option<String>) -> AccountProfile {
+    pub fn new(email: Option<String>, email_verified: Option<bool>, name: Option<String>, picture: Option<String>, preferred_username: Option<String>, sub: String) -> AccountProfile {
         AccountProfile {
-            account_id,
-            avatar_url,
-            nickname,
+            email,
+            email_verified,
+            name,
+            picture,
+            preferred_username,
+            sub,
         }
     }
 }

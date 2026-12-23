@@ -12,16 +12,16 @@ use crate::models;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ModelOtpProperties {
-    /// The extracted OTP, or null when the message holds none
-    #[serde(rename = "otp")]
-    pub otp: Box<models::ModelOtpField>,
+pub struct ReceiverPairingList {
+    /// Active Pairings for this Receiver, or an empty array when it has none
+    #[serde(rename = "items")]
+    pub items: Vec<models::ReceiverPairing>,
 }
 
-impl ModelOtpProperties {
-    pub fn new(otp: models::ModelOtpField) -> ModelOtpProperties {
-        ModelOtpProperties {
-            otp: Box::new(otp),
+impl ReceiverPairingList {
+    pub fn new(items: Vec<models::ReceiverPairing>) -> ReceiverPairingList {
+        ReceiverPairingList {
+            items,
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "pin-glide-wss"
-version = "1.0.2"
+version = "1.0.4"
 authors = ["AsyncAPI Rust Champions"]
 homepage = "https://www.asyncapi.com/tools/modelina"
 repository = "https://github.com/asyncapi/modelina"

@@ -24,7 +24,7 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
                     Duration::from_secs(8),
                 ))
                 .unwrap();
-            socket::accept_socket(stream, "/v1/receiver/events", TOKEN)
+            socket::accept_socket(stream, "/v2/receiver/events", TOKEN)
         };
         let mut unresponsive = accept();
         let probe = unresponsive.read().unwrap();
@@ -94,7 +94,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
                     Duration::from_secs(5),
                 ))
                 .unwrap();
-            socket::accept_socket(stream, "/v1/receiver/events", TOKEN)
+            socket::accept_socket(stream, "/v2/receiver/events", TOKEN)
         };
         let mut first = accept();
         send_sms(&mut first, 1, "first");
@@ -121,7 +121,9 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
         }
     }).to_string()).unwrap();
     let store = RegistrationStore::new(path);
-    let (updates, _) = progress_channel();
+    let (mut updates, _) = progress_channel();
+    let (send, mut originals) = tokio::sync::mpsc::unbounded_channel();
+    updates.notify_sms = std::sync::Arc::new(move |message| send.send(message.original).unwrap());
     let inbox = updates.inbox.clone();
     let (blocked, held) = oneshot::channel();
     let (release, released) = mpsc::channel();
@@ -151,14 +153,14 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
                 });
                 replaced.await.unwrap();
                 release.send(()).unwrap();
-                for expected in ["first", "second"] {
-                    while updates.inbox.lock().unwrap().latest() != Some(expected) {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    if expected == "first" {
-                        continue_sending.send(()).unwrap();
-                    }
-                }
+                let first = originals.recv().await.unwrap();
+                assert_eq!(first.body, "first");
+                continue_sending.send(()).unwrap();
+                let second = originals.recv().await.unwrap();
+                assert_eq!(second.body, "second");
+                assert!(second.arrival.order > first.arrival.order);
+                assert_eq!(first.source_time, second.source_time);
+                assert_eq!(updates.inbox.lock().unwrap().latest(), None);
             } => {}
         }
     })
@@ -175,7 +177,7 @@ fn send_sms(
         native_tls::TlsStream<std::net::TcpStream>,
     >,
     sequence: u8,
-    otp: &str,
+    text: &str,
 ) {
     use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -185,15 +187,14 @@ fn send_sms(
     let nonce = [sequence; 12];
     let cipher = Aes256Gcm::new_from_slice(&[b'K'; 32]).unwrap();
     let sms = json!({
-        "type": "verification_message", "smsText": "Fixture SMS",
-        "otp": otp, "receivedAt": "2026-11-23T00:00:00Z",
+        "type": "verification_message", "smsText": text, "receivedAt": "2026-11-23T00:00:00Z",
     });
     let ciphertext = cipher
         .encrypt(&Nonce::from(nonce), sms.to_string().as_bytes())
         .unwrap();
     let message_id = sequence.to_string();
     socket.send(Message::text(json!({
-        "type": "delivery", "version": 1, "cryptoVersion": 1, "nonce": STANDARD.encode(nonce),
+        "type": "delivery", "version": 2, "cryptoVersion": 1, "nonce": STANDARD.encode(nonce),
         "ciphertext": STANDARD.encode(ciphertext), "messageId": message_id,
         "receiverId": "fixture", "pairingId": "pairing", "senderId": "sender",
     }).to_string())).unwrap();
@@ -202,7 +203,7 @@ fn send_sms(
     assert_eq!(
         receipt,
         json!({
-            "type": "receipt", "version": 1, "senderId": "sender", "messageId": message_id,
+            "type": "receipt", "version": 2, "senderId": "sender", "messageId": message_id,
         })
     );
 }
