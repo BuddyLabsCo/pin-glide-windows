@@ -83,6 +83,7 @@ export component SmsWindow inherits Window {
     in property <length> available-height: 240px;
     private property <length> body-top: root.otp != "" ? 94px : 50px;
     private property <length> footer-height: 38px;
+    out property <length> one-line-height: root.body-top + 22px + root.footer-height;
     private property <bool> scrolls: original-text.height > body.height;
     callback copy-code();
     callback dismiss();
@@ -174,7 +175,7 @@ export component SmsWindow inherits Window {
             x: 16px;
             y: root.body-top;
             width: root.width - 32px;
-            height: root.height - root.body-top - root.footer-height;
+            height: max(0px, root.height - root.body-top - root.footer-height);
             content-height: original-text.height;
             content-width: self.width;
             mouse-drag-pan-enabled: false;
@@ -238,7 +239,7 @@ export component SmsWindow inherits Window {
             width: 10px;
             height: body.height;
             background: #fafafa;
-            visible: root.scrolls;
+            visible: root.scrolls && body.height >= 20px;
             opacity: rail.has-hover || track.has-hover || track.pressed || up.has-hover || down.has-hover ? 1 : 0;
 
             rail := TouchArea {
@@ -252,7 +253,7 @@ export component SmsWindow inherits Window {
                 private property <length> start-y;
                 private property <length> start-offset;
                 y: 10px;
-                height: parent.height - 20px;
+                height: max(0px, parent.height - 20px);
 
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
@@ -279,7 +280,7 @@ export component SmsWindow inherits Window {
                     x: 2px;
                     y: scrollbar.travel * -body.content-y / max(1px, scrollbar.overflow-height);
                     width: 6px;
-                    height: max(18px, parent.height * body.height / max(1px, body.content-height));
+                    height: min(parent.height, max(18px, parent.height * body.height / max(1px, body.content-height)));
                     border-radius: 3px;
                     background: #8b8b8b;
                 }

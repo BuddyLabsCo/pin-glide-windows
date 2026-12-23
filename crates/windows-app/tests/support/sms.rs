@@ -37,7 +37,7 @@ pub fn check_popup(window: &Window, name: &str, height: u32) {
 pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
     let before = window.take_snapshot().unwrap();
     window.dispatch_event(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(150.0, 115.0),
+        position: LogicalPosition::new(150.0, body_top + 10.0),
         delta_x: 0.0,
         delta_y: -3000.0,
     });

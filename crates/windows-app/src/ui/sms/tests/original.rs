@@ -185,9 +185,38 @@ async fn check_original_layout(inbox: &Arc<Mutex<Inbox>>) {
         }
         popup.invoke_dismiss();
         if key == "sms-long" {
-            check_short_work_area(inbox, &sample.sms, popup.window().scale_factor()).await;
+            let scale = popup.window().scale_factor();
+            check_short_work_area(inbox, &sample.sms, scale).await;
+            check_one_line_popups(sample, scale).await;
         }
     }
+}
+
+async fn check_one_line_popups(sample: &gallery::Sample, scale: f32) {
+    for (height, otp, body_top, name) in [
+        (112.0, "", 50.0, "sms-one-line-original"),
+        (156.0, sample.otp.as_str(), 94.0, "sms-one-line-code"),
+    ] {
+        let area = super::fixture_area(height, scale);
+        super::WORK_AREA.set(Some(area));
+        let sms = super::Sms {
+            body: sample.sms.clone(),
+            otp: otp.into(),
+        };
+        let popup = super::show_sms(sms, "我的设备".into(), true)
+            .await
+            .unwrap()
+            .unwrap();
+        let bounds = super::bounds(&popup);
+        let top = bounds.top - area.edges[1];
+        let bottom = area.edges[3] - bounds.bottom;
+        assert!(top >= 0 && bottom >= 0 && (top - bottom).abs() <= 1);
+        assert_eq!(bounds.right, area.edges[2] - area.margin());
+        gallery::check_popup(popup.window(), name, height as u32 - 2);
+        gallery::check_body_only_scroll(popup.window(), body_top, &format!("{name}-scrolled"));
+        popup.invoke_dismiss();
+    }
+    super::WORK_AREA.set(None);
 }
 
 async fn check_short_work_area(inbox: &Arc<Mutex<Inbox>>, body: &str, scale: f32) {

@@ -80,12 +80,14 @@ impl WorkArea {
         (12.0 * self.scale).round() as i32
     }
 
-    fn available_height(self) -> i32 {
-        (self.edges[3] - self.edges[1] - 2 * self.margin()).max(1)
-    }
-
-    fn constrain(self, window: &SmsWindow) {
-        window.set_available_height(self.available_height() as f32 / self.scale);
+    fn constrain(self, window: &SmsWindow) -> i32 {
+        let height = (self.edges[3] - self.edges[1]).max(1);
+        let one_line = (window.get_one_line_height() * self.scale).ceil() as i32;
+        let margin = ((height - one_line) / 2).clamp(0, self.margin());
+        // Slint rounds a fractional window height up before scaling to native pixels.
+        let available = (height - 2 * margin) as f32 / self.scale;
+        window.set_available_height(available.floor().max(1.0));
+        margin
     }
 }
 
@@ -182,18 +184,17 @@ impl Stack {
         motion: LayoutMotion,
         started: Instant,
     ) -> io::Result<()> {
-        let [_, _, right, work_bottom] = area.edges;
+        let [_, top, right, work_bottom] = area.edges;
         let margin = area.margin();
         let gap = (8.0 * area.scale).round() as i32;
-        let bounds = self
-            .visible
-            .iter()
-            .map(|(&id, popup)| {
-                area.constrain(&popup.window);
-                Ok((id, platform::popup_bounds(popup.hwnd)?))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let mut available = area.available_height() + gap;
+        let mut bounds = Vec::with_capacity(self.visible.len());
+        let mut vertical_margin = margin;
+        for (&id, popup) in &self.visible {
+            // The newest popup determines the margins when only one can fit.
+            vertical_margin = area.constrain(&popup.window);
+            bounds.push((id, platform::popup_bounds(popup.hwnd)?));
+        }
+        let mut available = work_bottom - top - 2 * vertical_margin + gap;
         let fitting = bounds
             .iter()
             .rev()
@@ -214,7 +215,7 @@ impl Stack {
             );
         }
 
-        let mut bottom = work_bottom - margin;
+        let mut bottom = work_bottom - vertical_margin;
         for &(id, bounds) in retained {
             let popup = self.visible.get_mut(&id).unwrap();
             let [width, height] = extent(bounds);

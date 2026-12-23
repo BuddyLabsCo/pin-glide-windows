@@ -206,17 +206,31 @@ fn check_sender_hover(popup: &SmsWindow) {
     let prefix = "设备组".repeat(13);
     popup.set_sender_name(format!("{prefix}甲").into());
     let elided = window.take_snapshot().unwrap();
+    let scale = window.scale_factor();
+    let pixel = |value: f32| (value * scale).round() as usize;
+    let tooltip_differs = |left: &[slint::Rgba8Pixel], right: &[slint::Rgba8Pixel]| {
+        (pixel(50.0)..pixel(98.0)).any(|y| {
+            let row = y * elided.width() as usize;
+            let region = row + pixel(20.0)..row + pixel(360.0);
+            left[region.clone()] != right[region]
+        })
+    };
     let first = hover();
     assert!(
-        first.as_slice() != elided.as_slice(),
-        "missing Sender tooltip"
+        tooltip_differs(first.as_slice(), elided.as_slice()),
+        "missing first Sender tooltip"
     );
     capture(window, "sms-sender-hover");
     window.dispatch_event(WindowEvent::PointerExited);
     popup.set_sender_name(format!("{prefix}乙").into());
     assert!(window.take_snapshot().unwrap().as_slice() == elided.as_slice());
+    let second = hover();
     assert!(
-        hover().as_slice() != first.as_slice(),
+        tooltip_differs(second.as_slice(), elided.as_slice()),
+        "missing second Sender tooltip"
+    );
+    assert!(
+        tooltip_differs(second.as_slice(), first.as_slice()),
         "the 40th character is hidden"
     );
     click(window, position);
