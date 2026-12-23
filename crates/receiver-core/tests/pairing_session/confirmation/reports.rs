@@ -24,23 +24,37 @@ fn transport_loss_after_the_receiver_report_uses_the_matching_ready_state() {
 
 #[test]
 fn rejected_reports_discard_the_staged_key_in_both_transport_orders() {
-    for (status, code, expected) in [
+    for (status, code, truncated, expected) in [
         (
             "401 Unauthorized",
             "credential_invalid",
+            false,
             PairingOutcome::Failed,
         ),
         (
             "409 Conflict",
             "operation_superseded",
+            false,
             PairingOutcome::Superseded,
+        ),
+        (
+            "409 Conflict",
+            "operation_superseded",
+            true,
+            PairingOutcome::Failed,
         ),
         (
             "410 Gone",
             "pairing_session_expired",
+            false,
             PairingOutcome::Expired,
         ),
-        ("410 Gone", "pairing_session_closed", PairingOutcome::Failed),
+        (
+            "410 Gone",
+            "pairing_session_closed",
+            false,
+            PairingOutcome::Failed,
+        ),
     ] {
         for report_first in [false, true] {
             let directory = tempfile::tempdir().unwrap();
@@ -51,30 +65,23 @@ fn rejected_reports_discard_the_staged_key_in_both_transport_orders() {
                 &peer,
                 peer.claim(&core, EXPIRY),
                 expected,
-                |mut connection, events, mut session| {
+                |connection, events, mut session| {
                     session["state"] = json!("credential_ready");
                     session["receiverConfirmed"] = json!(true);
                     session["senderConfirmed"] = json!(true);
                     if !report_first {
                         send_state(events, &session);
                     }
-                    let body = json!({
-                        "type":format!("/problems/{code}"),
-                        "status":status[..3].parse::<u16>().unwrap(),
-                        "code":code,
-                        "title":"Rejected",
-                        "detail":"Fixture rejection",
-                        "requestId":"fixture"
-                    })
-                    .to_string();
-                    write!(connection,"HTTP/1.1 {status}\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-                    connection.flush().unwrap();
+                    write_rejection(connection, status, code, truncated);
                     if report_first {
                         send_state(events, &session);
                     }
                 },
             );
-            assert_eq!(actual, expected, "{status}, report first: {report_first}");
+            assert_eq!(
+                actual, expected,
+                "{status}, truncated: {truncated}, report first: {report_first}"
+            );
             assert!(
                 !core
                     .registration()
@@ -91,17 +98,7 @@ fn a_canceled_add_sender_releases_held_deliveries_before_session_delete_finishes
     use receiver_core::service::delivery::hold_pending_delivery;
 
     let directory = tempfile::tempdir().unwrap();
-    let storage = platform::storage(&directory);
-    let saved = json!({
-        "version":4, "receiver_id":"receiver-1", "active_pairings":{},
-        "protected_receiver_token": (storage.protect)(b"receiver-r").unwrap(),
-    });
-    std::fs::write(
-        directory.path().join("registration.json"),
-        saved.to_string(),
-    )
-    .unwrap();
-    let core = Core::start(storage, true, || {}).unwrap();
+    let core = registered_core(&directory);
     let peer = Peer::new();
     let credential = core.registration().receiver_credential().unwrap();
     let ClaimFixture {

@@ -219,16 +219,15 @@ fn send_state(events: &mut Socket, session: &Value) {
 }
 
 fn start(directory: &tempfile::TempDir) -> Core {
-    start_with_wake(directory, || {})
+    Core::start(unclaimed_storage(directory), true, || {}).unwrap()
 }
 
-fn start_with_wake(directory: &tempfile::TempDir, wake: impl Fn() + Send + Sync + 'static) -> Core {
-    let storage = Storage {
+fn unclaimed_storage(directory: &tempfile::TempDir) -> Storage {
+    Storage {
         directory: directory.path().to_owned(),
         protect: |_| panic!("unclaimed session must stay in memory"),
         unprotect: |_| panic!("anonymous pairing does not need R"),
-    };
-    Core::start(storage, true, wake).unwrap()
+    }
 }
 
 const EXPIRY: &str = "2099-01-01T00:05:00Z";

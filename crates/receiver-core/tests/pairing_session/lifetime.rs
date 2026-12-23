@@ -5,7 +5,7 @@ use std::sync::{
 };
 
 #[test]
-fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
+fn replacing_an_in_flight_report_discards_the_staged_key() {
     let directory = tempfile::tempdir().unwrap();
     let core = Core::start(platform::storage(&directory), true, || {}).unwrap();
     let old_peer = Peer::new();
@@ -14,8 +14,8 @@ fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
         let ClaimFixture {
             claim,
             mut events,
-            mut session,
             qr,
+            ..
         } = old_peer.claim(&core, EXPIRY);
         let old = scope.spawn(|| {
             core.run(async {
@@ -26,7 +26,7 @@ fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
             });
         });
         let key = sender::sender_handshake(&mut events, &qr);
-        let mut completion = confirmation::accept_report(&old_peer);
+        let completion = confirmation::accept_report(&old_peer);
         confirmation::assert_provisional(&core, &key);
         let fresh = scope.spawn(|| fresh_peer.run(&core));
         let mut fresh_session = fresh_peer.create("fresh", "restricted-fresh", EXPIRY);
@@ -34,33 +34,86 @@ fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
         wait_for(&core, PairingStatus::Waiting { seconds: 300 });
         let code = core.observe_pairing().unwrap().qr().unwrap().0;
         let mut delete = old_peer.delete("old", "restricted-old");
-        session["state"] = json!("credential_ready");
-        session["receiverConfirmed"] = json!(true);
-        session["senderConfirmed"] = json!(true);
-        // Cancellation may already have closed the HTTP response stream.
-        let _ = confirmation::write_snapshot(&mut completion, &session);
+        drop(completion);
         delete.write_all(NO_CONTENT).unwrap();
         old.join().unwrap();
-        assert!(matches!(
-            core.snapshot().pairing,
-            Some(PairingStatus::Waiting { .. })
-        ));
-        assert!(Arc::ptr_eq(
-            &code,
-            &core.observe_pairing().unwrap().qr().unwrap().0
-        ));
-        assert!(
-            !core
-                .registration()
-                .path()
-                .with_extension("pending.json")
-                .exists()
-        );
-        assert!(core.registration().enrollment().unwrap().is_none());
+        assert_replacement_survives(&core, &code);
         fresh_session["state"] = json!("expired");
         send_state(&mut current, &fresh_session);
         assert_eq!(fresh.join().unwrap(), PairingOutcome::Expired);
     });
+}
+
+#[test]
+fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, armed, ready, release) = pause_next_wake(platform::storage(&directory));
+    let peer = Peer::new();
+    thread::scope(|scope| {
+        let ClaimFixture {
+            claim,
+            mut events,
+            mut session,
+            qr,
+        } = peer.claim(&core, EXPIRY);
+        let old = scope.spawn(|| {
+            core.run(async {
+                assert_eq!(
+                    claim.confirm(std::future::pending::<()>()).await.err(),
+                    Some(PairingOutcome::Canceled)
+                );
+            });
+        });
+        let key = sender::sender_handshake(&mut events, &qr);
+        let mut completion = confirmation::accept_report(&peer);
+        confirmation::assert_provisional(&core, &key);
+        // The observer wakes on an empty-to-nonempty event queue transition.
+        while core.next_event().is_some() {}
+        assert_eq!(core.snapshot().pairing, Some(PairingStatus::Confirming));
+        armed.store(true, Ordering::SeqCst);
+        session["receiverConfirmed"] = json!(true);
+        confirmation::write_snapshot(&mut completion, &session).unwrap();
+        session["state"] = json!("credential_ready");
+        session["senderConfirmed"] = json!(true);
+        send_state(&mut events, &session);
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
+        confirmation::assert_provisional(&core, &key);
+
+        let fresh = scope.spawn(|| peer.run(&core));
+        let mut fresh_session = peer.create("fresh", "restricted-fresh", EXPIRY);
+        let mut current = peer.open("fresh", "restricted-fresh", &fresh_session);
+        wait_for(&core, PairingStatus::Waiting { seconds: 300 });
+        let code = core.observe_pairing().unwrap().qr().unwrap().0;
+        release.send(()).unwrap();
+        peer.delete("old", "restricted-old")
+            .write_all(NO_CONTENT)
+            .unwrap();
+        old.join().unwrap();
+        assert_replacement_survives(&core, &code);
+        fresh_session["state"] = json!("expired");
+        send_state(&mut current, &fresh_session);
+        assert_eq!(fresh.join().unwrap(), PairingOutcome::Expired);
+    });
+}
+
+fn assert_replacement_survives(core: &Core, code: &Arc<qrcode::QrCode>) {
+    assert!(matches!(
+        core.snapshot().pairing,
+        Some(PairingStatus::Waiting { .. })
+    ));
+    assert!(Arc::ptr_eq(
+        code,
+        &core.observe_pairing().unwrap().qr().unwrap().0
+    ));
+    assert!(
+        !core
+            .registration()
+            .path()
+            .with_extension("pending.json")
+            .exists()
+    );
+    assert!(core.registration().enrollment().unwrap().is_none());
 }
 
 #[test]
@@ -109,14 +162,14 @@ fn abandoning_the_waiting_future_or_claim_clears_the_active_attempt() {
 }
 
 fn pause_next_wake(
-    directory: &tempfile::TempDir,
+    storage: Storage,
 ) -> (Core, Arc<AtomicBool>, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let armed = Arc::new(AtomicBool::new(false));
     let pause = armed.clone();
     let (paused, ready) = mpsc::channel();
     let (release, proceed) = mpsc::channel();
     let proceed = Mutex::new(proceed);
-    let core = start_with_wake(directory, move || {
+    let core = Core::start(storage, true, move || {
         if pause.swap(false, Ordering::SeqCst) {
             paused.send(()).unwrap();
             proceed
@@ -125,14 +178,15 @@ fn pause_next_wake(
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
         }
-    });
+    })
+    .unwrap();
     (core, armed, ready, release)
 }
 
 #[test]
 fn a_returning_observer_checks_token_expiry_while_the_countdown_is_paused() {
     let directory = tempfile::tempdir().unwrap();
-    let (core, armed, ready, release) = pause_next_wake(&directory);
+    let (core, armed, ready, release) = pause_next_wake(unclaimed_storage(&directory));
     let peer = Peer::new();
     thread::scope(|scope| {
         let worker = scope.spawn(|| peer.run(&core));
@@ -168,7 +222,7 @@ fn a_returning_observer_checks_token_expiry_while_the_countdown_is_paused() {
 #[test]
 fn a_replacement_invalidates_a_waiting_notification_paused_in_wake() {
     let directory = tempfile::tempdir().unwrap();
-    let (core, armed, ready, release) = pause_next_wake(&directory);
+    let (core, armed, ready, release) = pause_next_wake(unclaimed_storage(&directory));
     let peer = Peer::new();
     let (notify, notifications) = mpsc::channel();
     thread::scope(|scope| {

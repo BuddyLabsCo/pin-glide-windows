@@ -115,10 +115,8 @@ fn credential_ready_must_match_the_session_deadline_before_confirmation() {
     }
 }
 
-#[test]
-fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_quiet_channel() {
-    let directory = tempfile::tempdir().unwrap();
-    let storage = platform::storage(&directory);
+fn registered_core(directory: &tempfile::TempDir) -> Core {
+    let storage = platform::storage(directory);
     let saved = json!({
         "version": 4, "receiver_id": "receiver-1", "active_pairings": {},
         "protected_receiver_token": (storage.protect)(b"receiver-r").unwrap(),
@@ -128,7 +126,13 @@ fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_qui
         saved.to_string(),
     )
     .unwrap();
-    let core = Core::start(storage, true, || {}).unwrap();
+    Core::start(storage, true, || {}).unwrap()
+}
+
+#[test]
+fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_quiet_channel() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = registered_core(&directory);
     let peer = Peer::new();
     let credential = core.registration().receiver_credential().unwrap();
     let target = PairingTarget::AddSender(&credential);
@@ -137,16 +141,31 @@ fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_qui
         &peer,
         peer.claim_for(&core, EXPIRY, target),
         PairingOutcome::Superseded,
-        |mut connection, _, _| {
-            let body = json!({
-                "type":"/problems/operation_superseded","status":409,"code":"operation_superseded",
-                "title":"Superseded","detail":"Association changed","requestId":"fixture"
-            })
-            .to_string();
-            write!(connection,"HTTP/1.1 409 Conflict\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        |connection, _, _| {
+            write_rejection(connection, "409 Conflict", "operation_superseded", false);
         },
     );
     assert_eq!(actual, PairingOutcome::Superseded);
+}
+
+fn write_rejection(mut connection: Connection, status: &str, code: &str, truncated: bool) {
+    let body = json!({
+        "type":format!("/problems/{code}"),
+        "status":status[..3].parse::<u16>().unwrap(),
+        "code":code,
+        "title":"Rejected",
+        "detail":"Fixture rejection",
+        "requestId":"fixture"
+    })
+    .to_string();
+    write!(connection,"HTTP/1.1 {status}\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+    let content = if truncated {
+        &body.as_bytes()[..body.len() - 4]
+    } else {
+        body.as_bytes()
+    };
+    connection.write_all(content).unwrap();
+    connection.flush().unwrap();
 }
 
 #[derive(Clone, Copy)]
