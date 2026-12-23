@@ -56,7 +56,11 @@ pub(super) fn spawn(
                     .ok()
                     .map(Arc::new)
             });
-            let registered = if let (PairingStart::Registered, Some(store)) = (start, &store) {
+            let registered = if matches!(start, PairingStart::Registered) {
+                let Some(store) = store.as_ref() else {
+                    updates.delivery_status(DeliveryStatus::MissingCredential);
+                    return core;
+                };
                 let Ok(credential) = store.receiver_credential() else {
                     updates.delivery_status(if store.receiver_revoked() {
                         DeliveryStatus::Revoked
@@ -65,7 +69,7 @@ pub(super) fn spawn(
                     });
                     return core;
                 };
-                Some(credential)
+                Some((store, credential))
             } else {
                 None
             };
@@ -81,16 +85,23 @@ pub(super) fn spawn(
                     };
                     core.run(async {
                         let mut cancel = std::pin::pin!(cancel);
-                        drive(
-                            &service,
-                            &updates,
-                            cancel.as_mut(),
-                            core,
-                            store.as_ref(),
-                            start,
-                            registered,
-                        )
-                        .await;
+                        if let Some((store, credential)) = registered {
+                            tokio::select! {
+                                biased;
+                                () = &mut cancel => {}
+                                () = receive_registered(&service, store, &updates, credential) => {}
+                            }
+                        } else {
+                            drive_pairing(
+                                &service,
+                                &updates,
+                                cancel.as_mut(),
+                                core,
+                                store.as_ref(),
+                                start,
+                            )
+                            .await;
+                        }
                         if let Some(mut worker) = updates.authentication.take() {
                             // Keep shutdown responsive while draining accepted deliveries after a denied reconnect.
                             tokio::select! {
@@ -148,25 +159,14 @@ async fn receive_registered(
     }
 }
 
-async fn drive(
+async fn drive_pairing(
     service: &Service,
     updates: &ProgressUpdates,
     mut stopping: impl Future + Unpin,
     core: &Core,
     store: Option<&RegistrationStore>,
     start: PairingStart,
-    registered: Option<ReceiverCredential>,
 ) {
-    if matches!(start, PairingStart::Registered) {
-        if let (Some(store), Some(credential)) = (store, registered) {
-            tokio::select! {
-                biased;
-                _ = &mut stopping => {}
-                () = receive_registered(service, store, updates, credential) => {}
-            }
-        }
-        return;
-    }
     if let Some(store) = store {
         match (store.enrollment(), start) {
             (Ok(Some(_)), PairingStart::ResumePending) => {

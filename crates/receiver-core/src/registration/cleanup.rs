@@ -111,12 +111,19 @@ impl RegistrationStore {
     }
 
     pub(crate) fn resume_cleanup(&self) {
-        let saved = self.cleanup_path().exists();
-        let mut queues = pending();
-        let queue = queues.entry(self.path.clone()).or_default();
-        queue.owners += 1;
-        if saved || !queue.events.is_empty() {
-            self.wake_cleanup(queue);
+        self.attach_cleanup_owner(|| self.cleanup_path().exists());
+    }
+
+    fn attach_cleanup_owner(&self, journal_exists: impl FnOnce() -> bool) {
+        // Keep the queue alive across the filesystem probe so a final flush cannot retire it.
+        let queued = {
+            let mut queues = pending();
+            let queue = queues.entry(self.path.clone()).or_default();
+            queue.owners += 1;
+            !queue.events.is_empty()
+        };
+        if queued || journal_exists() {
+            self.wake_cleanup(pending().get_mut(&self.path).unwrap());
         }
     }
 
@@ -266,4 +273,36 @@ fn merge(durable: &mut Vec<Cleanup>, entries: &[Cleanup]) -> bool {
         }
     }
     durable.len() != before
+}
+
+#[test]
+fn startup_handles_a_final_revocation_during_the_journal_check() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = RegistrationStore::from_storage(crate::Storage {
+        directory: directory.path().to_owned(),
+        protect: |_| unreachable!(),
+        unprotect: |_| unreachable!(),
+    });
+    fs::write(
+        store.path(),
+        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{}}"#,
+    ).unwrap();
+
+    store.attach_cleanup_owner(|| {
+        let saved = store.cleanup_path().exists();
+        // The previous delivery worker accepts its final frame after this filesystem read.
+        store.record_cleanup(Cleanup::Revoked {
+            receiver_id: "receiver".into(),
+        });
+        saved
+    });
+    store.stop_cleanup();
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+    assert_eq!(saved["receiver_revoked"], true);
+    assert!(saved["protected_receiver_token"].is_null());
+    assert!(!store.cleanup_path().exists());
 }

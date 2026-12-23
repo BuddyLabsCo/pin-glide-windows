@@ -93,17 +93,28 @@ fn deletes_only_the_unreadable_pairing_and_keeps_delivery_credentials() {
 
 #[test]
 fn denied_rename_preserves_the_registration_across_core_restart() {
+    for version in 1..=4 {
+        verify_denied_rename(version);
+    }
+}
+
+fn verify_denied_rename(version: u32) {
     let directory = tempdir().unwrap();
     let platform = platform::storage(&directory);
     let path = directory.path().join("registration.json");
-    let saved = json!({
-        "version": 4, "receiver_id": "receiver",
+    let mut saved = json!({
+        "version": version, "receiver_id": "receiver",
         "protected_receiver_token": (platform.protect)(b"receiver-token").unwrap(),
         "active_pairings": {
-            "phone": {"sender_id": "sender", "name": "Home", "protected_key": (platform.protect)(&[9; 32]).unwrap()}
+            "phone": {"sender_id": "sender", "protected_key": (platform.protect)(&[9; 32]).unwrap()}
         }
     });
-    fs::write(&path, saved.to_string()).unwrap();
+    if version == 4 {
+        saved["active_pairings"]["phone"]["name"] = json!("Home");
+    }
+    let original = serde_json::to_vec(&saved).unwrap();
+    fs::write(&path, &original).unwrap();
+    let draft = "Office".encode_utf16().collect::<Vec<_>>();
     let core = receiver_core::Core::start(platform.clone(), true, || {}).unwrap();
     let locked = OpenOptions::new()
         .read(true)
@@ -111,10 +122,10 @@ fn denied_rename_preserves_the_registration_across_core_restart() {
         .open(&path)
         .unwrap();
     assert_eq!(
-        core.registration()
-            .rename_sender("phone", &"Office".encode_utf16().collect::<Vec<_>>()),
+        core.registration().rename_sender("phone", &draft),
         Err(SenderNameError::Storage)
     );
+    assert_eq!(fs::read(&path).unwrap(), original);
     drop(locked);
     drop(core);
 
@@ -125,9 +136,22 @@ fn denied_rename_preserves_the_registration_across_core_restart() {
         "receiver"
     );
     let snapshot = store.snapshot().unwrap();
-    assert_eq!(snapshot.pairings[0].name, "Home");
+    let previous = if version == 4 {
+        "Home"
+    } else {
+        "未命名设备"
+    };
+    assert_eq!(snapshot.pairings[0].name, previous);
     assert!(!snapshot.pairings[0].needs_repair);
-    assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    store.rename_sender("phone", &draft).unwrap();
+    let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(current["version"], 4);
+    saved["active_pairings"]["phone"]["name"] = json!("Office");
+    for field in ["receiver_id", "protected_receiver_token", "active_pairings"] {
+        assert_eq!(current[field], saved[field]);
+    }
 }
 
 #[test]
