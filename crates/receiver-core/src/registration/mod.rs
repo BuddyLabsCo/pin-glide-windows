@@ -326,8 +326,13 @@ impl RegistrationStore {
         self.read().is_ok_and(|stored| stored.receiver_revoked)
     }
 
+    /// Whether an active Pairing has recoverable key material.
     pub fn has_pairings(&self) -> io::Result<bool> {
-        self.read().map(|stored| !stored.active_pairings.is_empty())
+        let stored = self.read()?;
+        Ok(stored
+            .active_pairings
+            .values()
+            .any(|pairing| pairing.key(&self.storage).is_some()))
     }
 
     fn update<Value, Error>(

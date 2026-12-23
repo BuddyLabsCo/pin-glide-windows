@@ -195,6 +195,62 @@ async fn stalled_authentication_defers_receipts_without_blocking_pong() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn excess_unacknowledged_deliveries_end_the_connection_without_reserving_more_capacity() {
+    let (queue, Deliveries(mut deliveries)) = DeliveryQueue::channel();
+    let (client, peer) = tokio::io::duplex(16 * 1024);
+    let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut transport = Transport::new(socket, &TestHost, &queue);
+    let mut state = TestHost;
+    let (loss, ()) = timeout(WRITE_LIMIT, async {
+        tokio::join!(transport.run(&mut state), async {
+            for sequence in 0..MAX_PENDING_DELIVERIES {
+                let id = sequence.to_string();
+                peer.send(delivery_frame(&id)).await.unwrap();
+                assert_receipt(peer.next().await.unwrap().unwrap(), &id);
+            }
+            for sequence in MAX_PENDING_DELIVERIES..=2 * MAX_PENDING_DELIVERIES {
+                peer.send(delivery_frame(&sequence.to_string()))
+                    .await
+                    .unwrap();
+            }
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(loss.status, DeliveryStatus::Disconnected);
+    for sequence in 0..MAX_PENDING_DELIVERIES {
+        let queued = deliveries.try_recv().unwrap();
+        let header: EventHeader = serde_json::from_str(queued.text()).unwrap();
+        assert_eq!(header.message_id.unwrap(), sequence.to_string());
+    }
+    assert!(deliveries.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_receipt_write_ends_at_the_write_deadline() {
+    let (queue, _receive) = DeliveryQueue::channel();
+    let (client, peer) = tokio::io::duplex(4096);
+    let (blocked, receipt_blocked) = tokio::sync::oneshot::channel();
+    let client = DelayedWrite {
+        stream: client,
+        blocked: Some(blocked),
+        delay: Box::pin(tokio::time::sleep(WRITE_LIMIT * 2)),
+    };
+    let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut transport = Transport::new(socket, &TestHost, &queue);
+    let mut state = TestHost;
+    let (loss, started) = tokio::join!(transport.run(&mut state), async {
+        peer.send(delivery_frame("stalled")).await.unwrap();
+        receipt_blocked.await.unwrap();
+        Instant::now()
+    });
+    assert_eq!(loss.status, DeliveryStatus::Heartbeat);
+    assert_eq!(started.elapsed(), WRITE_LIMIT);
+}
+
 fn delivery_frame(id: &str) -> Message {
     Message::text(
         serde_json::json!({

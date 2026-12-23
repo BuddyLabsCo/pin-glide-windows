@@ -97,7 +97,7 @@ within 500 lines.
   and continue authenticating deliveries from active Pairings. Drain
   released deliveries before authenticating later arrivals for the same Pairing.
   The tray tooltip shows Ready only while connected
-  with at least one active Pairing.
+  with at least one usable active Pairing.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
