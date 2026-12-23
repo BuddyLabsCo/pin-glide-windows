@@ -4,10 +4,7 @@ use std::{
 };
 
 use qrcode::QrCode;
-use tokio::{
-    sync::watch,
-    time::{Instant, sleep_until, timeout},
-};
+use tokio::time::{Instant, sleep_until, timeout};
 use zeroize::Zeroizing;
 
 use super::{
@@ -16,7 +13,7 @@ use super::{
     pairing_snapshot::Claim,
 };
 use crate::{
-    Commands, Core, PairingStatus,
+    Core, PairingObserver, PairingStatus,
     pairing::{PairingMaterial, PairingOutcome, pairing_lifetime},
 };
 
@@ -25,35 +22,74 @@ pub enum PairingTarget<'a> {
     AddSender { receiver_id: String, token: &'a str },
 }
 
+pub struct PairingAttempt {
+    observer: PairingObserver,
+}
+
+impl Drop for PairingAttempt {
+    fn drop(&mut self) {
+        self.observer
+            .publish(PairingStatus::Finished(PairingOutcome::Canceled), None);
+    }
+}
+
+pub struct PairingHandoff {
+    pub session: PairingSession,
+    pub attempt: PairingAttempt,
+}
+
+impl PairingAttempt {
+    pub fn finish_registration(&self, success: bool) -> PairingOutcome {
+        let outcome = if success {
+            PairingOutcome::KeyConfirmed(SessionState::Completed)
+        } else {
+            PairingOutcome::Failed
+        };
+        match self
+            .observer
+            .publish(PairingStatus::Finished(outcome), None)
+        {
+            Some(PairingStatus::Finished(result)) => result,
+            _ => PairingOutcome::Canceled,
+        }
+    }
+}
+
 pub struct ClaimedPairing {
     pub(super) session: PairingSession,
     pub(super) claim: Claim,
     pub(super) events: PairingEvents,
     pub(super) material: PairingMaterial,
-    attempt: Arc<watch::Sender<bool>>,
-    commands: Arc<Commands>,
+    attempt: PairingAttempt,
     deadline: Instant,
 }
 
 impl Core {
+    pub fn resume_registration(&self) -> Option<PairingAttempt> {
+        let observer = self.commands.begin_pairing(PairingStatus::Registering)?;
+        Some(PairingAttempt { observer })
+    }
+
     /// Start a fresh session. A returning view reads the snapshot and requests its QR separately.
     pub async fn pair(
         &self,
         service: &Service,
         target: PairingTarget<'_>,
         mut stopping: impl Future + Unpin,
-        notify: impl Fn(PairingStatus),
+        notify: impl Fn(PairingObserver),
     ) -> Result<ClaimedPairing, PairingOutcome> {
-        let attempt = self
-            .commands
-            .begin_pairing()
-            .ok_or(PairingOutcome::Canceled)?;
-        let mut cancel = attempt.subscribe();
+        let attempt = PairingAttempt {
+            observer: self
+                .commands
+                .begin_pairing(PairingStatus::Preparing)
+                .ok_or(PairingOutcome::Canceled)?,
+        };
+        let mut cancel = attempt.observer.cancel.subscribe();
         let publish = |status, code| {
-            let Some(current) = self.commands.publish_pairing(&attempt, status, code) else {
+            let Some(current) = attempt.observer.publish(status, code) else {
                 return false;
             };
-            notify(current);
+            notify(attempt.observer.clone());
             current == status
         };
         let mut stop = std::pin::pin!(async {
@@ -102,7 +138,6 @@ impl Core {
                     events,
                     material,
                     attempt,
-                    commands: self.commands.clone(),
                     deadline,
                 });
             }
@@ -133,7 +168,7 @@ impl ClaimedPairing {
     }
 
     pub fn interrupted(&self) -> impl Future<Output = PairingOutcome> + use<> {
-        let mut cancel = self.attempt.subscribe();
+        let mut cancel = self.attempt.observer.cancel.subscribe();
         let deadline = self.deadline;
         async move {
             tokio::select! {
@@ -143,19 +178,41 @@ impl ClaimedPairing {
         }
     }
 
-    pub fn finish(self, outcome: PairingOutcome) -> (PairingSession, PairingOutcome) {
-        let current =
-            self.commands
-                .publish_pairing(&self.attempt, PairingStatus::Finished(outcome), None);
-        let outcome = match current {
+    pub fn finish(self, outcome: PairingOutcome) -> (PairingHandoff, PairingOutcome) {
+        let status = match outcome {
+            PairingOutcome::KeyConfirmed(_) if Instant::now() >= self.deadline => {
+                PairingStatus::Finished(PairingOutcome::Expired)
+            }
+            PairingOutcome::KeyConfirmed(state) if state == self.session.milestone() => {
+                PairingStatus::Registering
+            }
+            PairingOutcome::KeyConfirmed(_) => PairingStatus::Finished(PairingOutcome::Failed),
+            other => PairingStatus::Finished(other),
+        };
+        let outcome = match self.attempt.observer.publish(status, None) {
+            Some(PairingStatus::Registering) => outcome,
             Some(PairingStatus::Finished(result)) => result,
             _ => PairingOutcome::Canceled,
         };
-        (self.session, outcome)
+        (
+            PairingHandoff {
+                session: self.session,
+                attempt: self.attempt,
+            },
+            outcome,
+        )
     }
 }
 
 impl PairingSession {
+    pub(super) fn milestone(&self) -> SessionState {
+        if self.adding_sender() {
+            SessionState::Completed
+        } else {
+            SessionState::CredentialReady
+        }
+    }
+
     pub async fn cancel(&self) {
         let _ = timeout(Duration::from_secs(2), self.service.cancel_session(self)).await;
     }

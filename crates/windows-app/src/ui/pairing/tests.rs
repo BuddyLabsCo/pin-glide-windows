@@ -24,10 +24,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 use super::{PAIRING, PairingStage, PairingWindow};
 use crate::{
     fixture::{
-        accept, accept_creation, accept_events, assert_delete, read_request_parts, send_state,
-        snapshot,
+        accept, accept_creation, accept_events, acceptor, assert_delete, listen,
+        read_request_parts, send_state, snapshot,
     },
-    service::tests::{acceptor, listen, local_service},
     startup_tests::select_test_backend,
     ui::{self, WELCOME},
 };
@@ -68,8 +67,7 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
         return;
     }
     select_test_backend().unwrap();
-    let (listener, origin) = listen("localhost");
-    let service = local_service(&origin);
+    let (listener, service) = listen();
     let process = crate::application::Process::start(Some(service)).unwrap();
     let created = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = mpsc::channel();

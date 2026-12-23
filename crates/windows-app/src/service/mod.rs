@@ -9,6 +9,3 @@ pub use receiver_core::pairing::{PairingOutcome, SessionState};
 pub use receiver_core::{DeliveryStatus, service::Service};
 #[cfg(windows)]
 pub(crate) use reconnect::{connectivity_improved, power_changed};
-
-#[cfg(test)]
-pub(crate) mod tests;

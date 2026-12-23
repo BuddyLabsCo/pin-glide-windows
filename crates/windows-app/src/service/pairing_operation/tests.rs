@@ -1,8 +1,7 @@
-use super::{PairingProgress, ProgressUpdates, watch};
+use super::{PairingProgress, Progress, ProgressUpdates, watch};
 
-pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receiver<PairingProgress>)
-{
-    let (snapshot, progress) = watch::channel(PairingProgress::Preparing);
+pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receiver<Progress>) {
+    let (snapshot, progress) = watch::channel(Progress::Display(PairingProgress::Preparing));
     (
         ProgressUpdates {
             snapshot,

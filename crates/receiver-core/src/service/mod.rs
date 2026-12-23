@@ -28,8 +28,13 @@ mod redemption;
 mod session;
 mod websocket;
 
-pub use session::{ClaimedPairing, PairingTarget};
+pub use redemption::Redemption;
+pub use session::{ClaimedPairing, PairingAttempt, PairingHandoff, PairingTarget};
 pub use websocket::SubscriptionError;
+
+#[cfg(feature = "test-support")]
+#[path = "../../tests/support/proxy.rs"]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;
@@ -171,15 +176,16 @@ impl Service {
         let Some(PostPairingSessionsSuccess::Status201(created)) = response.entity else {
             return Err(CreateError::InvalidResponse);
         };
-        let session = created.session;
-        if session.mode != mode
-            || !crate::pairing::valid_id(&session.session_id)
+        let session = *created.session;
+        if session.mode != mode {
+            return Err(CreateError::InvalidResponse);
+        }
+        let expires_at = OffsetDateTime::parse(&session.expires_at, &Rfc3339)
+            .map_err(|_| CreateError::InvalidResponse)?;
+        let session = pairing_snapshot::Snapshot::from(session);
+        if !crate::pairing::valid_id(&session.session_id)
             || !crate::pairing::valid_id(&session.receiver_id)
-            || session.state != pairing_session_view::State::AwaitingAuthorization
-            || session.sender_id.is_some()
-            || session.pairing_id.is_some()
-            || session.receiver_confirmed
-            || session.sender_confirmed
+            || !session.awaiting_authorization()
             || receiver_id.is_some_and(|id| id != session.receiver_id)
             || created.pairing_token.trim().is_empty()
         {
@@ -191,8 +197,7 @@ impl Service {
             mode,
             session_id: session.session_id,
             receiver_id: session.receiver_id,
-            expires_at: OffsetDateTime::parse(&session.expires_at, &Rfc3339)
-                .map_err(|_| CreateError::InvalidResponse)?,
+            expires_at,
             pairing_token: zeroize::Zeroizing::new(created.pairing_token),
             pairing_token_expires_at: OffsetDateTime::parse(
                 &created.pairing_token_expires_at,
@@ -231,17 +236,9 @@ impl Service {
         {
             return Err(CompletionError::InvalidResponse);
         }
-        pairing_snapshot::Snapshot {
-            session_id: snapshot.session_id,
-            receiver_id: snapshot.receiver_id,
-            pairing_id: snapshot.pairing_id,
-            sender_id: snapshot.sender_id,
-            state: session_state(snapshot.state),
-            receiver_confirmed: snapshot.receiver_confirmed,
-            sender_confirmed: snapshot.sender_confirmed,
-        }
-        .validated(&session.session_id, &session.receiver_id)
-        .ok_or(CompletionError::InvalidResponse)
+        pairing_snapshot::Snapshot::from(snapshot)
+            .validated(&session.session_id, &session.receiver_id)
+            .ok_or(CompletionError::InvalidResponse)
     }
 }
 
@@ -336,22 +333,4 @@ fn client_builder() -> ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(15))
-}
-
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn monitored_service(
-    root: &[u8],
-    origin: &str,
-    upgraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Service {
-    let proxy = std::env::var("HTTPS_PROXY").unwrap();
-    let service = reqwest::Url::parse(origin).unwrap().origin();
-    let client = client_builder()
-        .tls_certs_only([reqwest::Certificate::from_pem(root).unwrap()])
-        .proxy(reqwest::Proxy::custom(move |url| {
-            (url.origin() != service || upgraded.load(std::sync::atomic::Ordering::Acquire))
-                .then(|| proxy.clone())
-        }));
-    Service::with_builder(origin, client).unwrap()
 }

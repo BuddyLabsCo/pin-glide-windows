@@ -14,6 +14,7 @@ pub enum PairingStatus {
     Preparing,
     Waiting { seconds: u64 },
     Confirming,
+    Registering,
     Finished(PairingOutcome),
 }
 
@@ -66,6 +67,12 @@ struct State {
     qr: Option<Arc<QrCode>>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
+}
+
+#[derive(Clone)]
+pub struct PairingObserver {
+    commands: Arc<Commands>,
+    pub(crate) cancel: Arc<watch::Sender<bool>>,
 }
 
 pub struct Core {
@@ -127,7 +134,10 @@ impl Commands {
         }
     }
 
-    pub(crate) fn begin_pairing(&self) -> Option<Arc<watch::Sender<bool>>> {
+    pub(crate) fn begin_pairing(
+        self: &Arc<Self>,
+        status: PairingStatus,
+    ) -> Option<PairingObserver> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
             return None;
@@ -137,30 +147,50 @@ impl Commands {
             previous.send_replace(true);
         }
         state.qr = None;
-        state.snapshot.pairing = Some(PairingStatus::Preparing);
+        state.snapshot.pairing = Some(status);
         state
             .pending
             .retain(|event| !matches!(event, Event::State(snapshot) if snapshot.pairing.is_some()));
         let snapshot = state.snapshot;
         self.enqueue(state, Event::State(snapshot));
-        Some(cancel)
+        Some(PairingObserver {
+            commands: self.clone(),
+            cancel,
+        })
+    }
+}
+
+impl PairingObserver {
+    fn current(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+        let state = self.commands.state.lock().unwrap();
+        Arc::ptr_eq(state.pairing.as_ref()?, &self.cancel).then_some(state)
     }
 
-    pub(crate) fn publish_pairing(
+    pub fn status(&self) -> Option<PairingStatus> {
+        self.current()?.snapshot.pairing
+    }
+
+    pub fn qr(&self) -> Option<(Arc<QrCode>, u64)> {
+        let state = self.current()?;
+        let PairingStatus::Waiting { seconds } = state.snapshot.pairing? else {
+            return None;
+        };
+        if *self.cancel.borrow() {
+            return None;
+        }
+        Some((state.qr.clone()?, seconds))
+    }
+
+    pub(crate) fn publish(
         &self,
-        attempt: &Arc<watch::Sender<bool>>,
         status: PairingStatus,
         qr: Option<Arc<QrCode>>,
     ) -> Option<PairingStatus> {
-        let mut state = self.state.lock().unwrap();
-        if !state
-            .pairing
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, attempt))
-        {
+        let mut state = self.current()?;
+        if matches!(state.snapshot.pairing, Some(PairingStatus::Finished(_))) {
             return None;
         }
-        let canceled = *attempt.borrow();
+        let canceled = *self.cancel.borrow();
         let status = if canceled {
             PairingStatus::Finished(PairingOutcome::Canceled)
         } else {
@@ -168,12 +198,10 @@ impl Commands {
         };
         state.qr = if canceled { None } else { qr };
         state.snapshot.pairing = Some(status);
-        if matches!(status, PairingStatus::Finished(_)) {
-            state.pairing = None;
-        }
         let snapshot = state.snapshot;
-        self.enqueue(state, Event::State(snapshot));
-        Some(status)
+        self.commands.enqueue(state, Event::State(snapshot));
+        // Waking the host releases the state lock and may start a replacement.
+        self.status().filter(|current| *current == status)
     }
 }
 
@@ -222,8 +250,12 @@ impl Core {
         self.commands.state.lock().unwrap().snapshot
     }
 
-    pub fn pairing_qr(&self) -> Option<Arc<QrCode>> {
-        self.commands.state.lock().unwrap().qr.clone()
+    pub fn observe_pairing(&self) -> Option<PairingObserver> {
+        let cancel = self.commands.state.lock().unwrap().pairing.clone()?;
+        Some(PairingObserver {
+            commands: self.commands.clone(),
+            cancel,
+        })
     }
 
     pub fn next_event(&self) -> Option<Event> {

@@ -6,7 +6,7 @@ use std::{
 
 use qrcode::QrCode;
 use receiver_core::{
-    Command, Core,
+    Command, Core, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
     service::ClaimedPairing,
@@ -33,8 +33,13 @@ pub enum PairingProgress {
     Finished(PairingOutcome),
 }
 
+pub(super) enum Progress {
+    Waiting(PairingObserver),
+    Display(PairingProgress),
+}
+
 pub struct PairingOperation {
-    progress: watch::Receiver<PairingProgress>,
+    progress: watch::Receiver<Progress>,
     delivery: watch::Receiver<DeliveryStatus>,
     worker: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
     inbox: Arc<Mutex<Inbox>>,
@@ -52,7 +57,7 @@ pub enum PairingStart {
 type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
 
 pub(super) struct ProgressUpdates {
-    snapshot: watch::Sender<PairingProgress>,
+    snapshot: watch::Sender<Progress>,
     pub(super) delivery: watch::Sender<DeliveryStatus>,
     notify: Arc<dyn Fn() + Send + Sync>,
     pub(super) unlocked_epoch: fn() -> Option<u64>,
@@ -79,23 +84,23 @@ impl ProgressUpdates {
         }
     }
 
-    pub(super) fn publish(&self, progress: PairingProgress) {
-        if self.snapshot.send_if_modified(|snapshot| {
-            let unchanged = match (&*snapshot, &progress) {
-                (
-                    PairingProgress::Waiting { seconds: shown, .. },
-                    PairingProgress::Waiting { seconds, .. },
-                ) => shown == seconds,
-                (PairingProgress::Confirming, PairingProgress::Confirming) => true,
-                _ => false,
-            };
-            if !unchanged {
-                *snapshot = progress;
+    fn pairing_changed(&self, observer: PairingObserver) {
+        match observer.status() {
+            Some(PairingStatus::Waiting { .. }) => {
+                self.snapshot.send_replace(Progress::Waiting(observer));
+                (self.notify)();
             }
-            !unchanged
-        }) {
-            (self.notify)();
+            Some(PairingStatus::Confirming) => self.publish(PairingProgress::Confirming),
+            Some(PairingStatus::Finished(outcome)) => {
+                self.publish(PairingProgress::Finished(outcome))
+            }
+            _ => {}
         }
+    }
+
+    pub(super) fn publish(&self, progress: PairingProgress) {
+        self.snapshot.send_replace(Progress::Display(progress));
+        (self.notify)();
     }
 }
 
@@ -207,7 +212,17 @@ impl PairingOperation {
     }
 
     pub fn current(&self) -> PairingProgress {
-        self.progress.borrow().clone()
+        match &*self.progress.borrow() {
+            Progress::Display(progress) => progress.clone(),
+            Progress::Waiting(observer) => match observer.qr() {
+                Some((code, seconds)) => PairingProgress::Waiting { code, seconds },
+                None => match observer.status() {
+                    Some(PairingStatus::Confirming) => PairingProgress::Confirming,
+                    Some(PairingStatus::Finished(outcome)) => PairingProgress::Finished(outcome),
+                    _ => PairingProgress::Finished(PairingOutcome::Canceled),
+                },
+            },
+        }
     }
 
     pub fn delivery_status(&self) -> DeliveryStatus {

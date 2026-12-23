@@ -10,14 +10,13 @@ async fn checks_the_existing_socket_after_resume() {
     use std::sync::mpsc;
     use tokio::sync::oneshot;
 
-    use crate::service::{
-        pairing_operation::tests::progress_channel,
-        tests::{accept_loopback, acceptor, listen, local_service, socket},
+    use crate::{
+        fixture::{acceptor, listen, socket, tls::accept_loopback},
+        service::pairing_operation::tests::progress_channel,
     };
 
     const TOKEN: &str = "fixture-r";
-    let (listener, origin) = listen("localhost");
-    let service = local_service(&origin);
+    let (listener, service) = listen();
     let (acknowledged, pong) = oneshot::channel();
     let (stop, stopped) = mpsc::channel();
     let server = std::thread::spawn(move || {

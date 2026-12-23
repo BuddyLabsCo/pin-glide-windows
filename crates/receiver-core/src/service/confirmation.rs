@@ -33,11 +33,7 @@ impl ClaimedPairing {
     }
 
     pub async fn report_confirmation(&mut self) -> PairingOutcome {
-        let milestone = if self.session.adding_sender() {
-            SessionState::Completed
-        } else {
-            SessionState::CredentialReady
-        };
+        let milestone = self.session.milestone();
         wait_for_confirmation(
             self.session.service.confirm_receiver(&self.session),
             confirmation_milestone(&mut self.events, &self.claim, milestone),
@@ -95,6 +91,10 @@ async fn wait_for_confirmation(
             status: StatusCode::GONE,
             code,
         }) if code.as_deref() == Some("pairing_session_expired") => PairingOutcome::Expired,
+        Err(CompletionError::Rejected {
+            status: StatusCode::CONFLICT,
+            code,
+        }) if code.as_deref() == Some("operation_superseded") => PairingOutcome::Superseded,
         _ => PairingOutcome::Failed,
     };
     timeout(Duration::from_secs(2), milestone)

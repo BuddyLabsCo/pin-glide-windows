@@ -126,6 +126,8 @@ impl PairingEvents {
                 if self.mode != pairing_session_view::Mode::NewReceiver
                     || ready.session_id != self.session_id
                     || ready.receiver_id != self.receiver_id
+                    || OffsetDateTime::parse(&ready.expires_at, &Rfc3339).ok()
+                        != Some(self.expires_at)
                 {
                     return Err(SubscriptionError::Protocol);
                 }

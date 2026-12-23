@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use receiver_core::{
     pairing::{EnrollmentAction, EnrollmentEvent},
-    service::{PairingSession, SubscriptionError},
+    service::{PairingAttempt, PairingSession, Redemption, SubscriptionError},
 };
 
 use super::{
@@ -16,22 +16,26 @@ pub(super) async fn finish_enrollment(
     store: &RegistrationStore,
     updates: &ProgressUpdates,
     mut stopping: impl Future + Unpin,
-    session: Option<&PairingSession>,
+    attempt: PairingAttempt,
+    session: Option<PairingSession>,
 ) {
     let outcome = tokio::select! {
         biased;
         _ = &mut stopping => return,
-        outcome = issue_credential(service, store, updates, session) => outcome,
+        outcome = issue_credential(service, store, updates, session.as_ref()) => outcome,
     };
+    drop(session);
     match outcome {
         Ok(pending) => {
             tokio::select! {
                 biased;
                 _ = stopping => {}
-                () = connect_and_promote(service, store, updates, pending) => {}
+                () = connect_and_promote(service, store, updates, pending, &attempt) => {}
             }
         }
-        Err(outcome) => updates.publish(PairingProgress::Finished(outcome)),
+        Err(_) => updates.publish(PairingProgress::Finished(
+            attempt.finish_registration(false),
+        )),
     }
 }
 
@@ -100,6 +104,7 @@ async fn connect_and_promote(
     store: &RegistrationStore,
     updates: &ProgressUpdates,
     pending: Enrollment,
+    attempt: &PairingAttempt,
 ) {
     updates.publish(PairingProgress::Connecting);
     let result = async {
@@ -114,13 +119,19 @@ async fn connect_and_promote(
             .finish_enrollment(&pending.operation_id, true)
             .map_err(|_| PairingOutcome::Failed)?
             .ok_or(PairingOutcome::Failed)?;
+        let outcome = attempt.finish_registration(true);
+        if outcome == PairingOutcome::Canceled {
+            return Ok(());
+        }
         updates.publish(PairingProgress::Completed { pairing_id });
         receiver.receive(store, connection).await;
         Ok(())
     }
     .await;
-    if let Err(outcome) = result {
-        updates.publish(PairingProgress::Finished(outcome));
+    if result.is_err() {
+        updates.publish(PairingProgress::Finished(
+            attempt.finish_registration(false),
+        ));
     }
 }
 
@@ -161,11 +172,13 @@ async fn redeem(
     };
     service
         .redeem(
-            &pending.session_id,
-            &pending.receiver_id,
-            &token,
-            &pending.operation_id,
-            attempt,
+            Redemption {
+                session_id: &pending.session_id,
+                receiver_id: &pending.receiver_id,
+                token: &token,
+                operation_id: &pending.operation_id,
+                attempt,
+            },
             &store.storage,
         )
         .await

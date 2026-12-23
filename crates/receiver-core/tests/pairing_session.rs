@@ -10,9 +10,10 @@ use native_tls::{TlsAcceptor, TlsStream};
 use receiver_core::{
     Command, Core, Event, PairingStatus, Storage,
     pairing::{PairingOutcome, SessionState},
-    service::{PairingTarget, Service},
+    service::{ClaimedPairing, PairingTarget, Service},
 };
 use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio_tungstenite::tungstenite::{
     Message, WebSocket,
     protocol::{CloseFrame, frame::coding::CloseCode},
@@ -66,24 +67,44 @@ impl Peer {
     }
 
     fn create(&self, id: &str, token: &str, expiry: &str) -> Value {
+        self.create_session(id, token, expiry, expiry, false)
+    }
+
+    fn create_session(
+        &self,
+        id: &str,
+        token: &str,
+        expiry: &str,
+        token_expiry: &str,
+        adding: bool,
+    ) -> Value {
         let mut request = BufReader::new(self.accept());
         let (line, headers, body) = socket::read_request_parts(&mut request);
         assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
-        assert!(
-            !headers
-                .iter()
-                .any(|h| h.to_lowercase().starts_with("authorization:"))
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({"mode":"new_receiver"})
-        );
+        let body = serde_json::from_slice::<Value>(&body).unwrap();
+        if adding {
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("Authorization: Bearer receiver-r\r\n"))
+            );
+            assert_eq!(body, json!({"mode":"add_sender","receiverId":"receiver-1"}));
+        } else {
+            assert!(
+                !headers
+                    .iter()
+                    .any(|h| h.to_lowercase().starts_with("authorization:"))
+            );
+            assert_eq!(body, json!({"mode":"new_receiver"}));
+        }
         let session = json!({
-            "sessionId":id, "receiverId":"receiver-1", "mode":"new_receiver",
+            "sessionId":id, "receiverId":"receiver-1", "mode":body["mode"],
             "state":"awaiting_authorization","expiresAt":expiry,
             "senderConfirmed":false,"receiverConfirmed":false
         });
-        let body = json!({"session":session,"pairingToken":token,"pairingTokenExpiresAt":session["expiresAt"]}).to_string();
+        let body =
+            json!({"session":session,"pairingToken":token,"pairingTokenExpiresAt":token_expiry})
+                .to_string();
         write!(request.get_mut(), "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         drop(request);
         session
@@ -114,6 +135,41 @@ impl Peer {
         request.into_inner()
     }
 
+    fn claim(&self, core: &Core, expiry: &str) -> (ClaimedPairing, WebSocket<Connection>, Value) {
+        self.claim_for(core, expiry, PairingTarget::NewReceiver)
+    }
+
+    fn claim_for(
+        &self,
+        core: &Core,
+        expiry: &str,
+        target: PairingTarget<'_>,
+    ) -> (ClaimedPairing, WebSocket<Connection>, Value) {
+        let adding = matches!(target, PairingTarget::AddSender { .. });
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let mut claim = None;
+                core.run(async {
+                    claim = Some(
+                        core.pair(&self.service, target, std::future::pending::<()>(), |_| {})
+                            .await
+                            .unwrap(),
+                    );
+                });
+                claim.unwrap()
+            });
+            let mut session = self.create_session("old", "restricted-old", expiry, expiry, adding);
+            let mut events = self.open("old", "restricted-old", &session);
+            session["state"] = json!("awaiting_confirmation");
+            session["senderId"] = json!("sender-1");
+            session["pairingId"] = json!("pairing-1");
+            send_state(&mut events, &session);
+            let claim = worker.join().unwrap();
+            wait_for(core, PairingStatus::Confirming);
+            (claim, events, session)
+        })
+    }
+
     fn run(&self, core: &Core) -> PairingOutcome {
         let mut outcome = None;
         core.run(async {
@@ -140,19 +196,23 @@ fn send_state(events: &mut WebSocket<Connection>, session: &Value) {
 }
 
 fn start(directory: &tempfile::TempDir) -> Core {
+    start_with_wake(directory, || {})
+}
+
+fn start_with_wake(directory: &tempfile::TempDir, wake: impl Fn() + Send + Sync + 'static) -> Core {
     let storage = Storage {
         directory: directory.path().to_owned(),
         protect: |_| panic!("unclaimed session must stay in memory"),
         unprotect: |_| panic!("anonymous pairing does not need R"),
     };
-    Core::start(storage, true, || {}).unwrap()
+    Core::start(storage, true, wake).unwrap()
 }
 
 const EXPIRY: &str = "2099-01-01T00:05:00Z";
 const NO_CONTENT: &[u8] = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
 
 #[test]
-fn reopening_keeps_the_qr_and_refresh_retires_the_previous_session() {
+fn refresh_retires_the_previous_session_while_its_delete_is_pending() {
     let directory = tempfile::tempdir().unwrap();
     let core = start(&directory);
     let peer = Peer::new();
@@ -172,20 +232,18 @@ fn reopening_keeps_the_qr_and_refresh_retires_the_previous_session() {
         };
         start();
         let mut first = open("first", "restricted-first");
-        let code = core.pairing_qr().unwrap();
-        core.commands.submit(Command::Refresh).unwrap();
-        assert!(Arc::ptr_eq(&code, &core.pairing_qr().unwrap()));
+        let code = core.observe_pairing().unwrap().qr().unwrap().0;
         first.close(None).unwrap();
         let mut delayed = peer.delete("first", "restricted-first");
         assert_eq!(
             core.snapshot().pairing,
             Some(PairingStatus::Finished(PairingOutcome::Failed))
         );
-        assert!(core.pairing_qr().is_none());
+        assert!(core.observe_pairing().unwrap().qr().is_none());
 
         start();
         let _second = open("second", "restricted-second");
-        let fresh = core.pairing_qr().unwrap();
+        let fresh = core.observe_pairing().unwrap().qr().unwrap().0;
         assert!(
             code.width() != fresh.width()
                 || (0..code.width())
@@ -196,7 +254,10 @@ fn reopening_keeps_the_qr_and_refresh_retires_the_previous_session() {
             finished.recv_timeout(Duration::from_secs(3)).unwrap(),
             PairingOutcome::Failed
         );
-        assert!(Arc::ptr_eq(&fresh, &core.pairing_qr().unwrap()));
+        assert!(Arc::ptr_eq(
+            &fresh,
+            &core.observe_pairing().unwrap().qr().unwrap().0
+        ));
 
         core.commands.submit(Command::CancelPairing).unwrap();
         peer.delete("second", "restricted-second")
@@ -207,7 +268,7 @@ fn reopening_keeps_the_qr_and_refresh_retires_the_previous_session() {
             PairingOutcome::Canceled
         );
         wait_for(&core, PairingStatus::Finished(PairingOutcome::Canceled));
-        assert!(core.pairing_qr().is_none());
+        assert!(core.observe_pairing().unwrap().qr().is_none());
     });
     assert!(directory.path().read_dir().unwrap().next().is_none());
 }
@@ -240,7 +301,7 @@ fn preserves_terminal_state_before_policy_close_and_reports_unexpected_close() {
                     .unwrap();
             }
             assert_eq!(result.join().unwrap(), expected);
-            assert!(core.pairing_qr().is_none());
+            assert!(core.observe_pairing().unwrap().qr().is_none());
             wait_for(&core, PairingStatus::Finished(expected));
         });
     }
@@ -287,79 +348,48 @@ fn upgrade_rejection_distinguishes_expiry_from_other_failures() {
                     .unwrap();
             }
             assert_eq!(result.join().unwrap(), expected);
-            assert!(core.pairing_qr().is_none());
+            assert!(core.observe_pairing().unwrap().qr().is_none());
             wait_for(&core, PairingStatus::Finished(expected));
         });
     }
 }
 
 #[test]
-fn the_countdown_expires_at_the_original_session_deadline() {
-    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-
-    let directory = tempfile::tempdir().unwrap();
-    let core = start(&directory);
-    let peer = Peer::new();
-    thread::scope(|scope| {
-        let result = scope.spawn(|| peer.run(&core));
-        let deadline = OffsetDateTime::now_utc() + Duration::from_secs(3);
-        let session = peer.create("test", "restricted", &deadline.format(&Rfc3339).unwrap());
-        let _events = peer.open("test", "restricted", &session);
-        wait_for(&core, PairingStatus::Waiting { seconds: 1 });
-        assert!(core.pairing_qr().is_some());
-        assert_eq!(result.join().unwrap(), PairingOutcome::Expired);
-        wait_for(&core, PairingStatus::Finished(PairingOutcome::Expired));
-        assert!(core.pairing_qr().is_none());
-    });
+fn the_countdown_expires_at_the_earlier_session_or_token_deadline() {
+    for token_first in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let core = start(&directory);
+        let peer = Peer::new();
+        thread::scope(|scope| {
+            let result = scope.spawn(|| peer.run(&core));
+            let deadline = OffsetDateTime::now_utc() + Duration::from_secs(3);
+            let early = deadline.format(&Rfc3339).unwrap();
+            let (expiry, token_expiry) = if token_first {
+                (EXPIRY, early.as_str())
+            } else {
+                (early.as_str(), EXPIRY)
+            };
+            let session = peer.create_session("test", "restricted", expiry, token_expiry, false);
+            let _events = peer.open("test", "restricted", &session);
+            wait_for(&core, PairingStatus::Waiting { seconds: 2 });
+            let (original, _) = core.observe_pairing().unwrap().qr().unwrap();
+            wait_for(&core, PairingStatus::Waiting { seconds: 1 });
+            let (resumed, seconds) = core.observe_pairing().unwrap().qr().unwrap();
+            assert!(Arc::ptr_eq(&original, &resumed));
+            assert_eq!(seconds, 1);
+            wait_for(&core, PairingStatus::Finished(PairingOutcome::Expired));
+            assert_eq!(result.join().unwrap(), PairingOutcome::Expired);
+            assert!(core.observe_pairing().unwrap().qr().is_none());
+            assert_eq!(
+                peer.listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        });
+    }
 }
 
-#[test]
-fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
-    let directory = tempfile::tempdir().unwrap();
-    let core = start(&directory);
-    let peer = Peer::new();
-    thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            let mut claim = None;
-            core.run(async {
-                claim = Some(
-                    core.pair(
-                        &peer.service,
-                        PairingTarget::NewReceiver,
-                        std::future::pending::<()>(),
-                        |_| {},
-                    )
-                    .await
-                    .unwrap(),
-                );
-            });
-            claim.unwrap()
-        });
-        let mut session = peer.create("old", "restricted-old", EXPIRY);
-        let mut events = peer.open("old", "restricted-old", &session);
-        wait_for(&core, PairingStatus::Waiting { seconds: 300 });
-        session["state"] = json!("awaiting_confirmation");
-        session["senderId"] = json!("sender-1");
-        session["pairingId"] = json!("pairing-1");
-        send_state(&mut events, &session);
-        let claim = first.join().unwrap();
-        wait_for(&core, PairingStatus::Confirming);
-        assert!(core.pairing_qr().is_none());
+#[path = "pairing_session/lifetime.rs"]
+mod lifetime;
 
-        let second = scope.spawn(|| peer.run(&core));
-        let mut fresh = peer.create("fresh", "restricted-fresh", EXPIRY);
-        let mut current = peer.open("fresh", "restricted-fresh", &fresh);
-        wait_for(&core, PairingStatus::Waiting { seconds: 300 });
-        let code = core.pairing_qr().unwrap();
-        core.run(async {
-            assert_eq!(claim.interrupted().await, PairingOutcome::Canceled);
-        });
-        let (_, outcome) =
-            claim.finish(PairingOutcome::KeyConfirmed(SessionState::CredentialReady));
-        assert_eq!(outcome, PairingOutcome::Canceled);
-        assert!(Arc::ptr_eq(&code, &core.pairing_qr().unwrap()));
-        fresh["state"] = json!("expired");
-        send_state(&mut current, &fresh);
-        assert_eq!(second.join().unwrap(), PairingOutcome::Expired);
-    });
-}
+#[path = "pairing_session/confirmation.rs"]
+mod confirmation;

@@ -11,26 +11,30 @@ use crate::{
     pairing::{EnrollmentEvent, PairingOutcome},
 };
 
+pub struct Redemption<'a> {
+    pub session_id: &'a str,
+    pub receiver_id: &'a str,
+    pub token: &'a str,
+    pub operation_id: &'a str,
+    pub attempt: i64,
+}
+
 impl Service {
     pub async fn redeem(
         &self,
-        session_id: &str,
-        receiver_id: &str,
-        token: &str,
-        operation_id: &str,
-        attempt: i64,
+        redemption: Redemption<'_>,
         storage: &Storage,
     ) -> Result<EnrollmentEvent<Vec<u8>>, PairingOutcome> {
-        let request = RedeemRequest::new(attempt, operation_id.to_owned());
+        let request = RedeemRequest::new(redemption.attempt, redemption.operation_id.to_owned());
         let config = &self.config;
-        let session_id = urlencode(session_id);
+        let session_id = urlencode(redemption.session_id);
         let response = config
             .client
             .post(format!(
                 "{}/v2/pairing-sessions/{session_id}/receiver-token",
                 config.base_path
             ))
-            .bearer_auth(token)
+            .bearer_auth(redemption.token)
             .json(&request)
             .send()
             .await;
@@ -43,7 +47,8 @@ impl Service {
         };
         match response.json::<IssuedReceiverToken>().await {
             Ok(issued)
-                if issued.receiver_id == receiver_id && !issued.receiver_token.is_empty() =>
+                if issued.receiver_id == redemption.receiver_id
+                    && !issued.receiver_token.is_empty() =>
             {
                 let token = Zeroizing::new(issued.receiver_token);
                 (storage.protect)(token.as_bytes())

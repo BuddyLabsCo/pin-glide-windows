@@ -5,16 +5,16 @@ use std::{
 };
 
 use receiver_core::{
-    Core, PairingStatus,
+    Core,
     delivery::Inbox,
     pairing::PairingOutcome,
-    service::{ClaimedPairing, PairingTarget},
+    service::{ClaimedPairing, PairingHandoff, PairingTarget},
 };
 use tokio::sync::{oneshot, watch};
 
 use super::{
-    PairingOperation, PairingProgress, PairingStart, ProgressUpdates, RegistrationStore, Service,
-    SmsReceiver, verify_and_save,
+    PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates, RegistrationStore,
+    Service, SmsReceiver, verify_and_save,
 };
 use crate::service::{
     DeliveryStatus, SessionState, enrollment::finish_enrollment, reconnect::Reconnect,
@@ -29,7 +29,7 @@ pub(super) fn spawn(
     core: Option<Arc<Core>>,
     unlocked_epoch: fn() -> Option<u64>,
 ) -> PairingOperation {
-    let (snapshot, progress) = watch::channel(PairingProgress::Preparing);
+    let (snapshot, progress) = watch::channel(Progress::Display(PairingProgress::Preparing));
     let (delivery_updates, delivery) = watch::channel(DeliveryStatus::Unregistered);
     let (stop, stopping) = oneshot::channel();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
@@ -101,7 +101,9 @@ pub(super) fn spawn(
         });
     let worker = worker.ok().map(|worker| (stop, worker));
     if worker.is_none() {
-        snapshot.send_replace(PairingProgress::Finished(PairingOutcome::CreateFailed));
+        snapshot.send_replace(Progress::Display(PairingProgress::Finished(
+            PairingOutcome::CreateFailed,
+        )));
         notify();
     }
     PairingOperation {
@@ -177,7 +179,9 @@ pub(super) async fn drive(
     if let Some(store) = store {
         match (store.enrollment(), start) {
             (Ok(Some(_)), PairingStart::ResumePending) => {
-                finish_enrollment(service, store, updates, stopping, None).await;
+                if let Some(attempt) = core.resume_registration() {
+                    finish_enrollment(service, store, updates, stopping, attempt, None).await;
+                }
                 return;
             }
             (Ok(Some(pending)), PairingStart::Fresh)
@@ -204,16 +208,7 @@ pub(super) async fn drive(
         Some((receiver_id, ref token)) => PairingTarget::AddSender { receiver_id, token },
         None => PairingTarget::NewReceiver,
     };
-    let publish = |status| match status {
-        PairingStatus::Preparing => updates.publish(PairingProgress::Preparing),
-        PairingStatus::Waiting { seconds } => {
-            if let Some(code) = core.pairing_qr() {
-                updates.publish(PairingProgress::Waiting { code, seconds });
-            }
-        }
-        PairingStatus::Confirming => updates.publish(PairingProgress::Confirming),
-        PairingStatus::Finished(outcome) => updates.publish(PairingProgress::Finished(outcome)),
-    };
+    let publish = |observer| updates.pairing_changed(observer);
     let Ok(pairing) = core.pair(service, target, &mut stopping, publish).await else {
         return;
     };
@@ -244,12 +239,14 @@ async fn finish_pairing(
             pairing.report_confirmation().await
         } => (outcome, false),
     };
-    let (session, mut outcome) = pairing.finish(outcome);
+    let (PairingHandoff { session, attempt }, mut outcome) = pairing.finish(outcome);
     if outcome == PairingOutcome::KeyConfirmed(SessionState::CredentialReady) {
         if let Some(store) = store {
-            finish_enrollment(service, store, updates, stopping, Some(&session)).await;
+            finish_enrollment(service, store, updates, stopping, attempt, Some(session)).await;
         } else {
-            updates.publish(PairingProgress::Finished(PairingOutcome::Failed));
+            updates.publish(PairingProgress::Finished(
+                attempt.finish_registration(false),
+            ));
         }
         return;
     }
@@ -258,11 +255,14 @@ async fn finish_pairing(
         let result = store.finish_add_sender(&session.session_id, &session.receiver_id, completed);
         drop(pending_add);
         if completed {
-            if let Ok(Some(pairing_id)) = result {
+            let pairing_id = result.ok().flatten();
+            outcome = attempt.finish_registration(pairing_id.is_some());
+            if let Some(pairing_id) = pairing_id
+                && outcome == PairingOutcome::KeyConfirmed(SessionState::Completed)
+            {
                 updates.publish(PairingProgress::Completed { pairing_id });
                 return;
             }
-            outcome = PairingOutcome::Failed;
         }
     } else if let Some(store) = store {
         let _ = store.discard_enrollment_key(&session.session_id);

@@ -3,16 +3,15 @@ use std::sync::mpsc;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::service::{
-    pairing_operation::tests::progress_channel,
-    tests::{accept_loopback_with_timeout, acceptor, listen, local_service, socket},
+use crate::{
+    fixture::{acceptor, listen, socket, tls::accept_loopback_with_timeout},
+    service::pairing_operation::tests::progress_channel,
 };
 
 #[tokio::test]
 async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
     const TOKEN: &str = "fixture-r";
-    let (listener, origin) = listen("localhost");
-    let service = local_service(&origin);
+    let (listener, service) = listen();
     let (replacement, replaced) = oneshot::channel();
     let (stop, stopped) = mpsc::channel();
     let server = std::thread::spawn(move || {
@@ -78,8 +77,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     use tokio_tungstenite::tungstenite::Message;
 
     const TOKEN: &str = "fixture-r";
-    let (listener, origin) = listen("localhost");
-    let service = local_service(&origin);
+    let (listener, service) = listen();
     let (replacement, replaced) = oneshot::channel();
     let (receipt_sent, receipt_received) = oneshot::channel();
     let (continue_sending, may_send) = mpsc::channel();

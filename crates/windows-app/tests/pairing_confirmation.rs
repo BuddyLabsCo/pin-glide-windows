@@ -17,7 +17,7 @@ mod support;
 
 use std::{fs, io::BufReader, path::PathBuf, sync::mpsc, time::Duration};
 
-use receiver_core::Core;
+use receiver_core::{Core, PairingStatus};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
@@ -174,6 +174,7 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
             _ => {}
         }
         if first_attempt.try_recv().is_ok() {
+            assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
             operation.shutdown();
             operation = start();
         }
@@ -182,6 +183,10 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
     };
     let _ = finished.send(());
     assert_eq!(actual, expected);
+    assert_eq!(
+        core.snapshot().pairing,
+        Some(PairingStatus::Finished(expected))
+    );
     if matches!(scenario, Scenario::WriteRejected) {
         assert_eq!(fs::read(&path).unwrap(), br#"{"version":99}"#);
     } else if scenario.definitive_rejection() {

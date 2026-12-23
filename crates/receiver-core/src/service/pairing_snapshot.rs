@@ -15,7 +15,29 @@ pub struct Claim {
     pub sender_id: String,
 }
 
+impl From<pin_glide_http::models::PairingSessionView> for Snapshot {
+    fn from(snapshot: pin_glide_http::models::PairingSessionView) -> Self {
+        Self {
+            session_id: snapshot.session_id,
+            receiver_id: snapshot.receiver_id,
+            pairing_id: snapshot.pairing_id,
+            sender_id: snapshot.sender_id,
+            state: super::session_state(snapshot.state),
+            receiver_confirmed: snapshot.receiver_confirmed,
+            sender_confirmed: snapshot.sender_confirmed,
+        }
+    }
+}
+
 impl Snapshot {
+    pub fn awaiting_authorization(&self) -> bool {
+        self.state == SessionState::AwaitingAuthorization
+            && self.pairing_id.is_none()
+            && self.sender_id.is_none()
+            && !self.sender_confirmed
+            && !self.receiver_confirmed
+    }
+
     pub fn validated(self, session_id: &str, receiver_id: &str) -> Option<Self> {
         if self.session_id != session_id
             || self.receiver_id != receiver_id
@@ -26,12 +48,7 @@ impl Snapshot {
         }
         let has_claim = self.pairing_id.is_some() && self.sender_id.is_some();
         let valid = match self.state {
-            SessionState::AwaitingAuthorization => {
-                self.pairing_id.is_none()
-                    && self.sender_id.is_none()
-                    && !self.sender_confirmed
-                    && !self.receiver_confirmed
-            }
+            SessionState::AwaitingAuthorization => self.awaiting_authorization(),
             SessionState::AwaitingConfirmation => has_claim,
             SessionState::CredentialReady
             | SessionState::CredentialIssued

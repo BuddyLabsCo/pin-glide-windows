@@ -264,7 +264,7 @@ Trust the loopback fixture CA only in that profile, then discard the profile
 after testing.
 
 ```powershell
-certutil -user -addstore Root .\crates\windows-app\tests\fixtures\service\ca.pem
+certutil -user -addstore Root .\crates\receiver-core\tests\fixtures\service\ca.pem
 $env:PINGLIDE_SERVICE_URL = 'https://localhost:49354'
 .\packaging\windows\build.ps1 -Unsigned
 $env:PINGLIDE_DISPOSABLE_PROFILE = '1'
