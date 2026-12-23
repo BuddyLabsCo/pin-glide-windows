@@ -21,7 +21,17 @@ use crate::{
 
 #[test]
 fn isolated_fixture_has_no_default_service_connection() {
-    in_test_process(|_| assert!(ui::connect_service().is_none()));
+    const ORIGIN: &str = "https://127.0.0.1:12345";
+    run_isolated(
+        |command| {
+            assert!(ui::connect_service_at(Some(ORIGIN)).is_some());
+            command.status().unwrap()
+        },
+        |_| {
+            assert!(ui::connect_service_at(Some(ORIGIN)).is_none());
+            assert!(ui::connect_service().is_none());
+        },
+    );
 }
 
 #[test]

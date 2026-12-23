@@ -7,10 +7,7 @@ use windows_sys::Win32::{
     Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, POINT},
     Graphics::Gdi::ClientToScreen,
     UI::{
-        HiDpi::{
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-            SetThreadDpiAwarenessContext,
-        },
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{
             GetKeyNameTextW, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, RegisterHotKey,
             UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_NEXT, VK_PACKET, VK_RETURN,
@@ -257,8 +254,7 @@ fn windows_registration_failure_is_shown_when_restoring_a_shortcut() {
 }
 
 fn assert_hover_above_feedback(window: HWND, state: &str) {
-    // SAFETY: Windows supplies the DPI of the live Settings window.
-    let scale = |logical| logical * unsafe { GetDpiForWindow(window) } as i32 / 96;
+    let scale = |logical| logical * window_size::logical_dpi(window) / 96;
     let pixels =
         |top| main_capture::capture_rgb(window, (scale(155), scale(top)), (scale(115), scale(24)));
     let mut original_cursor = POINT::default();

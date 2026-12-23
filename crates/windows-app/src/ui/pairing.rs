@@ -225,10 +225,14 @@ pub(super) fn start_operation(notify: fn(), start: PairingStart) -> PairingOpera
 }
 
 pub(crate) fn connect_service() -> Option<Service> {
+    connect_service_at(option_env!("PINGLIDE_SERVICE_URL"))
+}
+
+pub(crate) fn connect_service_at(origin: Option<&str>) -> Option<Service> {
     if crate::test_environment::directory().is_some() {
         return None;
     }
-    option_env!("PINGLIDE_SERVICE_URL").and_then(|origin| Service::new(origin).ok())
+    origin.and_then(|origin| Service::new(origin).ok())
 }
 
 pub(super) fn delivery_status() -> Option<DeliveryStatus> {

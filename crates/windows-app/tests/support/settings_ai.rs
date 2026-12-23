@@ -140,10 +140,23 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_eq!(fs::read(&path).unwrap(), committed);
     exit_from_tray(&mut restarted);
 
+    check_custom_configuration(&fixture, &proxy, &observer, system_chinese);
+}
+
+fn check_custom_configuration(
+    fixture: &Fixture,
+    proxy: &str,
+    observer: &std::net::TcpListener,
+    system_chinese: bool,
+) {
+    let path = fixture.path().join("core-settings.json");
+    let provider = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    provider.set_nonblocking(true).unwrap();
+    let provider_url = format!("http://{}/v1", provider.local_addr().unwrap());
     let saved = json!({
         "version": 1, "enabled": true, "source": "custom",
         "custom": {
-            "base_url": "https://api.example.com/v1",
+            "base_url": provider_url,
             "model_name": "demo-chat",
             "reasoning_effort": "low",
             "protected_api_key": super::dpapi::protect(b"synthetic-key")
@@ -169,7 +182,16 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     exit_from_tray(&mut incomplete_app);
     fs::write(&path, saved.to_string()).unwrap();
 
-    let restarted = AppProcess(fixture.command().spawn().unwrap());
+    let mut restarted = AppProcess(
+        fixture
+            .command()
+            .env("HTTPS_PROXY", proxy)
+            .env("HTTP_PROXY", proxy)
+            .env("ALL_PROXY", proxy)
+            .env("NO_PROXY", "127.0.0.1")
+            .spawn()
+            .unwrap(),
+    );
     let (_, settings) = open_settings(&restarted);
     assert_label(settings, ENTRY);
     assert_status(settings, "自定义");
@@ -181,7 +203,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_label(settings, "Base URL");
     assert_eq!(
         main_capture::edit_value(handle, "Base URL", None),
-        "https://api.example.com/v1"
+        provider_url
     );
     assert_eq!(
         main_capture::edit_value(handle, "Model name", None),
@@ -191,6 +213,16 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
         main_capture::edit_value(handle, "API Key", None),
         "••••••••"
     );
+    click(settings, 325, 170);
+    key(settings, VK_UP);
+    key(settings, VK_RETURN);
+    wait_saved(&path, true, "built_in");
+    assert_eq!(read_settings(&path)["custom"], saved["custom"]);
+    click(settings, 325, 170);
+    key(settings, VK_DOWN);
+    key(settings, VK_RETURN);
+    wait_saved(&path, true, "custom");
+    assert_eq!(read_settings(&path), saved);
     click(settings, 35, 32);
     click(settings, 350, 90);
     if system_chinese {
@@ -205,7 +237,15 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     main_capture::toggle(handle, "Use AI to extract codes");
     wait_saved(&path, false, "custom");
     assert!(!main_capture::accessible_name(handle, "Model source").unwrap());
-    drop(restarted);
+    exit_from_tray(&mut restarted);
+    assert!(
+        matches!(provider.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "selecting configured Custom must never contact its provider"
+    );
+    assert!(
+        matches!(observer.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "source selection must not issue a Service credential request"
+    );
 }
 
 fn open_settings(child: &AppProcess) -> (HWND, HWND) {

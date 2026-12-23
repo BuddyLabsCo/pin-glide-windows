@@ -7,7 +7,25 @@ use crate::storage::settings::Language;
 #[ignore = "requires an interactive Windows desktop"]
 fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     use slint::{ComponentHandle, LogicalPosition, LogicalSize, platform::WindowEvent};
-    use std::io::Write;
+    use std::{io::Write, process::Command};
+
+    const CHILD: &str = "PINGLIDE_AI_ENTRY_HOVER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ui::settings::tests::ai_entry_hover_uses_the_approved_fill_and_clears_on_exit",
+                "--ignored",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(
+            child.success(),
+            "AI entry hover test failed in its child process"
+        );
+        return;
+    }
 
     crate::startup_tests::select_test_backend().unwrap();
     let settings = crate::SettingsWindow::new().unwrap();
