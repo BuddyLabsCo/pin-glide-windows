@@ -13,6 +13,10 @@ drains the queue on the Slint thread. Closing a window, activating the tray
 instance or retrying the UI loop reuses the running Core and its operations.
 Exit stops commands, clears queued events, cancels work and joins the workers
 before releasing the runtime. The host waits for accepted cleanup intents.
+Registered reception and pending enrollment start before Slint initialization.
+During a backend outage the native tray loop updates readiness, discards
+undisplayable originals and keeps the connection alive. A retry attaches
+the pending view to the existing operation.
 
 ## 2. Repository layout
 
@@ -76,7 +80,8 @@ within 500 lines.
   triggers an immediate replacement attempt. Keep control frames responsive
   during Receipt writes and authentication. Reserve space in the ordered
   authentication queue before writing a Receipt. Keep that queue across
-  socket replacements. Hold deliveries for the in-flight add-Sender
+  socket replacements. A denied reconnect stops new arrivals and drains
+  accepted work. Shutdown or verified revocation cancels the backlog. Hold deliveries for the in-flight add-Sender
   association with a separate capacity until its key is promoted or the
   attempt ends. Leave excess deliveries for that association unacknowledged
   and continue authenticating deliveries from active Pairings. Drain

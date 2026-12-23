@@ -93,6 +93,7 @@ impl DeliveryQueue {
                 if event.receiver_id != self.receiver_id {
                     return Err(DeliveryStatus::Protocol);
                 }
+                updates.cancel_authentication.send_replace(true);
                 updates
                     .inbox
                     .lock()
@@ -215,31 +216,34 @@ pub(super) fn start_processing(
     let store = store.clone();
     let inbox = updates.inbox.clone();
     let notify = updates.notify_sms.clone();
+    let mut cancelled = updates.cancel_authentication.subscribe();
     let mut pending = store.watch_pending_adds();
     let runtime = tokio::runtime::Handle::current();
     let worker = tokio::task::spawn_blocking(move || {
         let mut held = VecDeque::new();
         runtime.block_on(async {
-            // The connection owner drops the only sender when the operation ends.
-            while !receive.is_closed() {
+            // A denied reconnect closes input, but a pending Sender can still be promoted.
+            let mut drained = false;
+            while !drained || !held.is_empty() {
                 let queued = tokio::select! {
                     biased;
+                    _ = cancelled.wait_for(|stop| *stop) => break,
                     _ = pending.changed(), if !held.is_empty() => None,
-                    queued = receive.recv() => match queued {
-                        Some(queued) => Some(queued),
-                        None => break,
-                    },
+                    queued = receive.recv(), if !drained => {
+                        drained = queued.is_none();
+                        queued
+                    }
                 };
                 let process =
                     |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
-                        if receive.is_closed() {
+                        if *cancelled.borrow() {
                             return;
                         }
                         let incoming = queued.incoming;
                         let result = delivery.and_then(|delivery| {
                             authenticate(&receiver_id, delivery, incoming.arrival, &store, &inbox)
                         });
-                        if receive.is_closed() {
+                        if *cancelled.borrow() {
                             return;
                         }
                         match result {

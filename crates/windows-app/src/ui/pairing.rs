@@ -1,9 +1,11 @@
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use super::{Receiver, StartPairing};
 
 use crate::service::{
     DeliveryStatus, PairingOperation, PairingOutcome, PairingProgress, PairingStart, Service,
 };
-use crate::storage::{RegistrationStore, SenderNameError};
+use crate::storage::SenderNameError;
 use crate::{NamePaste, PairingStage, PairingWindow, platform};
 use i_slint_core::{
     input::{InternalKeyEvent, KeyEvent, KeyEventType},
@@ -25,7 +27,7 @@ struct View {
     window: PairingWindow,
     operation: PairingOperation,
     rendered_code: Option<Arc<QrCode>>,
-    start: Box<dyn Fn() -> PairingOperation>,
+    start: StartPairing,
     named: bool,
 }
 
@@ -34,7 +36,7 @@ pub(super) fn open(chinese: bool) -> Result<(), PlatformError> {
 }
 
 pub(crate) fn resume_pairing() -> Result<(), PlatformError> {
-    create_view(platform::chinese(), start_operation, false, false).map(drop)
+    create_view(platform::chinese(), Rc::new(start_operation), false, false).map(drop)
 }
 
 pub fn open_pairing(
@@ -44,7 +46,7 @@ pub fn open_pairing(
     if reopen()? {
         return Ok(PAIRING.with_borrow(|pairing| pairing.as_ref().unwrap().window.clone_strong()));
     }
-    create_view(chinese, start, true, false)
+    create_view(chinese, Rc::new(start), true, false)
 }
 
 pub fn visible_pairing() -> Option<PairingWindow> {
@@ -66,7 +68,7 @@ pub(super) fn enrolling() -> bool {
 
 pub(super) fn open_from_main(
     chinese: bool,
-    start: impl Fn(fn(), PairingStart) -> PairingOperation + 'static,
+    start: StartPairing,
     adding: bool,
 ) -> Result<PairingWindow, PlatformError> {
     let resumable = PAIRING.with_borrow_mut(|view| {
@@ -78,26 +80,12 @@ pub(super) fn open_from_main(
     if resumable && reopen()? {
         return Ok(PAIRING.with_borrow(|view| view.as_ref().unwrap().window.clone_strong()));
     }
-    create_view(
-        chinese,
-        move |notify, phase| {
-            start(
-                notify,
-                if adding {
-                    PairingStart::AddSender
-                } else {
-                    phase
-                },
-            )
-        },
-        true,
-        adding,
-    )
+    create_view(chinese, start, true, adding)
 }
 
 fn create_view(
     chinese: bool,
-    start: impl Fn(fn(), PairingStart) -> PairingOperation + 'static,
+    start: StartPairing,
     visible: bool,
     adding_device: bool,
 ) -> Result<PairingWindow, PlatformError> {
@@ -128,12 +116,25 @@ fn create_view(
         window.show()?;
         super::focus(window.window());
     }
+    let resumed = if visible {
+        None
+    } else {
+        super::REGISTERED.take()
+    };
+    let operation = resumed.unwrap_or_else(|| {
+        let phase = if adding_device {
+            PairingStart::AddSender
+        } else {
+            PairingStart::ResumePending
+        };
+        start(super::notify_progress, phase)
+    });
     let previous = PAIRING.with_borrow_mut(|pairing| {
         let mut view = View {
             window: window.clone_strong(),
-            operation: start(super::notify_progress, PairingStart::ResumePending),
+            operation,
             rendered_code: None,
-            start: Box::new(move || start(super::notify_progress, PairingStart::Fresh)),
+            start,
             named: false,
         };
         view.render();
@@ -158,8 +159,8 @@ pub(super) fn reopen_pending_name() -> Result<bool, PlatformError> {
     reopen_view(true)
 }
 
-pub(super) fn registration() -> Option<RegistrationStore> {
-    PAIRING.with_borrow(|pairing| pairing.as_ref()?.operation.registration().cloned())
+pub(super) fn receiver() -> Option<Receiver> {
+    PAIRING.with_borrow(|pairing| pairing.as_ref()?.receiver())
 }
 
 fn reopen_view(pending_name_only: bool) -> Result<bool, PlatformError> {
@@ -172,10 +173,7 @@ fn reopen_view(pending_name_only: bool) -> Result<bool, PlatformError> {
             return Ok(false);
         }
         if view.named {
-            if let Some(store) = view.operation.registration() {
-                return super::show_registered(store, view.window.get_chinese());
-            }
-            return Ok(false);
+            return view.show_main();
         }
         view.window
             .set_motion_enabled(platform::animations_enabled());
@@ -269,15 +267,15 @@ fn retire_unavailable() {
     });
     if let Some(view) = view {
         let visible = view.window.window().is_visible();
-        let store = view.operation.registration().cloned();
+        let receiver = view.receiver();
         let _ = view.window.hide();
         if !view.window.get_adding_device() {
             super::replace_registered(Some(view.operation));
         } else {
             view.operation.shutdown();
         }
-        if visible && let Some(store) = store {
-            let _ = super::show_registered(&store, view.window.get_chinese());
+        if visible && let Some(receiver) = receiver {
+            let _ = super::show_registered(&receiver, view.window.get_chinese());
         }
     }
 }
@@ -285,10 +283,7 @@ fn retire_unavailable() {
 fn back() {
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
-        let Some(store) = view.operation.registration() else {
-            return;
-        };
-        if let Ok(true) = super::show_registered(store, view.window.get_chinese()) {
+        if let Ok(true) = view.show_main() {
             let _ = view.window.hide();
             view.render();
             view.named |= view.window.get_stage() == PairingStage::Completed;
@@ -300,7 +295,15 @@ fn refresh() {
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {
-            let previous = std::mem::replace(&mut view.operation, (view.start)());
+            let phase = if view.window.get_adding_device() {
+                PairingStart::AddSender
+            } else {
+                PairingStart::Fresh
+            };
+            let previous = std::mem::replace(
+                &mut view.operation,
+                (view.start)(super::notify_progress, phase),
+            );
             crate::application::retire(previous);
             view.render();
         }
@@ -368,7 +371,7 @@ fn finish_naming() {
             store.name_sender(&pairing_id, &input.encode_utf16().collect::<Vec<_>>())
         };
         let error = match result {
-            Ok(_) => match super::show_registered(store, view.window.get_chinese()) {
+            Ok(_) => match view.show_main() {
                 Ok(true) => {
                     view.named = true;
                     let _ = view.window.hide();
@@ -400,6 +403,20 @@ pub(super) fn name_error(chinese: bool, error: SenderNameError) -> &'static str 
 }
 
 impl View {
+    fn receiver(&self) -> Option<Receiver> {
+        Some(Receiver {
+            store: self.operation.registration()?.clone(),
+            start: self.start.clone(),
+        })
+    }
+
+    fn show_main(&self) -> Result<bool, PlatformError> {
+        let Some(receiver) = self.receiver() else {
+            return Ok(false);
+        };
+        super::show_registered(&receiver, self.window.get_chinese()).map(|window| window.is_some())
+    }
+
     fn render(&mut self) {
         let progress = self.operation.current();
         let stage = match &progress {

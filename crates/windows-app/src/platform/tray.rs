@@ -3,7 +3,10 @@ use std::io;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicPtr, Ordering},
+};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,6 +37,7 @@ use crate::storage::settings::Shortcut;
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 pub(super) const ACTIVATE: u32 = WM_APP + 2;
+const CORE_WAKE: u32 = WM_APP + 4;
 const OPEN: u32 = 1;
 const SETTINGS: u32 = 2;
 const EXIT: u32 = 3;
@@ -44,11 +48,22 @@ const TRAY_CLASS: &str = "BuddyLabsCo.PinGlide.Tray";
 static EXPLORER_RESTART: OnceLock<u32> = OnceLock::new();
 
 thread_local! {
-    static WITHOUT_UI: Cell<bool> = const { Cell::new(false) };
     static ACTIVATION_EVENT: RefCell<Option<Arc<OwnedHandle>>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<SessionNotifications>> = const { RefCell::new(None) };
     static TRAY_WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
     static DELIVERY_STATUS: Cell<DeliveryStatus> = const { Cell::new(DeliveryStatus::Unregistered) };
+}
+
+static FALLBACK_WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
+
+pub(crate) fn without_ui() -> bool {
+    !FALLBACK_WINDOW.load(Ordering::Acquire).is_null()
+}
+
+pub(crate) fn wake_fallback() -> bool {
+    let window = FALLBACK_WINDOW.load(Ordering::Acquire);
+    // SAFETY: the tray outlives the Core workers and the message contains no pointers.
+    !window.is_null() && unsafe { PostMessageW(window, CORE_WAKE, 0, 0) != 0 }
 }
 
 pub struct Tray {
@@ -113,16 +128,17 @@ impl Tray {
     }
 
     pub fn run_without_ui(&self) -> io::Result<bool> {
-        WITHOUT_UI.set(true);
+        FALLBACK_WINDOW.store(self.window, Ordering::Release);
+        crate::application::dispatch();
         let mut message = MSG::default();
-        loop {
+        let result = loop {
             // SAFETY: message is writable and only this thread reads and dispatches its queue.
             unsafe {
                 match GetMessageW(&raw mut message, null_mut(), 0, 0) {
-                    -1 => return Err(io::Error::last_os_error()),
-                    0 => {
-                        WITHOUT_UI.set(false);
-                        return Ok(message.wParam != 0);
+                    -1 => break Err(io::Error::last_os_error()),
+                    0 => break Ok(message.wParam != 0),
+                    _ if message.hwnd == self.window && message.message == CORE_WAKE => {
+                        crate::application::dispatch();
                     }
                     _ => {
                         TranslateMessage(&message);
@@ -130,7 +146,10 @@ impl Tray {
                     }
                 }
             }
-        }
+        };
+        crate::application::dispatch();
+        FALLBACK_WINDOW.store(null_mut(), Ordering::Release);
+        result
     }
 }
 
@@ -325,7 +344,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
-            if !WITHOUT_UI.get() {
+            if !without_ui() {
                 let _ = slint::invoke_from_event_loop(|| {
                     crate::ui::update_motion();
                     crate::ui::refresh_preferences();
@@ -381,11 +400,11 @@ fn tray_event(window: HWND, event: u32) {
     };
     match choice {
         OPEN => open(),
-        SETTINGS if WITHOUT_UI.get() => open(),
+        SETTINGS if without_ui() => open(),
         SETTINGS => {
             let _ = slint::invoke_from_event_loop(crate::ui::open_settings);
         }
-        EXIT if WITHOUT_UI.get() => {
+        EXIT if without_ui() => {
             // SAFETY: the menu callback runs on the thread pumping the native queue.
             unsafe { PostQuitMessage(0) };
         }
@@ -397,7 +416,7 @@ fn tray_event(window: HWND, event: u32) {
 }
 
 fn open() {
-    if WITHOUT_UI.get() {
+    if without_ui() {
         // SAFETY: the native loop treats a nonzero quit code as an explicit reopen request.
         unsafe { PostQuitMessage(1) };
     } else {

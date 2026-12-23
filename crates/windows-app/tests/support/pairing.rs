@@ -33,6 +33,14 @@ pub type Socket = WebSocket<Connection>;
 
 #[cfg(debug_assertions)]
 pub fn in_test_process(run: impl FnOnce(&std::path::Path)) {
+    run_isolated(|command| command.status().unwrap(), run);
+}
+
+#[cfg(debug_assertions)]
+pub fn run_isolated(
+    launch: impl FnOnce(&mut std::process::Command) -> std::process::ExitStatus,
+    run: impl FnOnce(&std::path::Path),
+) {
     let thread = std::thread::current();
     let name = thread.name().unwrap();
     if std::env::var("PINGLIDE_ISOLATED_TEST").as_deref() == Ok(name) {
@@ -43,12 +51,12 @@ pub fn in_test_process(run: impl FnOnce(&std::path::Path)) {
         .prefix("PinGlideTest-")
         .tempdir()
         .unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name])
-        .env("PINGLIDE_ISOLATED_TEST", name)
-        .env("PINGLIDE_TEST_DIRECTORY", directory.path())
-        .status()
-        .unwrap();
+    let status = launch(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("PINGLIDE_ISOLATED_TEST", name)
+            .env("PINGLIDE_TEST_DIRECTORY", directory.path()),
+    );
     assert!(status.success(), "{name}");
 }
 

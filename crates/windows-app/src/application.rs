@@ -42,23 +42,31 @@ pub(crate) fn start_operation(start: PairingStart) -> Option<PairingOperation> {
 pub(crate) fn retire(operation: PairingOperation) {
     PROCESS.with_borrow_mut(|host| {
         if let Some(host) = host {
-            host.retiring.retain(|previous| !previous.worker_finished());
+            for completed in host
+                .retiring
+                .extract_if(.., |previous| previous.worker_finished())
+            {
+                completed.shutdown();
+            }
             host.retiring.push(operation);
         }
     });
 }
 
-fn dispatch() {
+pub(crate) fn dispatch() {
     let Some((core, show_original)) = PROCESS.with_borrow(|host| {
         let host = host.as_ref()?;
         Some((host.core.clone(), host.show_original))
     }) else {
         return;
     };
+    let fallback = platform::without_ui();
     while let Some(event) = core.next_event() {
         match event {
             Event::State(snapshot) => platform::set_delivery_status(snapshot.delivery),
+            Event::Refresh if fallback => ui::update_delivery_status(),
             Event::Refresh => ui::refresh_progress(),
+            Event::Original(_) if fallback => {}
             Event::Original(message) => show_original(message),
         }
     }
@@ -72,7 +80,9 @@ impl Process {
             crate::storage::current_storage()?,
             service.is_some(),
             || {
-                let _ = slint::invoke_from_event_loop(dispatch);
+                if !platform::wake_fallback() {
+                    let _ = slint::invoke_from_event_loop(dispatch);
+                }
             },
         )?;
         PROCESS.set(Some(Host {

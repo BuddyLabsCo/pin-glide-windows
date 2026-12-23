@@ -15,9 +15,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::{
     fixture::*,
     platform,
+    registration_fixture::register,
     service::{PairingOperation, PairingStart, ReceivedSms},
     startup_tests::{select_test_backend, wait_for},
-    storage::RegistrationStore,
     ui,
 };
 
@@ -46,7 +46,7 @@ fn locked_arrivals_are_authenticated_but_only_the_fresh_original_reaches_the_hos
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOCKED: AtomicBool = AtomicBool::new(true);
     in_test_process(|directory| {
-        registration(directory);
+        register(directory, "我的设备");
         let storage = crate::platform_storage(directory.to_owned());
         let core = Arc::new(Core::start(storage, true, || {}).unwrap());
         let (listener, service) = listen();
@@ -87,7 +87,7 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
     let handle = tray.window() as usize;
     let (listener, service) = listen();
     let fixture_dir = tempfile::tempdir().unwrap();
-    registration(fixture_dir.path());
+    register(fixture_dir.path(), "我的设备");
     let storage = crate::platform_storage(fixture_dir.path().to_owned());
     let core = Arc::new(Core::start(storage, true, || {}).unwrap());
     let (deliver, messages) = mpsc::channel();
@@ -169,21 +169,6 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
     slint::run_event_loop_until_quit().unwrap();
     server.join().unwrap();
     drop(tray);
-}
-
-fn registration(directory: &std::path::Path) {
-    let path = directory.join("registration.json");
-    let store = RegistrationStore::new(path.clone());
-    std::fs::write(&path, json!({
-        "version": 4,
-        "receiver_id": "receiver-1",
-        "protected_receiver_token": store.protect_token(RECEIVER_TOKEN).unwrap(),
-        "active_pairings": {
-            "pairing-1": {
-                "sender_id": "sender-1", "protected_key": store.protect_token(&"K".repeat(32)).unwrap(), "name": "我的设备",
-            },
-        },
-    }).to_string()).unwrap();
 }
 
 fn deliver_sms(socket: &mut Socket, sequence: u8) {

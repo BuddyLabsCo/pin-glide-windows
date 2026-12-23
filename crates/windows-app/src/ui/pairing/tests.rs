@@ -258,3 +258,73 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
         server.join().unwrap();
     });
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
+    use crate::{
+        application::Process, fixture::*, registration_fixture::register,
+        service::PairingOperation, startup_tests::wait_for, storage::RegistrationStore,
+    };
+    use slint::{ComponentHandle, Model};
+    use std::fs;
+    in_test_process(|directory| {
+        select_test_backend().unwrap();
+        let process_path = register(directory, "Phone B");
+        let mut other: serde_json::Value =
+            serde_json::from_slice(&fs::read(&process_path).unwrap()).unwrap();
+        let store = RegistrationStore::new(process_path.clone());
+        other["receiver_id"] = json!("receiver-B");
+        other["protected_receiver_token"] = json!(store.protect_token("token-B").unwrap());
+        fs::write(&process_path, other.to_string()).unwrap();
+        let (process_listener, process_service) = crate::fixture::listen();
+        process_listener.set_nonblocking(true).unwrap();
+        let _process = Process::start(Some(process_service)).unwrap();
+        let explicit = tempfile::tempdir().unwrap();
+        let (listener, service) = crate::fixture::listen();
+        let path = crate::registration_fixture::issued(explicit.path(), &listener);
+        let pairing = ui::open_pairing(false, move |notify, start| {
+            let service = service.clone();
+            PairingOperation::start_with_registration(
+                move || Some(service),
+                notify,
+                path.clone(),
+                start,
+            )
+        })
+        .unwrap();
+        let tls = crate::fixture::acceptor();
+        let _delivery = accept_delivery(accept(&tls, &listener));
+        wait_for(
+            || {
+                ui::refresh_progress();
+                pairing.get_stage() == crate::PairingStage::Completed
+            },
+            "explicit receiver did not complete enrollment",
+        );
+        pairing.set_sender_name("Phone A".into());
+        pairing.invoke_finish_naming();
+        ui::open();
+        let main = ui::MAIN.with_borrow(|main| main.as_ref().unwrap().0.clone_strong());
+        assert_eq!(
+            main.get_sender_devices().row_data(0).unwrap().name,
+            "Phone A"
+        );
+        main.invoke_open_pairing();
+        let mut creation = std::io::BufReader::new(accept(&tls, &listener));
+        let (request, headers, body) = read_request_parts(&mut creation);
+        assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+        assert!(headers.iter().any(|header| {
+            header
+                .trim()
+                .eq_ignore_ascii_case(&format!("Authorization: Bearer {RECEIVER_TOKEN}"))
+        }));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"mode":"add_sender","receiverId":"receiver-1"})
+        );
+        assert!(
+            matches!(process_listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+    });
+}

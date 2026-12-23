@@ -189,6 +189,22 @@ async fn pairing_channel_rejects_other_versions_and_session_identities() {
     server.join().unwrap();
 }
 
+#[cfg(all(windows, debug_assertions))]
+pub(crate) fn monitored_service(
+    origin: &str,
+    upgraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Service {
+    let proxy = std::env::var("HTTPS_PROXY").unwrap();
+    let service = reqwest::Url::parse(origin).unwrap().origin();
+    let client = client_builder()
+        .tls_certs_only([reqwest::Certificate::from_pem(TEST_CA).unwrap()])
+        .proxy(reqwest::Proxy::custom(move |url| {
+            (url.origin() != service || upgraded.load(std::sync::atomic::Ordering::Acquire))
+                .then(|| proxy.clone())
+        }));
+    Service::with_builder(origin, client).unwrap()
+}
+
 pub(crate) fn local_service(
     listener: &TcpListener,
     origin: &str,

@@ -236,6 +236,80 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
 }
 
 #[test]
+fn rejected_reconnect_drains_acknowledged_originals_in_order() {
+    use receiver_core::{Core, Event};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    static KEY_READS: AtomicUsize = AtomicUsize::new(0);
+    static LOOKUP: Mutex<()> = Mutex::new(());
+    for denial in ["401 Unauthorized", "403 Forbidden"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registration.json");
+        let initial = registration();
+        fs::write(&path, &initial).unwrap();
+        let mut storage = windows_app::platform_storage(directory.path().to_owned());
+        storage.unprotect = |blob| {
+            let value = dpapi::unprotect(&json!(blob));
+            if value == KEY {
+                KEY_READS.fetch_add(1, Ordering::SeqCst);
+                drop(LOOKUP.lock().unwrap());
+            }
+            Ok(zeroize::Zeroizing::new(value))
+        };
+        let core = Arc::new(Core::start(storage, true, || {}).unwrap());
+        let (listener, service) = listen();
+        let guard = LOOKUP.lock().unwrap();
+        KEY_READS.store(0, Ordering::SeqCst);
+        let operation = PairingOperation::start_on(
+            &core,
+            || Some(1),
+            move || Some(service),
+            PairingStart::Registered,
+        );
+        let tls = acceptor();
+        let mut socket = accept_delivery(accept(&tls, &listener));
+        send_sms(&mut socket, "first", 1);
+        send_sms(&mut socket, "second", 2);
+        wait_for(|| KEY_READS.load(Ordering::SeqCst) == 1, "first key lookup");
+        drop(socket);
+        let mut replacement = std::io::BufReader::new(accept(&tls, &listener));
+        assert_eq!(
+            read_request_parts(&mut replacement).0,
+            "GET /v2/receiver/events HTTP/1.1\r\n"
+        );
+        write_response(
+            replacement.get_mut(),
+            denial,
+            &json!({"code":"credential_invalid"}),
+        );
+        wait_for(
+            || operation.delivery_status() == DeliveryStatus::Credential,
+            denial,
+        );
+        drop(guard);
+        let mut bodies = Vec::new();
+        wait_for(
+            || {
+                while let Some(event) = core.next_event() {
+                    if let Event::Original(message) = event {
+                        bodies.push(message.original.body);
+                    }
+                }
+                bodies.len() >= 2
+            },
+            "acknowledged SMS lost after denied reconnect",
+        );
+        assert_eq!(bodies, ["first", "second"]);
+        assert_eq!(KEY_READS.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read_to_string(path).unwrap(), initial);
+        operation.shutdown();
+    }
+}
+
+#[test]
 fn cleanup_discards_queued_originals_only_for_the_affected_authority() {
     use receiver_core::{Core, Event};
 

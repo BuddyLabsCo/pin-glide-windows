@@ -17,7 +17,7 @@ pub(crate) use popup::{
 pub(crate) use session::popup_epoch;
 pub(crate) use shell_metadata::configure_taskbar;
 pub use tray::Tray;
-pub(crate) use tray::{capture_shortcut, replace_shortcut};
+pub(crate) use tray::{capture_shortcut, replace_shortcut, wake_fallback, without_ui};
 pub(crate) use tray::{delivery_status, refresh_tooltip, set_delivery_status};
 
 use std::{cell::Cell, io};

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
@@ -26,21 +26,41 @@ pub(crate) fn start_receiver() -> bool {
     let Ok(store) = RegistrationStore::for_current_user() else {
         return false;
     };
-    if store.enrollment().is_ok_and(|entry| entry.is_some()) {
-        return true;
-    }
-    if store.has_registration() {
-        replace_registered(crate::application::start_operation(
-            PairingStart::Registered,
-        ));
-        update_delivery_status();
-    }
-    false
+    let pending = store.enrollment().is_ok_and(|entry| entry.is_some());
+    let start = if pending {
+        PairingStart::ResumePending
+    } else if store.has_registration() {
+        PairingStart::Registered
+    } else {
+        return false;
+    };
+    replace_registered(crate::application::start_operation(start));
+    update_delivery_status();
+    pending
+}
+
+type StartPairing = Rc<dyn Fn(fn(), PairingStart) -> PairingOperation>;
+
+#[derive(Clone)]
+struct Receiver {
+    store: RegistrationStore,
+    start: StartPairing,
+}
+
+fn current_receiver() -> Option<Receiver> {
+    pairing::receiver()
+        .or_else(|| MAIN.with_borrow(|main| Some(main.as_ref()?.1.clone())))
+        .or_else(|| {
+            Some(Receiver {
+                store: RegistrationStore::for_current_user().ok()?,
+                start: Rc::new(pairing::start_operation),
+            })
+        })
 }
 
 thread_local! {
     static WELCOME: RefCell<Option<WelcomeWindow>> = const { RefCell::new(None) };
-    static MAIN: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
+    static MAIN: RefCell<Option<(MainWindow, Receiver)>> = const { RefCell::new(None) };
     static REGISTERED: RefCell<Option<PairingOperation>> = const { RefCell::new(None) };
 }
 
@@ -51,18 +71,16 @@ pub fn open() {
 }
 
 pub fn open_settings() {
-    let store = pairing::registration().or_else(|| RegistrationStore::for_current_user().ok());
-    if let Err(error) = open_settings_with(store) {
+    if let Err(error) = open_settings_with(current_receiver()) {
         eprintln!("Could not open Settings: {error}");
     }
 }
 
-fn open_settings_with(store: Option<RegistrationStore>) -> Result<(), PlatformError> {
-    if let Some(store) = store
-        && let Some(main) =
-            registered_window(&store, platform::chinese(), pairing::start_operation)?
+fn open_settings_with(receiver: Option<Receiver>) -> Result<(), PlatformError> {
+    if let Some(receiver) = receiver
+        && let Some(main) = registered_window(&receiver, platform::chinese())?
     {
-        settings::show(&main, &store)?;
+        settings::show(&main, &receiver.store)?;
         hide_welcome()?;
         return pairing::hide();
     }
@@ -94,7 +112,7 @@ pub(crate) fn latest_otp() -> Option<zeroize::Zeroizing<String>> {
     })
 }
 
-fn update_delivery_status() {
+pub(crate) fn update_delivery_status() {
     let status = REGISTERED
         .with_borrow(|operation| operation.as_ref().map(PairingOperation::delivery_status))
         .or_else(pairing::delivery_status)
@@ -132,12 +150,7 @@ fn notify_progress() {
 
 fn refresh_delivery_ui() {
     sms::close_invalid();
-    let store = REGISTERED
-        .with_borrow(|operation| operation.as_ref()?.registration().cloned())
-        .or_else(pairing::registration);
-    if let Some(store) = store {
-        refresh_visible_main(&store);
-    }
+    refresh_visible_main();
     update_delivery_status();
 }
 
@@ -155,7 +168,7 @@ pub fn open_registered(
 ) -> Result<Option<MainWindow>, PlatformError> {
     let store = RegistrationStore::new(path);
     let registration = store.clone();
-    let start = move |notify, start| {
+    let start: StartPairing = Rc::new(move |notify, start| {
         PairingOperation::spawn(
             connect.clone(),
             notify,
@@ -163,8 +176,14 @@ pub fn open_registered(
             start,
             sms::receive,
         )
-    };
-    let window = show_registered_with(&store, chinese, start.clone())?;
+    });
+    let window = show_registered(
+        &Receiver {
+            store,
+            start: start.clone(),
+        },
+        chinese,
+    )?;
     if window.is_some() {
         replace_registered(Some(start(notify_progress, PairingStart::Registered)));
         update_delivery_status();
@@ -200,7 +219,7 @@ pub(crate) fn refresh_preferences() {
         }
     });
     MAIN.with_borrow(|main| {
-        if let Some(window) = main
+        if let Some((window, _)) = main
             && window.get_chinese() != chinese
         {
             window.set_chinese(chinese);
@@ -220,13 +239,13 @@ fn show() -> Result<(), PlatformError> {
     settings::hide()?;
     let main_visible = MAIN.with_borrow(|main| {
         main.as_ref()
-            .is_some_and(|window| window.window().is_visible())
+            .is_some_and(|(window, _)| window.window().is_visible())
     });
     if !main_visible && pairing::reopen()? {
         return hide_welcome();
     }
-    if let Ok(store) = RegistrationStore::for_current_user()
-        && show_registered(&store, platform::chinese())?
+    if let Some(receiver) = current_receiver()
+        && show_registered(&receiver, platform::chinese())?.is_some()
     {
         return Ok(());
     }
@@ -237,16 +256,11 @@ fn hide_welcome() -> Result<(), PlatformError> {
     WELCOME.with_borrow(|welcome| welcome.as_ref().map_or(Ok(()), ComponentHandle::hide))
 }
 
-fn show_registered(store: &RegistrationStore, chinese: bool) -> Result<bool, PlatformError> {
-    show_registered_with(store, chinese, pairing::start_operation).map(|window| window.is_some())
-}
-
-fn show_registered_with(
-    store: &RegistrationStore,
+fn show_registered(
+    receiver: &Receiver,
     chinese: bool,
-    start: impl Fn(fn(), PairingStart) -> PairingOperation + Clone + 'static,
 ) -> Result<Option<MainWindow>, PlatformError> {
-    let window = registered_window(store, chinese, start)?;
+    let window = registered_window(receiver, chinese)?;
     if let Some(window) = &window {
         show_main(window)?;
     }
@@ -254,15 +268,16 @@ fn show_registered_with(
 }
 
 fn registered_window(
-    store: &RegistrationStore,
+    receiver: &Receiver,
     chinese: bool,
-    start: impl Fn(fn(), PairingStart) -> PairingOperation + Clone + 'static,
 ) -> Result<Option<MainWindow>, PlatformError> {
+    let store = &receiver.store;
     if !store.has_registration() && !registered_revoked() {
         return Ok(None);
     }
     let window = MAIN.with_borrow_mut(|main| {
-        if let Some(window) = main {
+        if let Some((window, current)) = main {
+            *current = receiver.clone();
             return Ok(window.clone_strong());
         }
         let window = MainWindow::new()?;
@@ -270,32 +285,33 @@ fn registered_window(
         window
             .window()
             .on_close_requested(|| CloseRequestResponse::HideWindow);
-        let weak = window.as_weak();
-        let pairing_store = store.clone();
-        window.on_open_pairing(move || {
-            let Some(window) = weak.upgrade() else { return };
-            let adding = recovery_status(&pairing_store).is_none() && !pairing::enrolling();
-            let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
-            match result {
-                Ok(pairing) if pairing.window().is_visible() => {
-                    let _ = window.hide();
-                }
-                Ok(_) => {}
-                Err(error) => eprintln!("Could not open pairing: {error}"),
-            }
-        });
-        let weak = window.as_weak();
-        let store = store.clone();
-        window.on_open_settings(move || {
-            if let Some(main) = weak.upgrade()
-                && let Err(error) = settings::show(&main, &store)
-            {
-                eprintln!("Could not open Settings: {error}");
-            }
-        });
-        *main = Some(window.clone_strong());
+        *main = Some((window.clone_strong(), receiver.clone()));
         Ok::<_, PlatformError>(window)
     })?;
+    let start = receiver.start.clone();
+    let weak = window.as_weak();
+    let pairing_store = store.clone();
+    window.on_open_pairing(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let adding = recovery_status(&pairing_store).is_none() && !pairing::enrolling();
+        let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
+        match result {
+            Ok(pairing) if pairing.window().is_visible() => {
+                let _ = window.hide();
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("Could not open pairing: {error}"),
+        }
+    });
+    let weak = window.as_weak();
+    let settings_store = store.clone();
+    window.on_open_settings(move || {
+        if let Some(main) = weak.upgrade()
+            && let Err(error) = settings::show(&main, &settings_store)
+        {
+            eprintln!("Could not open Settings: {error}");
+        }
+    });
     refresh_main(&window, store);
     register_sender_actions(&window, store.clone());
     Ok(Some(window))
@@ -308,12 +324,12 @@ fn show_main(window: &MainWindow) -> Result<(), PlatformError> {
     Ok(())
 }
 
-fn refresh_visible_main(store: &RegistrationStore) {
+fn refresh_visible_main() {
     MAIN.with_borrow(|main| {
-        if let Some(window) = main
+        if let Some((window, receiver)) = main
             && window.window().is_visible()
         {
-            refresh_main(window, store);
+            refresh_main(window, &receiver.store);
         }
     });
 }
@@ -392,7 +408,7 @@ fn register_sender_actions(window: &MainWindow, store: RegistrationStore) {
             && store.delete_unreadable_pairing(&row.pairing_id).is_ok()
         {
             window.invoke_close_editor();
-            refresh_visible_main(&store);
+            refresh_visible_main();
             let weak = window.as_weak();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = weak.upgrade() {

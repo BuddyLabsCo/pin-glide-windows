@@ -183,6 +183,7 @@ pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receive
             notify_sms: std::sync::Arc::new(drop),
             unlocked_epoch: || Some(0),
             authentication: Default::default(),
+            cancel_authentication: watch::channel(false).0,
             delivery_capacity: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 crate::service::delivery::MAX_PENDING_DELIVERIES,
             )),

@@ -24,6 +24,9 @@ pub use application::{launch, select_backend};
 #[doc(hidden)]
 pub use platform::set_animation_preference_override;
 #[cfg(all(test, windows))]
+#[path = "../tests/support/registration.rs"]
+mod registration_fixture;
+#[cfg(all(test, windows))]
 mod startup_tests;
 
 #[cfg(test)]

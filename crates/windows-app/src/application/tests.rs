@@ -1,6 +1,5 @@
 use std::{
     fs,
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -16,33 +15,16 @@ use windows_sys::Win32::{
 };
 
 use super::*;
-use crate::{fixture::*, storage::RegistrationStore};
-
-fn register(directory: &Path) -> std::path::PathBuf {
-    let path = directory.join("registration.json");
-    let store = RegistrationStore::new(path.clone());
-    fs::write(
-        &path,
-        json!({
-            "version":4, "receiver_id":"receiver-1",
-            "protected_receiver_token": store.protect_token(RECEIVER_TOKEN).unwrap(),
-            "active_pairings":{"pairing-1":{
-                "sender_id":"sender-1", "name":"Phone",
-                "protected_key":store.protect_token(&"K".repeat(32)).unwrap()
-            }}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    path
-}
+use crate::{
+    fixture::*, registration_fixture::register, service::DeliveryStatus, startup_tests::wait_for,
+};
 
 #[test]
 fn explicit_registration_uses_its_own_storage_connector_and_callback() {
     in_test_process(|directory| {
         let _process = Process::start(None).unwrap();
         let other = tempfile::tempdir().unwrap();
-        let path = register(other.path());
+        let path = register(other.path(), "Phone");
         let (listener, service) = listen();
         static NOTIFIED: AtomicBool = AtomicBool::new(false);
         let operation = PairingOperation::start_with_registration(
@@ -62,35 +44,79 @@ fn explicit_registration_uses_its_own_storage_connector_and_callback() {
 #[test]
 fn registered_login_receives_during_backend_failure() {
     in_test_process(|directory| {
-        register(directory);
+        register(directory, "Phone");
         let instance = platform::Instance::claim(false).unwrap().unwrap();
         let (listener, service) = listen();
+        let log = directory.join("delivery-rejections.log");
         // SAFETY: this thread owns the native tray loop.
         let owner = unsafe { GetCurrentThreadId() };
-        let (failed, start) = mpsc::channel();
+        let (failed, attempts) = mpsc::channel::<Arc<Core>>();
         let server = thread::spawn(move || {
-            start.recv_timeout(Duration::from_secs(5)).unwrap();
-            let result = std::panic::catch_unwind(|| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let core = attempts.recv_timeout(Duration::from_secs(5)).unwrap();
                 let mut socket = accept_delivery(accept(&acceptor(), &listener));
-                send_authenticated_delivery(
-                    &mut socket,
-                    "pairing-1",
-                    "sender-1",
-                    &[b'K'; 32],
-                    ("hidden", 1),
-                    json!({"type":"verification_message","smsText":"Hidden SMS"}),
+                for sequence in 1..=81 {
+                    let id = sequence.to_string();
+                    let text = if sequence == 81 {
+                        json!(null)
+                    } else {
+                        json!("Hidden SMS")
+                    };
+                    send_authenticated_delivery(
+                        &mut socket,
+                        "pairing-1",
+                        "sender-1",
+                        &[b'K'; 32],
+                        (&id, sequence),
+                        json!({"type":"verification_message","smsText":text}),
+                    );
+                    assert_receipt(&mut socket, "sender-1", &id);
+                }
+                wait_for(
+                    || fs::read(&log).is_ok_and(|log| log == b"InvalidPlaintext\n"),
+                    "authentication stalled in the tray",
                 );
-                assert_receipt(&mut socket, "sender-1", "hidden");
-            });
-            // SAFETY: the tray thread made its queue before calling the backend selector.
+                wait_for(
+                    || core.snapshot().delivery == DeliveryStatus::Ready,
+                    "tray fallback never became ready",
+                );
+                assert!(platform::Instance::claim(true).unwrap().is_none());
+                let resumed = attempts.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(Arc::ptr_eq(&core, &resumed));
+                send_event(
+                    &mut socket,
+                    json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
+                );
+                wait_for(
+                    || core.snapshot().delivery == DeliveryStatus::Revoked,
+                    "tray fallback missed revocation",
+                );
+                assert!(platform::Instance::claim(true).unwrap().is_none());
+                attempts.recv_timeout(Duration::from_secs(5)).unwrap();
+            }));
+            // SAFETY: the tray thread owns this message queue until the server signals exit.
             assert_ne!(unsafe { PostThreadMessageW(owner, WM_QUIT, 0, 0) }, 0);
             result.unwrap();
         });
+        let mut expected = [
+            None,
+            Some(DeliveryStatus::Ready),
+            Some(DeliveryStatus::Revoked),
+        ]
+        .into_iter();
         run_with_connection(
             instance,
             false,
             || {
-                failed.send(()).unwrap();
+                let core = current_core().unwrap();
+                if let Some(status) = expected.next().unwrap() {
+                    assert_eq!(platform::delivery_status(), status);
+                    assert!(
+                        !std::iter::from_fn(|| core.next_event())
+                            .any(|event| matches!(event, Event::Original(_)))
+                    );
+                }
+                failed.send(core).unwrap();
                 Err(slint::PlatformError::Other("fixture failure".into()))
             },
             platform::Instance::listen,
@@ -98,20 +124,109 @@ fn registered_login_receives_during_backend_failure() {
         )
         .unwrap();
         server.join().unwrap();
+        assert_eq!(expected.len(), 0);
     });
 }
 
 #[test]
-fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction() {
-    use crate::{
-        service::PairingProgress,
-        startup_tests::{select_test_backend, wait_for},
-    };
-
+fn issued_receiver_authenticates_before_the_ui_backend_recovers() {
     in_test_process(|directory| {
-        select_test_backend().unwrap();
         let (listener, service) = listen();
-        let _process = Process::start(Some(service.clone())).unwrap();
+        let path = crate::registration_fixture::issued(directory, &listener);
+        let instance = platform::Instance::claim(false).unwrap().unwrap();
+        // SAFETY: this is the thread which will run the fallback message loop.
+        let owner = unsafe { GetCurrentThreadId() };
+        let (failed, start) = mpsc::channel::<Arc<Core>>();
+        let server = thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let core = start.recv_timeout(Duration::from_secs(5)).unwrap();
+                let mut socket = accept_delivery(accept(&acceptor(), &listener));
+                wait_for(
+                    || core.snapshot().delivery == DeliveryStatus::Ready,
+                    "issued R did not become ready during fallback",
+                );
+                assert!(path.exists() && !path.with_extension("pending.json").exists());
+                send_authenticated_delivery(
+                    &mut socket,
+                    "pairing-1",
+                    "sender-1",
+                    &[b'K'; 32],
+                    ("issued", 1),
+                    json!({"type":"verification_message","smsText":"Before UI"}),
+                );
+                assert_receipt(&mut socket, "sender-1", "issued");
+                socket
+            }));
+            let retry = usize::from(result.is_ok());
+            // SAFETY: the owner is running the fixture's native tray loop.
+            assert_ne!(unsafe { PostThreadMessageW(owner, WM_QUIT, retry, 0) }, 0);
+            result.unwrap()
+        });
+        let mut first = true;
+        run_with_connection(
+            instance,
+            false,
+            || {
+                if std::mem::take(&mut first) {
+                    failed.send(current_core().unwrap()).unwrap();
+                    return Err(slint::PlatformError::Other("fixture failure".into()));
+                }
+                crate::startup_tests::select_test_backend()?;
+                slint::invoke_from_event_loop(|| {
+                    assert_eq!(ui::delivery_status(), DeliveryStatus::Ready);
+                    assert_eq!(ui::popup_count(), 0);
+                    slint::quit_event_loop().unwrap();
+                })
+                .unwrap();
+                Ok(())
+            },
+            platform::Instance::listen,
+            move || Some(service),
+        )
+        .unwrap();
+        let mut socket = server.join().unwrap();
+        assert_peer_left(&mut socket);
+    });
+}
+
+fn observe_outbound_requests(command: &mut std::process::Command) -> std::process::ExitStatus {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let mut child = command
+        .env("HTTPS_PROXY", &proxy)
+        .env("HTTP_PROXY", &proxy)
+        .env("ALL_PROXY", &proxy)
+        .env_remove("NO_PROXY")
+        .spawn()
+        .unwrap();
+    let mut requests = 0;
+    loop {
+        let status = child.try_wait().unwrap();
+        match listener.accept() {
+            Ok(_) => requests += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if let Some(status) = status {
+                    assert_eq!(requests, 0, "unexpected credential or model traffic");
+                    return status;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("outbound observer failed: {error}"),
+        }
+    }
+}
+
+#[test]
+fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction() {
+    use crate::{service::PairingProgress, startup_tests::select_test_backend};
+
+    run_isolated(observe_outbound_requests, |directory| {
+        select_test_backend().unwrap();
+        let (listener, origin) = listen_origin();
+        let upgraded = Arc::new(AtomicBool::new(false));
+        let service = crate::service::tests::monitored_service(&origin, upgraded.clone());
+        let process = Process::start(Some(service.clone())).unwrap();
         thread_local! {
             static ORIGINALS: RefCell<Vec<ReceivedSms>> = const { RefCell::new(Vec::new()) };
         }
@@ -158,6 +273,7 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
             }),
         );
         let mut socket = accept_delivery(accept(&tls, &listener));
+        upgraded.store(true, Ordering::Release);
         wait_for(
             || matches!(operation.current(), PairingProgress::Completed { .. }),
             "missing enrollment",
@@ -184,9 +300,6 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
                     || fs::read(&log).is_ok_and(|log| log == b"InvalidPlaintext\n"),
                     "missing rejection",
                 );
-                assert!(
-                    matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-                );
             }));
             slint::quit_event_loop().unwrap();
             result.unwrap();
@@ -200,5 +313,9 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
         assert_eq!(originals[0].sender_name, "未命名设备");
         assert!(operation.latest_otp().is_none());
         operation.shutdown();
+        drop(process);
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
     });
 }

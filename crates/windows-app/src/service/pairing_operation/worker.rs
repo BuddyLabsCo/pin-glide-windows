@@ -36,6 +36,7 @@ pub(super) fn spawn(
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let mut updates = ProgressUpdates {
         authentication: Default::default(),
+        cancel_authentication: watch::channel(false).0,
         snapshot: snapshot.clone(),
         delivery: delivery_updates,
         notify: notify.clone(),
@@ -66,24 +67,33 @@ pub(super) fn spawn(
             });
             match (connect(), core) {
                 (Some(service), Some(core)) => {
+                    let cancelled = updates.cancel_authentication.clone();
                     let cancel = async {
                         tokio::select! {
                             _ = stopping => {}
                             _ = core.stopped() => {}
                         }
+                        cancelled.send_replace(true);
                     };
                     core.run(async {
+                        let mut cancel = std::pin::pin!(cancel);
                         drive(
                             &service,
                             &updates,
-                            std::pin::pin!(cancel),
+                            cancel.as_mut(),
                             SystemTime::now,
                             store.as_ref(),
                             start,
                         )
                         .await;
-                        if let Some(worker) = updates.authentication.take() {
-                            let _ = worker.await;
+                        if let Some(mut worker) = updates.authentication.take() {
+                            // Keep shutdown responsive while draining accepted deliveries after a denied reconnect.
+                            tokio::select! {
+                                _ = &mut worker => {}
+                                () = cancel, if !*cancelled.borrow() => {
+                                    let _ = worker.await;
+                                }
+                            }
                         }
                     });
                 }

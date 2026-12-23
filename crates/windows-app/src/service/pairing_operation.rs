@@ -71,6 +71,7 @@ pub(super) struct ProgressUpdates {
     pub(super) notify_sms: SmsReceiver,
     pub(super) delivery_capacity: Arc<Semaphore>,
     pub(super) authentication: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
+    pub(super) cancel_authentication: watch::Sender<bool>,
 }
 
 impl ProgressUpdates {

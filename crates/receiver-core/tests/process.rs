@@ -88,8 +88,10 @@ fn removal_releases_only_its_original_and_revocation_rejects_all_late_results() 
     };
     queue("first").unwrap();
     queue("second").unwrap();
+    assert_eq!(Arc::weak_count(&inbox), 2);
     inbox.lock().unwrap().remove_pairing("first".into());
     core.commands.submit(Command::Refresh).unwrap();
+    assert_eq!(Arc::weak_count(&inbox), 1);
     assert!(queue("first").is_err());
     let mut originals = std::iter::from_fn(|| core.next_event()).filter_map(|event| match event {
         Event::Original(message) => Some(message.original.body),
@@ -100,6 +102,8 @@ fn removal_releases_only_its_original_and_revocation_rejects_all_late_results() 
 
     queue("second").unwrap();
     inbox.lock().unwrap().revoke();
+    core.commands.submit(Command::Refresh).unwrap();
+    assert_eq!(Arc::weak_count(&inbox), 0);
     assert_eq!(originals.next(), None);
     assert!(queue("second").is_err());
 }
