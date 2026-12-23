@@ -6,7 +6,7 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
-    UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::GetClientRect},
+    UI::WindowsAndMessaging::GetClientRect,
 };
 
 use super::main_capture::{capture_bgra, capture_client, capture_rgb, rgb, write_ppm};
@@ -82,8 +82,7 @@ fn client_size(window: HWND) -> (i32, i32) {
 }
 
 fn physical(window: HWND, logical: i32) -> i32 {
-    // SAFETY: Windows supplies the live Settings handle.
-    logical * unsafe { GetDpiForWindow(window) } as i32 / 96
+    logical * super::window_size::logical_dpi(window) / 96
 }
 
 fn evidence_path(state: &str) -> Option<PathBuf> {

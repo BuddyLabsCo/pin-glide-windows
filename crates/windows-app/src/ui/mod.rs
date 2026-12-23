@@ -16,6 +16,8 @@ mod sms;
 #[cfg(test)]
 pub(crate) use sms::{popup_count, receive as receive_sms};
 
+#[cfg(all(test, debug_assertions))]
+pub(crate) use pairing::connect_service_at;
 pub(crate) use pairing::refresh_progress;
 pub(crate) use pairing::{connect_service, resume_pairing};
 pub use pairing::{open_pairing, visible_pairing};

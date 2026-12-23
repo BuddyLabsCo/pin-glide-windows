@@ -20,6 +20,21 @@ use crate::{
 };
 
 #[test]
+fn isolated_fixture_has_no_default_service_connection() {
+    const ORIGIN: &str = "https://127.0.0.1:12345";
+    run_isolated(
+        |command| {
+            assert!(ui::connect_service_at(Some(ORIGIN)).is_some());
+            command.status().unwrap()
+        },
+        |_| {
+            assert!(ui::connect_service_at(Some(ORIGIN)).is_none());
+            assert!(ui::connect_service().is_none());
+        },
+    );
+}
+
+#[test]
 fn explicit_registration_uses_its_own_storage_connector_and_callback() {
     in_test_process(|directory| {
         let _process = Process::start(None).unwrap();
@@ -316,6 +331,13 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
         assert_eq!(originals[0].original.body, "Test original");
         assert_eq!(originals[0].sender_name, "未命名设备");
         assert!(operation.latest_otp().is_none());
+        let core = current_core().unwrap();
+        core.set_extraction_enabled(true).unwrap();
+        core.set_model_source(receiver_core::ModelSource::Custom)
+            .unwrap();
+        core.set_model_source(receiver_core::ModelSource::BuiltIn)
+            .unwrap();
+        core.set_extraction_enabled(false).unwrap();
         operation.shutdown();
         drop(process);
         assert!(

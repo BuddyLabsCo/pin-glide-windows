@@ -1,0 +1,216 @@
+import { ComboBox, LineEdit, Switch } from "std-widgets.slint";
+
+component RetryLabel inherits Rectangle {
+    in property <string> label;
+    callback retry();
+    horizontal-stretch: 0;
+    min-width: caption.preferred-width;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.retry(); }
+    forward-focus: keys;
+    border-width: keys.has-focus ? 1px : 0px;
+    border-color: #903d34;
+
+    caption := Text {
+        text: root.label;
+        color: #903d34;
+        font-size: 12px;
+        vertical-alignment: center;
+        accessible-live-region: polite;
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.retry();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.retry(); }
+    }
+}
+
+component CustomField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> placeholder;
+    height: 30px;
+
+    Text {
+        width: 116px;
+        text: root.label;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+
+    LineEdit {
+        text: root.value;
+        placeholder-text: root.placeholder;
+        accessible-label: root.label;
+        read-only: true;
+    }
+}
+
+export component AiSettings inherits VerticalLayout {
+    in property <bool> chinese;
+    in-out property <bool> enabled;
+    in-out property <bool> custom;
+    in property <bool> switch-failed;
+    in property <bool> source-failed;
+    in property <string> base-url;
+    in property <string> model-name;
+    in property <bool> saved-key;
+    in property <string> effort;
+    in property <bool> configured;
+    callback toggle(bool);
+    callback choose-source(bool);
+    private property <string> retry-label: root.chinese ? "保存失败，请重试。" : "Save failed. Retry.";
+    spacing: 8px;
+    alignment: start;
+
+    Rectangle {
+        background: white;
+        border-color: #deebe5;
+        border-width: 1px;
+        border-radius: 8px;
+        height: permission.preferred-height;
+
+        permission := VerticalLayout {
+            padding: 10px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 5px;
+
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: caption.preferred-width;
+
+                    caption := Text {
+                        width: parent.width;
+                        text: root.chinese ? "用 AI 提取验证码" : "Use AI to extract codes";
+                        color: #25322e;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        x: 0px;
+                        width: min(parent.width, caption.preferred-width);
+                        height: parent.height;
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle(!root.enabled); }
+                    }
+                }
+
+                if root.switch-failed: RetryLabel {
+                    label: root.retry-label;
+                    retry => { root.toggle(root.enabled); }
+                }
+                Switch {
+                    width: 40px;
+                    checked <=> root.enabled;
+                    accessible-label: root.chinese ? "用 AI 提取验证码" : "Use AI to extract codes";
+                    accessible-description: disclosure.text;
+                    toggled => { root.toggle(self.checked); }
+                }
+            }
+
+            disclosure := Text {
+                text: root.chinese ? "开启后，本机会筛选所有已配对设备的短信，将匹配的短信全文直接发给所选模型提供商。"
+                    : "When enabled, this PC screens SMS from all paired Senders locally and sends the full text of matching messages directly to the selected model provider.";
+                font-size: 12px;
+                color: #53655d;
+                wrap: word-wrap;
+                line-height-factor: 1.1;
+            }
+        }
+    }
+
+    if root.enabled: Rectangle {
+        background: white;
+        border-color: #deebe5;
+        border-width: 1px;
+        border-radius: 8px;
+        height: fields.preferred-height;
+
+        fields := VerticalLayout {
+            padding: 10px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 5px;
+
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+
+                Text {
+                    text: root.chinese ? "模型来源" : "Model source";
+                    color: #25322e;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+
+                if root.source-failed: RetryLabel {
+                    label: root.retry-label;
+                    retry => { root.choose-source(root.custom); }
+                }
+                ComboBox {
+                    width: 136px;
+                    model: root.chinese ? ["内置 · 百炼", "自定义"] : ["Built-in · Bailian", "Custom"];
+                    accessible-label: root.chinese ? "模型来源" : "Model source";
+                    current-index: root.custom ? 1 : 0;
+                    selected => {
+                        root.custom = self.current-index == 1;
+                        root.choose-source(root.custom);
+                    }
+                }
+            }
+
+            if root.custom: VerticalLayout {
+                spacing: 5px;
+
+                CustomField {
+                    label: "Base URL";
+                    value: root.base-url;
+                    placeholder: "https://api.example.com/v1";
+                }
+
+                CustomField {
+                    label: "Model name";
+                    value: root.model-name;
+                    placeholder: root.chinese ? "模型名称" : "Model name";
+                }
+
+                CustomField {
+                    label: "API Key";
+                    value: root.saved-key ? "••••••••" : "";
+                    placeholder: root.chinese ? "输入密钥" : "Enter API Key";
+                }
+
+                CustomField {
+                    label: "Reasoning Effort";
+                    value: root.effort;
+                    placeholder: root.chinese ? "选填，留空则省略" : "Optional; blank to omit";
+                }
+
+                if !root.configured: Text {
+                    text: root.chinese ? "请填写兼容 OpenAI 的接口信息。" : "Enter OpenAI-compatible API details.";
+                    font-size: 12px;
+                    color: #53655d;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -5,6 +5,70 @@ use crate::storage::settings::Language;
 
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
+fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
+    use slint::{ComponentHandle, LogicalPosition, LogicalSize, platform::WindowEvent};
+    use std::{io::Write, process::Command};
+
+    const CHILD: &str = "PINGLIDE_AI_ENTRY_HOVER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ui::settings::tests::ai_entry_hover_uses_the_approved_fill_and_clears_on_exit",
+                "--ignored",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(
+            child.success(),
+            "AI entry hover test failed in its child process"
+        );
+        return;
+    }
+
+    crate::startup_tests::select_test_backend().unwrap();
+    let settings = crate::SettingsWindow::new().unwrap();
+    settings.set_chinese(true);
+    settings.set_startup(true);
+    settings.set_popup_duration("30".into());
+    let window = settings.window();
+    if let Some(scale_factor) = std::env::var("SLINT_SCALE_FACTOR")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+    {
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        window.set_size(LogicalSize::new(420., 392.).to_physical(scale_factor));
+    }
+    settings.show().unwrap();
+    let pixel = |frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
+        let point = LogicalPosition::new(25., 330.).to_physical(window.scale_factor());
+        let pixel = frame.as_slice()[(point.y as u32 * frame.width() + point.x as u32) as usize];
+        [pixel.r, pixel.g, pixel.b]
+    };
+    assert_eq!(pixel(&window.take_snapshot().unwrap()), [255, 255, 255]);
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(200., 330.),
+    });
+    let hovered = window.take_snapshot().unwrap();
+    assert_eq!(pixel(&hovered), [249, 252, 251]);
+    if let Some(directory) = std::env::var_os("PIN_GLIDE_SETTINGS_EVIDENCE") {
+        let path = std::path::PathBuf::from(directory).join("settings-ai-entry-hover.ppm");
+        let mut file = fs::File::create(path).unwrap();
+        write!(file, "P6\n{} {}\n255\n", hovered.width(), hovered.height()).unwrap();
+        let rgb: Vec<_> = hovered
+            .as_slice()
+            .iter()
+            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+            .collect();
+        file.write_all(&rgb).unwrap();
+    }
+    window.dispatch_event(WindowEvent::PointerExited);
+    assert_eq!(pixel(&window.take_snapshot().unwrap()), [255, 255, 255]);
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
 fn shortcut_tooltip_shows_the_full_value_and_dismisses_on_pointer_exit() {
     use i_slint_core::{
         accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
@@ -76,7 +140,9 @@ fn settings_keyboard_navigation_skips_the_page_focus_target() {
         (Key::Backtab, "Launch at login"),
         (Key::Backtab, "Interface language"),
         (Key::Backtab, "Back to Main"),
+        (Key::Backtab, "AI code extraction"),
         (Key::Backtab, "Popup duration (seconds)"),
+        (Key::Tab, "AI code extraction"),
         (Key::Tab, "Back to Main"),
     ] {
         window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });

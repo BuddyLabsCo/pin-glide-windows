@@ -55,7 +55,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         "label must focus the duration editor for keyboard input",
     );
     edit_value(handle, LABEL, Some("30"));
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-duration-default");
 
     let previous = fs::read(&path).unwrap();
@@ -72,10 +72,10 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         assert!(live_region_is_polite(handle, INVALID));
         assert_eq!(edit_value(handle, LABEL, None), draft);
         assert_eq!(fs::read(&path).unwrap(), previous);
-        click(settings, 210, 350);
+        click(settings, 210, 35);
         capture_client(settings, 420, 392, state);
         edit("30");
-        click(settings, 210, 350);
+        click(settings, 210, 35);
         super::wait_for(
             || !accessible_name(handle, INVALID).unwrap_or(true),
             "a valid blur must clear the previous error",
@@ -100,7 +100,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         || fixture.startup().is_some(),
         "switch must turn startup on",
     );
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-duration-saved");
 
     let locked = OpenOptions::new()
@@ -109,7 +109,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         .open(&path)
         .unwrap();
     edit("60");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     assert_label(settings, "无法保存弹窗显示时长，请重试。");
     assert_eq!(edit_value(handle, LABEL, None), "45");
     assert_eq!(read_settings(&path)["popup_duration_seconds"], 45);

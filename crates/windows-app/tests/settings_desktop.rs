@@ -14,6 +14,8 @@ mod main_capture;
 #[allow(unused_imports)]
 #[path = "support/pairing.rs"]
 mod service_fixture;
+#[path = "support/settings_ai.rs"]
+mod settings_ai;
 #[path = "support/settings_duration.rs"]
 mod settings_duration;
 #[path = "support/settings_frames.rs"]
@@ -44,10 +46,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     Globalization::GetUserDefaultUILanguage,
     UI::{
-        HiDpi::{
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-            SetThreadDpiAwarenessContext,
-        },
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::{
             EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
@@ -109,7 +108,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     key(settings, VK_RETURN);
     assert_language(&settings_path, "chinese");
     assert_label(settings, "开机启动");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-zh");
 
     click(settings, 350, 90);
@@ -117,7 +116,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     key(settings, VK_RETURN);
     assert_language(&settings_path, "english");
     assert_label(settings, "Launch at login");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-en");
     click(settings, 35, 36);
     wait_for(|| visible(main), "Back must show Main");
@@ -132,7 +131,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         &settings_path,
         if system_chinese { "system" } else { "chinese" },
     );
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     let switch = "开机启动";
     let handle = settings as usize;
     first_switch_frame(settings, false, "settings-startup-toggle-frame", || {
@@ -233,7 +232,7 @@ fn assert_off_transition(reduced: bool) {
         window_size::client_size(window, 420, 392).is_some()
     });
     assert_label(settings, "开机启动");
-    click(settings, 210, 350);
+    click(settings, 210, 35);
     main_capture::toggle(settings as usize, "开机启动");
     wait_for(
         || fixture.startup().is_some(),
@@ -284,7 +283,8 @@ fn seed_registration(path: &Path, second_sender: bool) {
     fs::write(
         path,
         json!({
-            "version":4, "receiver_id":"sample", "active_pairings":pairings
+            "version":4, "receiver_id":"sample", "active_pairings":pairings,
+            "protected_receiver_token":dpapi::protect(b"synthetic-receiver-token")
         })
         .to_string(),
     )
@@ -367,12 +367,16 @@ fn post(window: HWND, message: u32, wparam: usize, lparam: LPARAM) {
 }
 
 fn click(window: HWND, x: isize, y: isize) {
-    // SAFETY: Windows supplies the handle and GetDpiForWindow has no side effects.
-    let dpi = unsafe { GetDpiForWindow(window) } as isize;
-    let point = (x * dpi / 96) | ((y * dpi / 96) << 16);
-    post(window, WM_MOUSEMOVE, 0, point);
+    let point = move_pointer(window, x, y);
     post(window, WM_LBUTTONDOWN, 1, point);
     post(window, WM_LBUTTONUP, 0, point);
+}
+
+fn move_pointer(window: HWND, x: isize, y: isize) -> isize {
+    let dpi = window_size::logical_dpi(window) as isize;
+    let point = (x * dpi / 96) | ((y * dpi / 96) << 16);
+    post(window, WM_MOUSEMOVE, 0, point);
+    point
 }
 
 fn key(window: HWND, code: u16) {

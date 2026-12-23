@@ -12,6 +12,7 @@ use crate::{
     storage::settings::{Language, PopupDuration, Settings, SettingsStore},
 };
 
+mod ai;
 mod shortcut;
 #[cfg(test)]
 mod tests;
@@ -169,12 +170,14 @@ fn new_window() -> Result<SettingsWindow, PlatformError> {
         if let Some(window) = weak.upgrade() {
             shortcut::cancel(&window);
             window.invoke_focus_page();
+            window.set_ai_page(false);
         }
         CloseRequestResponse::HideWindow
     });
     window.on_choose_language(choose_language);
     window.on_toggle_startup(toggle_startup);
     shortcut::connect(&window);
+    ai::connect(&window);
     let weak = window.as_weak();
     window.on_apply_popup_duration(move |draft| {
         if let Some(window) = weak.upgrade() {
@@ -218,6 +221,7 @@ pub(super) fn hide() -> Result<(), PlatformError> {
         if let Some(window) = window {
             shortcut::cancel(window);
             window.invoke_focus_page();
+            window.set_ai_page(false);
             window.hide()?;
         }
         Ok(())
@@ -328,6 +332,7 @@ pub(super) fn refresh(chinese: bool) {
             STARTUP_ENABLED.set(enabled);
         }
         window.set_chinese(chinese);
+        ai::render(window);
         shortcut::render(window);
         apply_motion(window);
         window.set_language_index(match language {

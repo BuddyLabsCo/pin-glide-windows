@@ -1,0 +1,273 @@
+import { Button, ComboBox, Switch } from "std-widgets.slint";
+import { ShortcutField } from "shortcut_field.slint";
+import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
+
+component SettingCard inherits Rectangle {
+    in property <string> label;
+    in property <string> error;
+    in property <string> hint;
+    in property <string> label-error;
+    in property <bool> label-clickable;
+    callback label-clicked();
+    background: white;
+    border-color: #deebe5;
+    border-width: 1px;
+    border-radius: 8px;
+    height: content.preferred-height;
+
+    content := VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+
+        HorizontalLayout {
+            height: 52px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+
+                Rectangle {
+                    height: caption.preferred-height;
+
+                    caption := Text {
+                        width: parent.width;
+                        text: root.label;
+                        font-weight: 600;
+                        color: #25322e;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if root.label-clickable: TouchArea {
+                        x: 0px;
+                        width: min(parent.width, caption.preferred-width);
+                        height: parent.height;
+                        clicked => { root.label-clicked(); }
+                    }
+                }
+
+                if root.label-error != "": Text {
+                    text: root.label-error;
+                    color: #903d34;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+            }
+
+            @children
+        }
+
+        if root.error != "" || root.hint != "": VerticalLayout {
+            padding-bottom: 10px;
+
+            Text {
+                text: root.error != "" ? root.error : root.hint;
+                color: root.error != "" ? #903d34 : #65716e;
+                font-size: 12px;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+        }
+    }
+}
+
+export component GeneralSettings inherits VerticalLayout {
+    in property <length> window-width;
+    in property <bool> chinese;
+    in property <string> language-error;
+    in property <string> startup-error;
+    in property <string> shortcut;
+    in property <bool> can-clear-shortcut;
+    in property <string> shortcut-error;
+    in property <bool> capturing-shortcut;
+    in property <string> duration-error-label;
+    in property <string> ai-label;
+    in property <string> ai-status;
+    in-out property <string> popup-duration;
+    in-out property <int> language-index;
+    in-out property <bool> startup;
+    callback choose-language(int);
+    callback toggle-startup(bool);
+    callback change-shortcut();
+    callback clear-shortcut();
+    callback apply-popup-duration(string);
+    callback open-ai();
+    callback focus-page();
+    alignment: start;
+    spacing: 8px;
+
+    SettingCard {
+        label: root.chinese ? "界面语言" : "Interface language";
+        error: root.language-error;
+
+        ComboBox {
+            width: 128px;
+            model: [root.chinese ? "跟随系统" : "Follow system", "中文", "English"];
+            current-index <=> root.language-index;
+            accessible-label: parent.label;
+            selected => { root.choose-language(self.current-index); }
+        }
+    }
+
+    SettingCard {
+        label: root.chinese ? "开机启动" : "Launch at login";
+        error: root.startup-error;
+
+        Switch {
+            width: 40px;
+            checked <=> root.startup;
+            accessible-label: parent.label;
+            toggled => {
+                if duration.has-focus {
+                    root.focus-page();
+                }
+                root.toggle-startup(self.checked);
+            }
+        }
+    }
+
+    SettingCard {
+        label: root.chinese ? "复制验证码快捷键" : "Copy code shortcut";
+        error: root.shortcut-error;
+        hint: root.capturing-shortcut
+            ? (root.chinese ? "按下快捷键组合，Enter 应用，Esc 取消。" : "Press the shortcut, Enter to apply, Esc to cancel.")
+            : "";
+
+        ShortcutField {
+            viewport-width: root.window-width;
+            value: root.capturing-shortcut ? (root.chinese ? "等待输入…" : "Waiting for input…")
+                : root.shortcut != "" ? root.shortcut
+                : (root.chinese ? "未设置" : "Unassigned");
+            tooltip: root.capturing-shortcut ? "" : root.shortcut;
+            label: parent.label;
+            description: parent.error != "" ? parent.error : parent.hint;
+        }
+
+        Button {
+            text: root.chinese ? "修改" : "Change";
+            width: root.chinese ? 52px : 64px;
+            accessible-label: root.chinese ? "修改复制验证码快捷键" : "Change copy code shortcut";
+            clicked => { root.change-shortcut(); }
+        }
+
+        Button {
+            text: root.chinese ? "清除" : "Clear";
+            width: 52px;
+            accessible-label: root.chinese ? "清除复制验证码快捷键" : "Clear copy code shortcut";
+            enabled: root.can-clear-shortcut;
+            clicked => { root.clear-shortcut(); }
+        }
+    }
+
+    SettingCard {
+        label: root.chinese ? "弹窗显示时长" : "Popup duration";
+        label-error: root.duration-error-label;
+        label-clickable: true;
+        label-clicked => {
+            duration.focus();
+            duration.select-all();
+            duration.clear-selection();
+        }
+
+        Rectangle {
+            width: 56px;
+            height: 32px;
+            background: white;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: root.duration-error-label != "" ? #903d34 : #e5e5e5;
+
+            TouchArea {
+                mouse-cursor: text;
+                clicked => { duration.focus(); }
+            }
+
+            SingleLineViewport {
+                x: 11px;
+                width: parent.width - 22px;
+                height: parent.height;
+
+                duration := SingleLineInput {
+                    viewport-width: parent.width;
+                    text <=> root.popup-duration;
+                    color: #242424;
+                    input-method-hints: { capitalization: none, auto-correct: false, auto-complete: false };
+                    accessible-label: root.chinese ? "弹窗显示时长（秒）" : "Popup duration (seconds)";
+                    accessible-description: root.duration-error-label;
+                    changed has-focus => {
+                        if !self.has-focus {
+                            root.apply-popup-duration(self.text);
+                        }
+                    }
+                }
+            }
+
+            if duration.has-focus: Rectangle {
+                border-radius: parent.border-radius;
+                border-width: 2px;
+                border-color: #101010;
+            }
+        }
+
+        Text {
+            text: root.chinese ? "秒" : "s";
+            width: 14px;
+            font-size: 13px;
+            color: #65716e;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        height: 52px;
+        accessible-role: button;
+        accessible-label: root.ai-label;
+        accessible-description: root.ai-status;
+        accessible-action-default => { root.open-ai(); }
+        forward-focus: ai-focus;
+
+        SettingCard {
+            label: root.ai-label;
+            background: ai-entry.has-hover ? #f9fcfb : white;
+
+            Text {
+                text: root.ai-status;
+                color: #65716e;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "›";
+                color: #53655d;
+                vertical-alignment: center;
+                font-size: 18px;
+            }
+        }
+
+        if ai-focus.has-focus: Rectangle {
+            border-radius: 8px;
+            border-width: 2px;
+            border-color: #4c8074;
+        }
+        ai-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.open-ai();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        ai-entry := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open-ai(); }
+        }
+    }
+}
