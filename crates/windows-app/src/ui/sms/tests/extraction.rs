@@ -189,10 +189,7 @@ async fn check_live_scroll(inbox: &Arc<Mutex<Inbox>>, long: &gallery::Sample) {
     let pixel = |n: f32| (n * scale).round() as usize;
     let width = before.width() as usize;
     assert!(
-        (pixel(50.0)..pixel(140.0)).any(|line| {
-            let text = line * width + pixel(16.0)..line * width + pixel(356.0);
-            initial.as_slice()[text.clone()] != before.as_slice()[text]
-        }),
+        gallery::text_region_changed(&initial, &before, scale, pixel(50.0)..pixel(140.0)),
         "pending SMS did not scroll"
     );
     update(&source, ExtractionState::Finished(Some(long.otp.clone()))).unwrap();
@@ -251,8 +248,6 @@ pub(super) async fn check_live_one_line(
                 && ((bounds.top - area.edges[1]) - (area.edges[3] - bounds.bottom)).abs() <= 1
         })
         .await;
-        let bounds = super::bounds(&popup);
-        assert!(((bounds.top - area.edges[1]) - (area.edges[3] - bounds.bottom)).abs() <= 1);
         gallery::check_popup(popup.window(), "sms-live-one-line-code", 154);
         gallery::check_body_only_scroll(
             popup.window(),
@@ -341,7 +336,9 @@ async fn check_overlapping_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::S
     let gap = (8.0 * area.scale).round() as i32;
     assert_eq!(super::alpha(&upper), 0);
     let entrance = super::bounds(&upper);
+    let draws = super::DRAWS.get();
     super::advance(super::SAMPLE_TIME);
+    assert_eq!(super::DRAWS.get() - draws, 2, "one draw per visible popup");
     until(Duration::from_secs(2), || {
         super::bounds(&lower).top < lower_top
             && super::bounds(&upper).bottom == super::bounds(&lower).top - gap
@@ -360,6 +357,54 @@ async fn check_overlapping_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::S
     upper.invoke_dismiss();
     lower.invoke_dismiss();
     super::TIME.set(None);
+    check_overflowing_reveal(inbox, sample, area.scale).await;
+}
+
+async fn check_overflowing_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::Sample, scale: f32) {
+    let area = super::fixture_area(300.0, scale);
+    super::WORK_AREA.set(Some(area));
+    let (id, source) = queue(inbox, "Phone", &sample.sms);
+    until(Duration::from_secs(2), || popup_count() == 1).await;
+    let lower = window(id);
+    gallery::check_popup(lower.window(), "sms-overflow-reveal-original", 132);
+    platform::set_animation_preference_override(Some(true));
+    crate::ui::update_motion();
+    super::TIME.set(Some(Instant::now()));
+    update(&source, ExtractionState::Pending).unwrap();
+    application::dispatch();
+    update(&source, ExtractionState::Finished(Some(sample.otp.clone()))).unwrap();
+    application::dispatch();
+    let (incoming, _) = queue(inbox, "Phone", "Entering during reveal");
+    until(Duration::from_secs(2), || popup_count() == 2).await;
+    let upper = window(incoming);
+    gallery::check_popup(upper.window(), "sms-overflow-reveal-incoming", 110);
+    super::advance(40);
+    assert_eq!(lower.get_row_progress(), 0.0);
+    assert!(super::alpha(&upper) > 0 && super::alpha(&upper) < 255);
+    let before = super::bounds(&upper);
+    super::advance(60);
+    until(Duration::from_secs(2), || source.closed().is_some()).await;
+    assert_eq!(source.closed(), Some(PopupClose::Evicted));
+    assert_eq!(popup_count(), 1);
+    assert_eq!(super::bounds(&upper).top, before.top);
+    let final_top = area.edges[3] - area.margin() - super::extent(before)[1];
+    let distance = final_top - before.top;
+    assert!(distance > 0);
+    assert_eq!(super::alpha(&upper), 255);
+    super::advance(super::SAMPLE_TIME);
+    assert_eq!(
+        super::bounds(&upper).top,
+        before.top + (distance as f32 * super::SLIDE_AT_SAMPLE).round() as i32
+    );
+    super::advance(155);
+    assert_eq!(super::bounds(&upper).top, final_top);
+    assert_eq!(super::bounds(&upper).bottom, area.edges[3] - area.margin());
+    assert!(!lower.window().is_visible());
+    platform::set_animation_preference_override(Some(false));
+    crate::ui::update_motion();
+    upper.invoke_dismiss();
+    super::TIME.set(None);
+    super::WORK_AREA.set(None);
 }
 
 pub(super) async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>, tray: HWND) {

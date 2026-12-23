@@ -164,6 +164,8 @@ impl Popup {
         if tests::FAIL_DRAW.get() == Some(self.hwnd) {
             return Err(io::Error::other("injected window update failure"));
         }
+        #[cfg(test)]
+        tests::DRAWS.set(tests::DRAWS.get() + 1);
         platform::position_popup(self.hwnd, frame.position)?;
         platform::fade_popup(self.hwnd, frame.alpha)
     }
@@ -221,6 +223,14 @@ impl Stack {
             .count()
             .max(1);
         let (evicted, retained) = bounds.split_at(bounds.len() - fitting);
+        let motion = if matches!(motion, LayoutMotion::Resize)
+            && self.area == Some(area)
+            && !evicted.is_empty()
+        {
+            LayoutMotion::Stack
+        } else {
+            motion
+        };
         for &(id, _) in evicted {
             self.remove(
                 id,
@@ -311,7 +321,7 @@ impl Stack {
         for popup in self.visible.values_mut() {
             popup.window.set_motion_enabled(animate);
             popup.tick_reveal(now, animate);
-            if let Some(motion) = popup.motion.take() {
+            if !revealing && let Some(motion) = popup.motion.take() {
                 if let Some(frame) = animate.then(|| motion.frame(now)).flatten() {
                     let _ = popup.draw(frame);
                     popup.motion = Some(motion);
@@ -319,9 +329,6 @@ impl Stack {
                     let _ = popup.draw(motion.to);
                 }
             }
-        }
-        if revealing {
-            let _ = self.layout(None, LayoutMotion::for_resize(animate), now);
         }
         self.leaving.retain(|popup| {
             if let Some(frame) = animate.then(|| popup.motion.as_ref()?.frame(now)).flatten()
@@ -332,6 +339,9 @@ impl Stack {
             clear(&popup.window);
             false
         });
+        if revealing {
+            let _ = self.layout(None, LayoutMotion::for_resize(animate), now);
+        }
         if !self.needs_frames() {
             self.animation.stop();
         }

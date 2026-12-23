@@ -1,8 +1,8 @@
-use std::{fs::File, io::Write, path::Path};
+use std::{fs::File, io::Write, ops::Range, path::Path};
 
 use serde::Deserialize;
 use slint::{
-    LogicalPosition, Window,
+    LogicalPosition, Rgba8Pixel, SharedPixelBuffer, Window,
     platform::{PointerEventButton, WindowEvent},
 };
 
@@ -48,6 +48,20 @@ pub fn click(window: &Window, position: LogicalPosition) {
     });
 }
 
+pub fn text_region_changed(
+    before: &SharedPixelBuffer<Rgba8Pixel>,
+    after: &SharedPixelBuffer<Rgba8Pixel>,
+    scale: f32,
+    mut rows: Range<usize>,
+) -> bool {
+    let width = before.width() as usize;
+    let pixel = |position: f32| (position * scale).round() as usize;
+    rows.any(|line| {
+        let text = line * width + pixel(16.0)..line * width + pixel(356.0);
+        before.as_slice()[text.clone()] != after.as_slice()[text]
+    })
+}
+
 pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
     let position = LogicalPosition::new(150.0, body_top + 10.0);
     // A newly expanded copy button may be under the physical pointer.
@@ -76,10 +90,7 @@ pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
         header_difference.map(|index| (index % width, index / width))
     );
     assert!(
-        (pixel(body_top)..footer).any(|line| {
-            let text_only = line * width + pixel(16.0)..line * width + pixel(356.0);
-            frames.0[text_only.clone()] != frames.1[text_only]
-        }),
+        text_region_changed(&before, &after, scale, pixel(body_top)..footer),
         "the SMS text did not scroll"
     );
     assert!(
