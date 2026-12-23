@@ -5,17 +5,16 @@ use std::{
     time::Duration,
 };
 
-use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-use super::{CreateError, PairingSession, Service, SessionState, client_builder};
+use super::{CreateError, PairingSession, Service, client_builder};
 
-const TEST_CA: &[u8] = include_bytes!("../../tests/fixtures/service/ca.pem");
-
-pub(crate) use crate::fixture::socket;
-use crate::fixture::tls;
-pub(super) use tls::accept_loopback_with_timeout;
-pub(crate) use tls::{accept_loopback, acceptor, listen};
+#[path = "../../tests/support/socket.rs"]
+mod socket;
+#[path = "../../tests/support/tls.rs"]
+mod tls;
+use tls::TEST_CA;
+use tls::{accept_loopback, acceptor, listen};
 
 #[test]
 fn accepts_http_only_in_development_builds() {
@@ -75,38 +74,31 @@ async fn development_origin_supports_http_and_both_websocket_routes() {
     });
     assert!(matches!(
         service.new_receiver().await,
-        Err(CreateError::Http {
-            status: StatusCode::TEMPORARY_REDIRECT
-        })
+        Err(CreateError::Http { status: 307 })
     ));
-    let session = fixture_session();
+    let session = fixture_session(&service);
     service.pairing_events(&session).await.unwrap();
-    super::delivery::DeliveryConnection::open(&service, "fixture-receiver-r")
-        .await
-        .unwrap();
+    service.delivery_events("fixture-receiver-r").await.unwrap();
     server.join().unwrap();
 }
 
-fn fixture_session() -> PairingSession {
-    let deadline = time::OffsetDateTime::now_utc() + Duration::from_secs(300);
+fn fixture_session(service: &Service) -> PairingSession {
+    let deadline = time::OffsetDateTime::from_unix_timestamp(1_893_456_060).unwrap();
     PairingSession {
+        cancel_on_drop: None,
+        service: service.clone(),
         mode: super::pairing_session_view::Mode::NewReceiver,
         session_id: "session-1".into(),
         receiver_id: "receiver-1".into(),
-        pairing_id: None,
-        sender_id: None,
-        state: SessionState::AwaitingAuthorization,
-        receiver_confirmed: false,
-        sender_confirmed: false,
         expires_at: deadline,
-        pairing_token: "fixture-pairing-b".into(),
+        pairing_token: "fixture-pairing-b".to_string().into(),
         pairing_token_expires_at: deadline,
     }
 }
 
 #[tokio::test]
 async fn https_refuses_redirects_and_v1_upgrades_on_both_event_channels() {
-    use super::pairing_events::PairingEventError;
+    use super::SubscriptionError;
     use tokio_tungstenite::tungstenite::{
         accept_hdr,
         handshake::server::{Request, Response},
@@ -141,75 +133,67 @@ async fn https_refuses_redirects_and_v1_upgrades_on_both_event_channels() {
     });
     assert!(matches!(
         service.new_receiver().await,
-        Err(CreateError::Http {
-            status: StatusCode::TEMPORARY_REDIRECT
-        })
+        Err(CreateError::Http { status: 307 })
     ));
     assert!(matches!(
-        service.pairing_events(&fixture_session()).await,
-        Err(PairingEventError::Protocol)
+        service.pairing_events(&fixture_session(&service)).await,
+        Err(SubscriptionError::Protocol)
     ));
     assert!(matches!(
-        super::delivery::DeliveryConnection::open(&service, "fixture-receiver-r").await,
-        Err(PairingEventError::Protocol)
+        service.delivery_events("fixture-receiver-r").await,
+        Err(SubscriptionError::Protocol)
     ));
     server.join().unwrap();
 }
 
 #[tokio::test]
-async fn pairing_channel_rejects_other_versions_and_session_identities() {
-    use super::{
-        pairing_events::PairingEventError,
-        pairing_operation::tests::{TOKEN, send_event, snapshot},
-    };
+async fn pairing_channel_rejects_other_versions_modes_targets_sessions_and_deadlines() {
+    use super::SubscriptionError;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let cases = [
+        (1, "sessionId", "session-1"),
+        (2, "sessionId", "different-session"),
+        (2, "receiverId", "different-receiver"),
+        (2, "mode", "add_sender"),
+        (2, "expiresAt", "2030-01-01T00:06:00Z"),
+    ];
     let (listener, origin) = listen("localhost");
     let service = local_service(&listener, &origin, true);
     let server = thread::spawn(move || {
         let tls = acceptor();
-        for (version, id) in [(1, "session-1"), (2, "different-session")] {
+        for (version, field, value) in cases {
             let stream = tls.accept(accept_loopback(&listener)).unwrap();
-            let mut socket =
-                socket::accept_socket(stream, "/v2/pairing-sessions/session-1/events", TOKEN);
-            let mut session = snapshot("awaiting_authorization");
-            session["sessionId"] = json!(id);
-            send_event(
-                &mut socket,
-                json!({"version":version, "type":"pairing_state", "session":session}),
+            let mut socket = socket::accept_socket(
+                stream,
+                "/v2/pairing-sessions/session-1/events",
+                "fixture-pairing-b",
             );
+            let mut session = json!({
+                "sessionId":"session-1", "receiverId":"receiver-1", "mode":"new_receiver",
+                "state":"awaiting_authorization", "expiresAt":"2030-01-01T00:01:00Z",
+                "senderConfirmed":false, "receiverConfirmed":false
+            });
+            session[field] = json!(value);
+            let frame = json!({"version":version, "type":"pairing_state", "session":session});
+            socket.send(Message::text(frame.to_string())).unwrap();
             assert!(socket.read().unwrap().is_close());
         }
     });
-    for _ in 0..2 {
-        let mut events = service.pairing_events(&fixture_session()).await.unwrap();
+    for _ in cases {
+        let mut events = service
+            .pairing_events(&fixture_session(&service))
+            .await
+            .unwrap();
         assert!(matches!(
             events.next_event().await,
-            Err(PairingEventError::Protocol)
+            Err(SubscriptionError::Protocol)
         ));
     }
     server.join().unwrap();
 }
 
-#[cfg(all(windows, debug_assertions))]
-pub(crate) fn monitored_service(
-    origin: &str,
-    upgraded: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Service {
-    let proxy = std::env::var("HTTPS_PROXY").unwrap();
-    let service = reqwest::Url::parse(origin).unwrap().origin();
-    let client = client_builder()
-        .tls_certs_only([reqwest::Certificate::from_pem(TEST_CA).unwrap()])
-        .proxy(reqwest::Proxy::custom(move |url| {
-            (url.origin() != service || upgraded.load(std::sync::atomic::Ordering::Acquire))
-                .then(|| proxy.clone())
-        }));
-    Service::with_builder(origin, client).unwrap()
-}
-
-pub(crate) fn local_service(
-    listener: &TcpListener,
-    origin: &str,
-    trust_fixture_ca: bool,
-) -> Service {
+fn local_service(listener: &TcpListener, origin: &str, trust_fixture_ca: bool) -> Service {
     let mut client = client_builder()
         .no_proxy()
         .resolve("localhost", listener.local_addr().unwrap());
@@ -278,33 +262,27 @@ async fn creates_a_receiver_anonymously_and_decodes_the_session() {
     server.join().unwrap();
     assert_eq!(session.session_id, "session-1");
     assert_eq!(session.receiver_id, "receiver-1");
-    assert_eq!(session.state, SessionState::AwaitingAuthorization);
-    assert_eq!(session.pairing_id, None);
-    assert_eq!(session.sender_id, None);
-    assert_eq!(session.pairing_token, "restricted-test-token");
+    assert!(!session.adding_sender());
+    assert_eq!(*session.pairing_token, "restricted-test-token");
     assert_eq!(session.expires_at.unix_timestamp(), 1_767_225_900);
     assert_eq!(session.pairing_token_expires_at, session.expires_at);
-    assert!(!session.sender_confirmed && !session.receiver_confirmed);
 }
 
 #[tokio::test]
 async fn cancels_the_receiver_session_using_its_restricted_token() {
     let deadline = time::OffsetDateTime::now_utc() + Duration::from_secs(300);
+    let (listener, origin) = listen("localhost");
+    let service = local_service(&listener, &origin, true);
     let session = PairingSession {
+        cancel_on_drop: None,
+        service: service.clone(),
         mode: super::pairing_session_view::Mode::NewReceiver,
         session_id: "session-1".into(),
         receiver_id: "receiver-1".into(),
-        pairing_id: None,
-        sender_id: None,
-        state: SessionState::AwaitingAuthorization,
-        receiver_confirmed: false,
-        sender_confirmed: false,
         expires_at: deadline,
-        pairing_token: "restricted-test-token".into(),
+        pairing_token: "restricted-test-token".to_string().into(),
         pairing_token_expires_at: deadline,
     };
-    let (listener, origin) = listen("localhost");
-    let service = local_service(&listener, &origin, true);
     let server = thread::spawn(move || {
         let stream = accept_loopback(&listener);
         let mut stream = BufReader::new(acceptor().accept(stream).unwrap());
@@ -366,7 +344,7 @@ async fn decodes_a_business_problem_with_its_http_status_and_validation_items() 
     else {
         panic!("expected a Service business problem");
     };
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, 422);
     assert_eq!(code, "validation_failed");
     assert_eq!(request_id, "request-1");
     assert_eq!(detail, "The request was rejected.");
@@ -388,12 +366,7 @@ async fn distinguishes_an_unstructured_failure_from_a_business_problem() {
     );
     let outcome = service.new_receiver().await;
     server.join().unwrap();
-    assert!(matches!(
-        outcome,
-        Err(CreateError::Http {
-            status: StatusCode::SERVICE_UNAVAILABLE
-        })
-    ));
+    assert!(matches!(outcome, Err(CreateError::Http { status: 503 })));
 }
 
 #[tokio::test]
@@ -420,7 +393,10 @@ async fn assert_tls_rejected(host: &str, trust_fixture_ca: bool) {
     });
     let outcome = service.new_receiver().await;
     server.join().unwrap();
-    assert!(matches!(outcome, Err(CreateError::Transport(error)) if error.is_connect()));
+    assert!(matches!(
+        outcome,
+        Err(CreateError::Transport { connect: true })
+    ));
 }
 
 #[test]

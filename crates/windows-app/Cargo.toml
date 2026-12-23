@@ -6,23 +6,19 @@ publish.workspace = true
 rust-version.workspace = true
 
 [features]
-development-transport = []
+development-transport = ["receiver-core/development-transport"]
 
 [dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
-pin-glide-http = { path = "../../generated/http-client" }
 pin-glide-wss = { path = "../../generated/wss-models" }
 qrcode = { version = "0.14", default-features = false }
 receiver-core.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["parsing"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 zeroize = "1"
 
 [build-dependencies]
@@ -33,9 +29,11 @@ aes-gcm.workspace = true
 base64 = "0.23"
 hpke = { workspace = true, features = ["getrandom"] }
 native-tls = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 quircs = "0.10.3"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 i-slint-core = { version = "=1.19.0", default-features = false }
@@ -74,6 +72,7 @@ find-msvc-tools = "0.1"
 slint-build.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+receiver-core = { workspace = true, features = ["test-support"] }
 windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Accessibility"] }
 
 [lints]

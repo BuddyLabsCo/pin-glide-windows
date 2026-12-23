@@ -1,10 +1,11 @@
 use url::Url;
 
-#[path = "src/service/origin.rs"]
+#[path = "../receiver-core/src/service/origin.rs"]
 mod origin;
 
 fn validate_service_origin() {
     println!("cargo:rerun-if-env-changed=PINGLIDE_SERVICE_URL");
+    println!("cargo:rerun-if-changed=../receiver-core/src/service/origin.rs");
     if let Some(value) = std::env::var_os("PINGLIDE_SERVICE_URL") {
         assert!(
             value.to_str().and_then(origin::parse).is_some(),

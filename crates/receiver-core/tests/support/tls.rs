@@ -7,6 +7,8 @@ use std::{
 
 use native_tls::{Identity, TlsAcceptor};
 
+pub const TEST_CA: &[u8] = include_bytes!("../fixtures/service/ca.pem");
+
 pub fn listen(host: &str) -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("https://{host}:{}", listener.local_addr().unwrap().port());

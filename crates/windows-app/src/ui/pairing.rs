@@ -441,7 +441,7 @@ impl View {
             PairingProgress::Completed { .. } => PairingStage::Completed,
             PairingProgress::Finished(outcome) => match outcome {
                 PairingOutcome::CreateFailed => PairingStage::CreateFailed,
-                PairingOutcome::Failed => PairingStage::Failed,
+                PairingOutcome::Failed | PairingOutcome::Superseded => PairingStage::Failed,
                 PairingOutcome::Expired => PairingStage::Expired,
                 PairingOutcome::Canceled => PairingStage::Canceled,
                 PairingOutcome::KeyConfirmed(_) => PairingStage::Failed,

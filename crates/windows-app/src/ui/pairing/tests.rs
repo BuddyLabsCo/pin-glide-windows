@@ -1,5 +1,5 @@
 use std::{
-    io::{BufReader, Write},
+    io::BufReader,
     net::TcpListener,
     process::Command,
     sync::{
@@ -19,16 +19,13 @@ use slint::{
         winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
     },
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 use super::{PAIRING, PairingStage, PairingWindow};
 use crate::{
-    service::{
-        pairing_operation::tests::{
-            TOKEN, accept_events, read_request, send_state, snapshot, write_response,
-        },
-        tests::{accept_loopback, acceptor, listen, local_service},
+    fixture::{
+        accept, accept_creation, accept_events, acceptor, assert_delete, listen,
+        read_request_parts, send_state, snapshot,
     },
     startup_tests::select_test_backend,
     ui::{self, WELCOME},
@@ -70,8 +67,7 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
         return;
     }
     select_test_backend().unwrap();
-    let (listener, origin) = listen("localhost");
-    let service = local_service(&listener, &origin, true);
+    let (listener, service) = listen();
     let process = crate::application::Process::start(Some(service)).unwrap();
     let created = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = mpsc::channel();
@@ -130,7 +126,20 @@ fn advance(step: Step, window: &PairingWindow, created: &AtomicUsize) -> Option<
             Step::Refreshed(pixels)
         }
         Step::Refreshed(first) if stage == PairingStage::Waiting => {
-            assert_ne!(qr_pixels(window), first);
+            let decode = |pixels: &[Rgb8Pixel]| {
+                let gray: Vec<_> = pixels.iter().map(|pixel| pixel.r).collect();
+                crate::fixture::decode_pixels(160, 160, &gray)
+            };
+            let first = decode(&first);
+            let fresh = decode(&qr_pixels(window));
+            assert_eq!(first["sessionId"], "session-1");
+            assert_eq!(fresh["sessionId"], "session-2");
+            assert_eq!(fresh["receiverId"], "receiver-1");
+            assert_eq!(fresh["version"], 1);
+            assert_eq!(fresh["cryptoVersion"], 1);
+            assert_eq!(fresh.as_object().unwrap().len(), 6);
+            assert!(first["recipientPublicKey"] != fresh["recipientPublicKey"]);
+            assert!(first["psk"] != fresh["psk"]);
             assert_eq!(created.load(Ordering::SeqCst), 2);
             return None;
         }
@@ -164,43 +173,14 @@ fn desktop_sessions(
     thread::spawn(move || {
         let acceptor = acceptor();
         for (session, lifetime) in [("session-1", 5), ("session-2", 30)] {
-            let mut creation = BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
-            assert_eq!(
-                read_request(&mut creation),
-                "POST /v2/pairing-sessions HTTP/1.1\r\n"
-            );
+            let state = snapshot(session, "awaiting_authorization", lifetime);
+            accept_creation(accept(&acceptor, &listener), &state);
             created.fetch_add(1, Ordering::SeqCst);
-            let expiry = OffsetDateTime::now_utc() + Duration::from_secs(lifetime);
-            let mut state = snapshot("awaiting_authorization");
-            state["sessionId"] = json!(session);
-            state["expiresAt"] = json!(expiry.format(&Rfc3339).unwrap());
-            write_response(
-                creation.get_mut(),
-                "201 Created",
-                &json!({
-                    "session": state,
-                    "pairingToken": TOKEN,
-                    "pairingTokenExpiresAt": state["expiresAt"],
-                }),
-            );
-            drop(creation);
-            let mut socket = accept_events(
-                acceptor.accept(accept_loopback(&listener)).unwrap(),
-                &format!("/v2/pairing-sessions/{session}/events"),
-            );
+            let mut socket = accept_events(accept(&acceptor, &listener), session);
             send_state(&mut socket, state);
             let _ = socket.read();
             if session == "session-2" {
-                let mut request =
-                    BufReader::new(acceptor.accept(accept_loopback(&listener)).unwrap());
-                assert_eq!(
-                    read_request(&mut request),
-                    "DELETE /v2/pairing-sessions/session-2 HTTP/1.1\r\n"
-                );
-                request
-                    .get_mut()
-                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                    .unwrap();
+                assert_delete(accept(&acceptor, &listener), session);
             }
         }
         stop.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -238,7 +218,7 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
             .invoke_refresh();
         let mut replacement = BufReader::new(accept());
         assert_eq!(
-            read_request(&mut replacement),
+            read_request_parts(&mut replacement).0,
             "POST /v2/pairing-sessions HTTP/1.1\r\n"
         );
         assert!(

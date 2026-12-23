@@ -225,7 +225,11 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
         select_test_backend().unwrap();
         let (listener, origin) = listen_origin();
         let upgraded = Arc::new(AtomicBool::new(false));
-        let service = crate::service::tests::monitored_service(&origin, upgraded.clone());
+        let service = receiver_core::service::test_support::monitored_service(
+            tls::TEST_CA,
+            &origin,
+            upgraded.clone(),
+        );
         let process = Process::start(Some(service.clone())).unwrap();
         thread_local! {
             static ORIGINALS: RefCell<Vec<ReceivedSms>> = const { RefCell::new(Vec::new()) };

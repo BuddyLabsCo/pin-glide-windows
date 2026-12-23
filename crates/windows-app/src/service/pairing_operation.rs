@@ -2,35 +2,24 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::JoinHandle,
-    time::Duration,
 };
 
 use qrcode::QrCode;
 use receiver_core::{
-    Command, Core,
+    Command, Core, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
-    pairing::{PairingMaterial, PairingOutcome},
+    pairing::PairingOutcome,
+    service::{ClaimedPairing, PairingAttempt},
 };
-use reqwest::StatusCode;
-use tokio::{
-    sync::{Semaphore, oneshot, watch},
-    time::{Instant, sleep_until, timeout},
-};
+use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
-use super::{
-    CompletionError, DeliveryStatus, PairingSession, Service, SessionState,
-    pairing_events::{PairingEvent, PairingEventError, PairingEvents},
-    pairing_session_view,
-    pairing_snapshot::{Claim, Snapshot},
-};
+use super::{DeliveryStatus, Service};
 use crate::storage::{PairingReference, RegistrationStore};
 
 #[cfg(test)]
 pub(crate) mod tests;
 mod worker;
-#[cfg(test)]
-use worker::drive;
 
 #[derive(Clone)]
 pub enum PairingProgress {
@@ -44,8 +33,13 @@ pub enum PairingProgress {
     Finished(PairingOutcome),
 }
 
+pub(super) enum Progress {
+    Waiting(PairingObserver),
+    Display(PairingProgress),
+}
+
 pub struct PairingOperation {
-    progress: watch::Receiver<PairingProgress>,
+    progress: watch::Receiver<Progress>,
     delivery: watch::Receiver<DeliveryStatus>,
     worker: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
     inbox: Arc<Mutex<Inbox>>,
@@ -63,18 +57,33 @@ pub enum PairingStart {
 type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
 
 pub(super) struct ProgressUpdates {
-    snapshot: watch::Sender<PairingProgress>,
+    snapshot: watch::Sender<Progress>,
     pub(super) delivery: watch::Sender<DeliveryStatus>,
     notify: Arc<dyn Fn() + Send + Sync>,
     pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
     pub(super) notify_sms: SmsReceiver,
-    pub(super) delivery_capacity: Arc<Semaphore>,
     pub(super) authentication: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
     pub(super) cancel_authentication: watch::Sender<bool>,
 }
 
+fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
+    match status {
+        Some(PairingStatus::Confirming) => PairingProgress::Confirming,
+        Some(PairingStatus::Finished(outcome)) => PairingProgress::Finished(outcome),
+        _ => PairingProgress::Finished(PairingOutcome::Canceled),
+    }
+}
+
 impl ProgressUpdates {
+    pub(super) fn registration_failed(&self, attempt: &PairingAttempt) {
+        let outcome = attempt.fail_registration();
+        if outcome == PairingOutcome::Canceled {
+            self.delivery_status(DeliveryStatus::Unregistered);
+        }
+        self.publish(PairingProgress::Finished(outcome));
+    }
+
     pub(super) fn refresh_delivery(&self) {
         (self.notify)();
     }
@@ -91,23 +100,20 @@ impl ProgressUpdates {
         }
     }
 
-    pub(super) fn publish(&self, progress: PairingProgress) {
-        if self.snapshot.send_if_modified(|snapshot| {
-            let unchanged = match (&*snapshot, &progress) {
-                (
-                    PairingProgress::Waiting { seconds: shown, .. },
-                    PairingProgress::Waiting { seconds, .. },
-                ) => shown == seconds,
-                (PairingProgress::Confirming, PairingProgress::Confirming) => true,
-                _ => false,
-            };
-            if !unchanged {
-                *snapshot = progress;
+    fn pairing_changed(&self, observer: PairingObserver) {
+        match observer.status() {
+            Some(PairingStatus::Waiting { .. }) => {
+                self.snapshot.send_replace(Progress::Waiting(observer));
+                (self.notify)();
             }
-            !unchanged
-        }) {
-            (self.notify)();
+            None => {}
+            status => self.publish(pairing_progress(status)),
         }
+    }
+
+    pub(super) fn publish(&self, progress: PairingProgress) {
+        self.snapshot.send_replace(Progress::Display(progress));
+        (self.notify)();
     }
 }
 
@@ -219,7 +225,13 @@ impl PairingOperation {
     }
 
     pub fn current(&self) -> PairingProgress {
-        self.progress.borrow().clone()
+        match &*self.progress.borrow() {
+            Progress::Display(progress) => progress.clone(),
+            Progress::Waiting(observer) => match observer.qr() {
+                Some((code, seconds)) => PairingProgress::Waiting { code, seconds },
+                None => pairing_progress(observer.status()),
+            },
+        }
     }
 
     pub fn delivery_status(&self) -> DeliveryStatus {
@@ -248,140 +260,17 @@ impl PairingOperation {
     }
 }
 
-async fn watch_session(
-    service: &Service,
-    session: &PairingSession,
-    material: &PairingMaterial,
-    deadline: Instant,
-    updates: &ProgressUpdates,
-    store: Option<&RegistrationStore>,
-) -> PairingOutcome {
-    let (mut events, first) = match timeout(Duration::from_secs(15), async {
-        let mut events = service.pairing_events(session).await?;
-        let first = events.next_event().await?;
-        Ok((events, first))
-    })
-    .await
-    {
-        Ok(Ok(initial)) => initial,
-        Ok(Err(PairingEventError::Rejected { status, code }))
-            if matches!(
-                (status, code.as_deref()),
-                (StatusCode::GONE, Some("pairing_session_expired"))
-                    | (StatusCode::UNAUTHORIZED, Some("credential_expired"))
-            ) =>
-        {
-            return PairingOutcome::Expired;
-        }
-        _ => return PairingOutcome::CreateFailed,
-    };
-    let first = match first {
-        PairingEvent::State(ref snapshot)
-            if snapshot.state == SessionState::AwaitingAuthorization =>
-        {
-            match wait_for_claim(&mut events, session, material, deadline, updates).await {
-                Ok(event) => event,
-                Err(outcome) => return outcome,
-            }
-        }
-        event => event,
-    };
-    let PairingEvent::State(snapshot) = first else {
-        return PairingOutcome::Failed;
-    };
-    if snapshot.state != SessionState::AwaitingConfirmation {
-        return outcome(snapshot.state, None);
-    }
-    let Some(claim) = snapshot.into_claim() else {
-        return PairingOutcome::Failed;
-    };
-    updates.publish(PairingProgress::Confirming);
-    if let Err(outcome) = verify_and_save(&mut events, session, &claim, material, store).await {
-        return outcome;
-    }
-    let milestone = if session.mode == pairing_session_view::Mode::AddSender {
-        SessionState::Completed
-    } else {
-        SessionState::CredentialReady
-    };
-    wait_for_confirmation(
-        service.confirm_receiver(session),
-        confirmation_milestone(&mut events, &claim, milestone),
-        &claim,
-        milestone,
-    )
-    .await
-}
-
-async fn wait_for_claim(
-    events: &mut PairingEvents,
-    session: &PairingSession,
-    material: &PairingMaterial,
-    deadline: Instant,
-    updates: &ProgressUpdates,
-) -> Result<PairingEvent, PairingOutcome> {
-    let payload = material
-        .qr_payload(&session.session_id, &session.receiver_id)
-        .ok_or(PairingOutcome::CreateFailed)?;
-    let code = QrCode::new(Zeroizing::new(payload).as_bytes())
-        .map(Arc::new)
-        .map_err(|_| PairingOutcome::CreateFailed)?;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(PairingOutcome::Expired);
-        }
-        let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
-        updates.publish(PairingProgress::Waiting {
-            code: Arc::clone(&code),
-            seconds,
-        });
-        let event = tokio::select! {
-            event = events.next_event() => event.map_err(|_| PairingOutcome::Failed)?,
-            _ = sleep_until(deadline - Duration::from_secs(seconds - 1)) => continue,
-        };
-        if !matches!(&event, PairingEvent::State(snapshot) if snapshot.state == SessionState::AwaitingAuthorization)
-        {
-            return Ok(event);
-        }
-    }
-}
-
-async fn next_relay(events: &mut PairingEvents, claim: &Claim) -> Result<String, PairingOutcome> {
-    loop {
-        match events
-            .next_event()
-            .await
-            .map_err(|_| PairingOutcome::Failed)?
-        {
-            PairingEvent::State(snapshot) if snapshot.matches_claim(claim) => {
-                if snapshot.state != SessionState::AwaitingConfirmation {
-                    return Err(outcome(snapshot.state, None));
-                }
-            }
-            PairingEvent::Relay(payload) => return Ok(payload),
-            _ => return Err(PairingOutcome::Failed),
-        }
-    }
-}
-
 async fn verify_and_save(
-    events: &mut PairingEvents,
-    session: &PairingSession,
-    claim: &Claim,
-    material: &PairingMaterial,
+    pairing: &mut ClaimedPairing,
     store: Option<&RegistrationStore>,
 ) -> Result<(), PairingOutcome> {
-    let init = next_relay(events, claim).await?;
-    let (pending, reply) = material
-        .begin_confirmation(&session.session_id, &init)
-        .map_err(|_| PairingOutcome::Failed)?;
-    events
-        .send_relay(reply)
-        .await
-        .map_err(|_| PairingOutcome::Failed)?;
-    let reply = next_relay(events, claim).await?;
+    let init = pairing.next_relay().await?;
+    let (pending, reply) = pairing.begin_confirmation(&init)?;
+    pairing.send_relay(reply).await?;
+    let reply = pairing.next_relay().await?;
     let key = pending.verify(&reply).map_err(|_| PairingOutcome::Failed)?;
+    let session = pairing.session();
+    let claim = pairing.claim();
     let reference = PairingReference {
         session_id: &session.session_id,
         receiver_id: &session.receiver_id,
@@ -389,7 +278,7 @@ async fn verify_and_save(
         sender_id: &claim.sender_id,
     };
     let store = store.ok_or(PairingOutcome::Failed)?;
-    let adding_sender = session.mode == pairing_session_view::Mode::AddSender;
+    let adding_sender = session.adding_sender();
     store
         .commit_provisional(&reference, key.as_bytes(), adding_sender)
         .map_err(|_| PairingOutcome::Failed)?;
@@ -397,70 +286,4 @@ async fn verify_and_save(
         store.track_pending_add(&reference);
     }
     Ok(())
-}
-
-async fn wait_for_confirmation(
-    report: impl Future<Output = Result<Snapshot, CompletionError>>,
-    milestone: impl Future<Output = Option<PairingOutcome>>,
-    claim: &Claim,
-    expected: SessionState,
-) -> PairingOutcome {
-    let mut milestone = std::pin::pin!(milestone);
-    let response = tokio::select! {
-        biased;
-        state = &mut milestone => return state.unwrap_or(PairingOutcome::Failed),
-        response = report => response,
-    };
-    let fallback = match response {
-        Ok(snapshot) if snapshot.matches_claim(claim) && snapshot.receiver_confirmed => {
-            if snapshot.state == SessionState::AwaitingConfirmation {
-                return milestone.await.unwrap_or(PairingOutcome::Failed);
-            }
-            return outcome(snapshot.state, Some(expected));
-        }
-        Err(CompletionError::Rejected {
-            status: StatusCode::GONE,
-            code,
-        }) if code.as_deref() == Some("pairing_session_closed") => {
-            return milestone.await.unwrap_or(PairingOutcome::Failed);
-        }
-        Err(CompletionError::Rejected {
-            status: StatusCode::GONE,
-            code,
-        }) if code.as_deref() == Some("pairing_session_expired") => PairingOutcome::Expired,
-        _ => PairingOutcome::Failed,
-    };
-    timeout(Duration::from_secs(2), milestone)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(fallback)
-}
-
-async fn confirmation_milestone(
-    events: &mut PairingEvents,
-    claim: &Claim,
-    expected: SessionState,
-) -> Option<PairingOutcome> {
-    while let Ok(event) = events.next_event().await {
-        match event {
-            PairingEvent::State(snapshot) if snapshot.matches_claim(claim) => {
-                if snapshot.state != SessionState::AwaitingConfirmation {
-                    return Some(outcome(snapshot.state, Some(expected)));
-                }
-            }
-            PairingEvent::CredentialReady => {}
-            _ => break,
-        }
-    }
-    None
-}
-
-fn outcome(state: SessionState, expected: Option<SessionState>) -> PairingOutcome {
-    match state {
-        SessionState::Canceled => PairingOutcome::Canceled,
-        SessionState::Expired => PairingOutcome::Expired,
-        state if Some(state) == expected => PairingOutcome::KeyConfirmed(state),
-        _ => PairingOutcome::Failed,
-    }
 }

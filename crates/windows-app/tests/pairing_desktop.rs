@@ -11,7 +11,7 @@ use slint::{
 };
 use std::{
     fs,
-    io::{BufReader, Write},
+    io::BufReader,
     net::TcpListener,
     path::Path,
     process::Command,
@@ -35,6 +35,7 @@ mod name_clipboard;
 #[path = "support/window_size.rs"]
 mod window_size;
 
+use completion_frames::capture;
 use fixture::*;
 
 #[derive(Clone, Copy)]
@@ -107,7 +108,17 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
         "我的设备"
     };
     let mut states = [
-        (PairingStage::Waiting, Step::Advance, None),
+        (
+            PairingStage::Preparing,
+            Step::Advance,
+            Some("pair-preparing"),
+        ),
+        (
+            PairingStage::CreateFailed,
+            Step::Refresh,
+            Some("pair-create-failed"),
+        ),
+        (PairingStage::Waiting, Step::Advance, Some("pair-waiting")),
         (
             PairingStage::Confirming,
             Step::VerifyKeyCheckMotion,
@@ -233,6 +244,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
             } else {
                 return;
             }
+            completion_frames::reopen_during_confirmation(&window);
         } else if let Some(path) = &evidence_path
             && !duplicate
         {
@@ -349,18 +361,6 @@ fn verify_naming(
     }
 }
 
-fn capture(window: &slint::Window, path: &Path) {
-    let pixels = window.take_snapshot().unwrap();
-    let mut file = fs::File::create(path).unwrap();
-    write!(file, "P6\n{} {}\n255\n", pixels.width(), pixels.height()).unwrap();
-    let rgb: Vec<_> = pixels
-        .as_slice()
-        .iter()
-        .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
-        .collect();
-    file.write_all(&rgb).unwrap();
-}
-
 fn click(window: &Window, x: f32, y: f32) {
     let position = LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
@@ -379,7 +379,14 @@ fn issue_sessions(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let acceptor = acceptor();
-        for (index, lifetime) in [30, 30, 2, 30, 30].into_iter().enumerate() {
+        let mut creation = BufReader::new(accept(&acceptor, &listener));
+        assert_eq!(
+            read_request_parts(&mut creation).0,
+            "POST /v2/pairing-sessions HTTP/1.1\r\n"
+        );
+        release.recv_timeout(Duration::from_secs(5)).unwrap();
+        write_response(creation.get_mut(), "503 Service Unavailable", &json!({}));
+        for (index, lifetime) in [272, 30, 2, 30, 30].into_iter().enumerate() {
             let session_id = format!("fixture-{}", index + 1);
             let state = snapshot(&session_id, "awaiting_authorization", lifetime);
             accept_creation(accept(&acceptor, &listener), &state);
@@ -486,15 +493,4 @@ fn issue_credential(
     assert_eq!(delivery.read().unwrap(), Message::Pong(vec![29].into()));
     pong.send(()).unwrap();
     assert_peer_left(&mut delivery);
-}
-
-fn assert_redeem(connection: &mut BufReader<Connection>, session_id: &str, attempt: i32) {
-    let (request, headers, body) = read_request_parts(connection);
-    assert_eq!(
-        request,
-        format!("POST /v2/pairing-sessions/{session_id}/receiver-token HTTP/1.1\r\n")
-    );
-    assert_bearer(&headers);
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["attempt"], attempt);
 }

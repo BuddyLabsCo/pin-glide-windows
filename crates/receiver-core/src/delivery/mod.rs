@@ -13,6 +13,7 @@ use serde::Deserialize;
 use time::{OffsetDateTime, ext::SystemTimeExt, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
 
+#[derive(Clone, Copy)]
 pub struct Arrival {
     pub time: SystemTime,
     pub order: u64,

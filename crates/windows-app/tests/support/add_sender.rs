@@ -53,7 +53,7 @@ fn exercise_add_sender(existing: bool) {
         .unwrap();
         assert!(live.read().unwrap().is_pong());
         online.send(()).unwrap();
-        let initial = accept_add_creation(accept(&tls, &listener));
+        let initial = accept_add_creation(accept(&tls, &listener), 300);
         let mut events = accept_events(accept(&tls, &listener), "add-1");
         send_state(&mut events, &initial);
         let qr = qr_in.recv().unwrap();
@@ -213,7 +213,7 @@ fn rejected_add_sender(duplicate: bool) {
     let server = std::thread::spawn(move || {
         let tls = acceptor();
         let mut live = accept_delivery(accept(&tls, &listener));
-        let initial = accept_add_creation(accept(&tls, &listener));
+        let initial = accept_add_creation(accept(&tls, &listener), 300);
         let mut events = accept_events(accept(&tls, &listener), "add-1");
         send_state(&mut events, &initial);
         let qr = qr_in.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -296,7 +296,7 @@ fn rejected_add_sender(duplicate: bool) {
     );
 }
 
-fn accept_add_creation(connection: Connection) -> Value {
+fn accept_add_creation(connection: Connection, lifetime: u64) -> Value {
     let mut stream = BufReader::new(connection);
     let (request, headers, body) = read_request_parts(&mut stream);
     assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
@@ -312,7 +312,7 @@ fn accept_add_creation(connection: Connection) -> Value {
             "mode":"add_sender", "receiverId":"receiver-1"
         })
     );
-    let mut initial = snapshot("add-1", "awaiting_authorization", 300);
+    let mut initial = snapshot("add-1", "awaiting_authorization", lifetime);
     initial["mode"] = json!("add_sender");
     write_response(
         stream.get_mut(),
@@ -367,4 +367,71 @@ fn send_delivery(
         (&format!("{sender}-{sequence}"), sequence),
         plaintext,
     );
+}
+
+#[test]
+fn a_superseded_add_sender_report_survives_the_session_deadline() {
+    use windows_app::service::PairingOutcome;
+    for (terminal, expected) in [
+        (false, PairingOutcome::Superseded),
+        (true, PairingOutcome::Canceled),
+    ] {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("registration.json");
+        let original = json!({
+            "version":4, "receiver_id":"receiver-1",
+            "protected_receiver_token":dpapi::protect(RECEIVER_TOKEN.as_bytes()),
+            "active_pairings":{}, "provisional_pairing":null,
+        });
+        fs::write(&path, original.to_string()).unwrap();
+        let (listener, service) = listen();
+        let tls = acceptor();
+        let operation = PairingOperation::start_with_registration(
+            move || Some(service),
+            || {},
+            path.clone(),
+            PairingStart::AddSender,
+        );
+        let creation = accept(&tls, &listener);
+        let respond_at = std::time::Instant::now() + Duration::from_millis(2700);
+        let initial = accept_add_creation(creation, 4);
+        let mut events = accept_events(accept(&tls, &listener), "add-1");
+        send_state(&mut events, &initial);
+        wait_for(
+            || matches!(operation.current(), PairingProgress::Waiting { .. }),
+            "missing add QR",
+        );
+        let PairingProgress::Waiting { code, .. } = operation.current() else {
+            panic!("lost add QR")
+        };
+        let claimed = claim(initial);
+        send_state(&mut events, &claimed);
+        sender_handshake(&mut events, &decode_qr(&code));
+        let mut report = accept_completion(accept(&tls, &listener), "add-1");
+        std::thread::sleep(respond_at.saturating_duration_since(std::time::Instant::now()));
+        write_response(
+            report.get_mut(),
+            "409 Conflict",
+            &json!({
+                "type":"/problems/operation_superseded","status":409,"code":"operation_superseded",
+                "title":"Superseded","detail":"Association changed","requestId":"fixture"
+            }),
+        );
+        if terminal {
+            cancel(&mut events, claimed);
+        }
+        wait_for(
+            || matches!(operation.current(), PairingProgress::Finished(_)),
+            "no outcome",
+        );
+        let PairingProgress::Finished(actual) = operation.current() else {
+            panic!("missing outcome")
+        };
+        assert_eq!(actual, expected);
+        operation.shutdown();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+            original
+        );
+    }
 }

@@ -131,7 +131,7 @@ function main(mode) {
   }
   if (mode === "service") {
     run("cargo", ["test", "--locked", "-p", "windows-app", "--lib", "--test", "pairing_confirmation", "--test", "lifecycle", "--target", windowsTarget]);
-    run("cargo", ["test", "--locked", "-p", "windows-app", "--lib", "--features", "development-transport", "--target", windowsTarget, "service::tests::"]);
+    run("cargo", ["test", "--locked", "-p", "receiver-core", "--lib", "--features", "development-transport", "--target", windowsTarget, "service::tests::"]);
   }
   if (mode === "core") {
     run("cargo", ["check", "--locked", "-p", "receiver-core"]);

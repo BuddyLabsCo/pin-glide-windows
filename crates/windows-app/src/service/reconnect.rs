@@ -1,6 +1,6 @@
 use std::{sync::LazyLock, time::Duration};
 
-use reqwest::StatusCode;
+use receiver_core::service::{SubscriptionError, delivery::DeliveryConnection};
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until, timeout},
@@ -8,8 +8,7 @@ use tokio::{
 
 use super::{
     Service,
-    delivery::{DeliveryConnection, start_processing},
-    pairing_events::PairingEventError,
+    delivery::{ReceiverPower, start_processing},
     pairing_operation::ProgressUpdates,
 };
 use crate::storage::RegistrationStore;
@@ -79,7 +78,7 @@ impl<'a> Reconnect<'a> {
     pub(super) async fn open(
         &mut self,
         enrolling: bool,
-    ) -> Result<DeliveryConnection, PairingEventError> {
+    ) -> Result<DeliveryConnection, SubscriptionError> {
         loop {
             let power = *self.state.borrow_and_update();
             if power.suspended {
@@ -95,7 +94,7 @@ impl<'a> Reconnect<'a> {
                 _ = self.state.wait_for(|state| state.suspended || state.resumes != power.resumes) => continue,
                 result = timeout(Duration::from_secs(15), DeliveryConnection::open(
                     self.service, self.token,
-                )) => result.unwrap_or(Err(PairingEventError::Transport)),
+                )) => result.unwrap_or(Err(SubscriptionError::Transport)),
             };
             match result {
                 Ok(socket) => {
@@ -122,7 +121,11 @@ impl<'a> Reconnect<'a> {
         loop {
             self.updates.delivery_status(DeliveryStatus::Ready);
             let loss = connection
-                .run(self.updates, &mut self.state, &authenticate)
+                .run(
+                    &authenticate,
+                    &mut ReceiverPower(&mut self.state),
+                    &authenticate.queue,
+                )
                 .await;
             self.updates.delivery_status(loss.status);
             if loss.status == DeliveryStatus::Revoked {
@@ -163,23 +166,23 @@ pub(super) fn connected_status(store: &RegistrationStore) -> DeliveryStatus {
     }
 }
 
-fn upgrade_failure(error: &PairingEventError) -> DeliveryStatus {
+fn upgrade_failure(error: &SubscriptionError) -> DeliveryStatus {
     match error {
-        PairingEventError::Rejected {
-            status: StatusCode::CONFLICT,
-            code,
-        } if code.as_deref() == Some("receiver_already_connected") => DeliveryStatus::Occupied,
-        PairingEventError::Rejected {
-            status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
-            ..
+        SubscriptionError::Rejected { status: 409, code }
+            if code.as_deref() == Some("receiver_already_connected") =>
+        {
+            DeliveryStatus::Occupied
+        }
+        SubscriptionError::Rejected {
+            status: 401 | 403, ..
         } => DeliveryStatus::Credential,
-        PairingEventError::Protocol => DeliveryStatus::Protocol,
+        SubscriptionError::Protocol => DeliveryStatus::Protocol,
         _ => DeliveryStatus::Disconnected,
     }
 }
 
-fn stops_retrying(error: &PairingEventError, enrolling: bool) -> bool {
-    matches!(error, PairingEventError::Rejected { status, .. }
-        if matches!(*status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-            || (enrolling && status.is_client_error() && *status != StatusCode::CONFLICT))
+fn stops_retrying(error: &SubscriptionError, enrolling: bool) -> bool {
+    matches!(error, SubscriptionError::Rejected { status, .. }
+        if matches!(*status, 401 | 403)
+            || (enrolling && (400..500).contains(status) && *status != 409))
 }

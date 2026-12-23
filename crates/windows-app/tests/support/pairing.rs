@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::{
 };
 use windows_app::service::Service;
 
+#[path = "../../../receiver-core/tests/support/socket.rs"]
 pub(crate) mod socket;
 use socket::accept_socket;
 pub use socket::read_request_parts;
@@ -24,7 +25,7 @@ pub use socket::read_request_parts;
 #[path = "sender.rs"]
 mod sender;
 pub use sender::{decode_pixels, sender_handshake};
-#[path = "tls.rs"]
+#[path = "../../../receiver-core/tests/support/tls.rs"]
 pub(crate) mod tls;
 pub use tls::acceptor;
 
@@ -129,9 +130,7 @@ pub fn listen_origin() -> (TcpListener, String) {
 }
 
 pub fn trusted_service(origin: &str) -> Service {
-    let root =
-        reqwest::Certificate::from_pem(include_bytes!("../fixtures/service/ca.pem")).unwrap();
-    Service::with_trusted_root(origin, root).unwrap()
+    Service::with_trusted_root(origin, tls::TEST_CA).unwrap()
 }
 
 pub fn accept(acceptor: &TlsAcceptor, listener: &TcpListener) -> Connection {
@@ -280,4 +279,15 @@ pub fn assert_peer_left(socket: &mut Socket) {
             | Err(Error::ConnectionClosed
                 | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
     ));
+}
+
+pub fn assert_redeem(connection: &mut BufReader<Connection>, session_id: &str, attempt: i32) {
+    let (request, headers, body) = read_request_parts(connection);
+    assert_eq!(
+        request,
+        format!("POST /v2/pairing-sessions/{session_id}/receiver-token HTTP/1.1\r\n")
+    );
+    assert_bearer(&headers);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["attempt"], attempt);
 }
