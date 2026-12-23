@@ -36,7 +36,6 @@ pub(super) fn spawn(
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let mut updates = ProgressUpdates {
         authentication: Default::default(),
-        cancel_authentication: watch::channel(false).0,
         snapshot: snapshot.clone(),
         delivery: delivery_updates,
         notify: notify.clone(),
@@ -75,7 +74,7 @@ pub(super) fn spawn(
             };
             match (connect(), core.as_deref()) {
                 (Some(service), Some(core)) => {
-                    let cancelled = updates.cancel_authentication.clone();
+                    let cancelled = updates.authentication.cancellation();
                     let cancel = async {
                         tokio::select! {
                             _ = stopping => {}
@@ -102,15 +101,7 @@ pub(super) fn spawn(
                             )
                             .await;
                         }
-                        if let Some(mut worker) = updates.authentication.take() {
-                            // Keep shutdown responsive while draining accepted deliveries after a denied reconnect.
-                            tokio::select! {
-                                _ = &mut worker => {}
-                                () = cancel, if !*cancelled.borrow() => {
-                                    let _ = worker.await;
-                                }
-                            }
-                        }
+                        updates.authentication.finish(cancel).await;
                     });
                 }
                 _ => {

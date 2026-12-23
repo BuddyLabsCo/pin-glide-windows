@@ -1,8 +1,14 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use pin_glide_wss::Receipt;
 use serde::Deserialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
+    task::JoinHandle,
+};
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 use super::{Service, SubscriptionError, websocket::Socket};
@@ -75,6 +81,66 @@ impl DeliveryQueue {
             },
             Deliveries(receive),
         )
+    }
+}
+
+pub struct DeliveryWorker {
+    queue: OnceLock<DeliveryQueue>,
+    task: Mutex<Option<JoinHandle<()>>>,
+    cancelled: watch::Sender<bool>,
+}
+
+impl Default for DeliveryWorker {
+    fn default() -> Self {
+        Self {
+            queue: OnceLock::new(),
+            task: Mutex::new(None),
+            cancelled: watch::channel(false).0,
+        }
+    }
+}
+
+impl DeliveryWorker {
+    pub fn start<F: Future<Output = ()> + 'static>(
+        &self,
+        process: impl FnOnce(Deliveries, watch::Receiver<bool>) -> F + Send + 'static,
+    ) -> &DeliveryQueue {
+        let mut task = self.task.lock().unwrap();
+        assert!(
+            task.is_none(),
+            "one authentication worker per delivery operation"
+        );
+        let (queue, deliveries) = DeliveryQueue::channel();
+        assert!(self.queue.set(queue).is_ok());
+        let cancelled = self.cancelled.subscribe();
+        let runtime = tokio::runtime::Handle::current();
+        *task = Some(tokio::task::spawn_blocking(move || {
+            runtime.block_on(process(deliveries, cancelled));
+        }));
+        self.queue.get().unwrap()
+    }
+
+    pub fn cancellation(&self) -> watch::Sender<bool> {
+        self.cancelled.clone()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+    }
+
+    pub async fn finish(&mut self, cancel: impl Future<Output = ()>) {
+        self.queue.take();
+        if let Some(task) = self.task.get_mut().unwrap().as_mut() {
+            // A denied reconnect may still have accepted deliveries to drain.
+            tokio::select! {
+                _ = &mut *task => {}
+                () = cancel, if !*self.cancelled.borrow() => {
+                    self.cancelled.send_replace(true);
+                    let _ = task.await;
+                }
+            }
+            self.task.get_mut().unwrap().take();
+        }
     }
 }
 

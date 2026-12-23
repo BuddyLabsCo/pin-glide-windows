@@ -9,7 +9,7 @@ use receiver_core::{
     Command, Core, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
-    service::{ClaimedPairing, PairingAttempt},
+    service::{ClaimedPairing, PairingAttempt, delivery::DeliveryWorker},
 };
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
@@ -67,8 +67,7 @@ pub(super) struct ProgressUpdates {
     pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
     pub(super) notify_sms: SmsReceiver,
-    pub(super) authentication: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
-    pub(super) cancel_authentication: watch::Sender<bool>,
+    pub(super) authentication: DeliveryWorker,
 }
 
 fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {

@@ -89,8 +89,9 @@ within 500 lines.
   connectivity notifications drive retry timing. A failed resume probe
   triggers an immediate replacement attempt. Keep control frames responsive
   during Receipt writes and authentication. Reserve space in the ordered
-  authentication queue before writing a Receipt. Keep that queue across
-  socket replacements. A denied reconnect stops new arrivals and drains
+  authentication queue before writing a Receipt. Core owns that queue, starts
+  and joins the authentication task, and manages its cancellation. Keep the
+  queue across socket replacements. A denied reconnect stops new arrivals and drains
   accepted work. Shutdown or verified revocation cancels the backlog. Hold deliveries for the in-flight add-Sender
   association with a separate capacity until its key is promoted or the
   attempt ends. Leave excess deliveries for that association unacknowledged

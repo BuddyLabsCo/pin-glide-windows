@@ -126,7 +126,7 @@ impl<'a> Reconnect<'a> {
                 .run(
                     &authenticate,
                     &mut ReceiverPower(&mut self.state),
-                    &authenticate.queue,
+                    authenticate.queue,
                 )
                 .await;
             self.updates.delivery_status(loss.status);

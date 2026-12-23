@@ -45,7 +45,7 @@ async fn checks_the_existing_socket_after_resume() {
             .run(
                 &authenticate,
                 &mut ReceiverPower(&mut state),
-                &authenticate.queue,
+                authenticate.queue,
             )
             .await
     };

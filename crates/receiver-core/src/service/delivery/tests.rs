@@ -14,6 +14,53 @@ use tokio_tungstenite::{
 use super::*;
 
 #[tokio::test]
+async fn delivery_worker_joins_after_cancellation_with_an_open_queue() {
+    let mut worker = DeliveryWorker::default();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (finished, mut joined) = tokio::sync::oneshot::channel();
+    let _queue = worker.start(move |_deliveries, mut cancelled| async move {
+        started.send(()).unwrap();
+        cancelled.wait_for(|stop| *stop).await.unwrap();
+        finished.send(()).unwrap();
+    });
+    running.await.unwrap();
+    timeout(WRITE_LIMIT, worker.finish(async {})).await.unwrap();
+    joined.try_recv().unwrap();
+}
+
+#[tokio::test]
+async fn delivery_worker_retains_its_task_if_finishing_is_interrupted() {
+    let mut worker = DeliveryWorker::default();
+    let (cancelled, stopping) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let (finished, mut joined) = tokio::sync::oneshot::channel();
+    let _queue = worker.start(move |_deliveries, mut cancel| async move {
+        cancel.wait_for(|stop| *stop).await.unwrap();
+        cancelled.send(()).unwrap();
+        released.await.unwrap();
+        finished.send(()).unwrap();
+    });
+    timeout(WRITE_LIMIT, async {
+        tokio::select! {
+            () = worker.finish(async {}) => panic!("the task was still running"),
+            result = stopping => result.unwrap(),
+        }
+    })
+    .await
+    .unwrap();
+    let finish = worker.finish(std::future::pending());
+    tokio::pin!(finish);
+    tokio::select! {
+        biased;
+        () = &mut finish => panic!("the interrupted finish lost its task"),
+        () = tokio::task::yield_now() => {}
+    }
+    release.send(()).unwrap();
+    timeout(WRITE_LIMIT, finish).await.unwrap();
+    joined.try_recv().unwrap();
+}
+
+#[tokio::test]
 async fn attempts_the_receipt_before_handing_off_authentication() {
     for fail in [false, true] {
         let (queue, mut deliveries) = DeliveryQueue::channel();
@@ -249,6 +296,45 @@ async fn a_stalled_receipt_write_ends_at_the_write_deadline() {
     });
     assert_eq!(loss.status, DeliveryStatus::Heartbeat);
     assert_eq!(started.elapsed(), WRITE_LIMIT);
+}
+
+#[tokio::test]
+async fn cancellation_joins_a_pending_worker_during_a_stalled_receipt() {
+    let mut worker = DeliveryWorker::default();
+    let (processing, started) = tokio::sync::oneshot::channel();
+    let queue = worker.start(move |mut deliveries, mut cancelled| async move {
+        let _queued = deliveries.recv().await.unwrap();
+        processing.send(()).unwrap();
+        cancelled.wait_for(|stop| *stop).await.unwrap();
+    });
+    let (client, peer) = tokio::io::duplex(4096);
+    let (blocked, receipt_blocked) = tokio::sync::oneshot::channel();
+    let client = DelayedWrite {
+        stream: client,
+        blocked: Some(blocked),
+        delay: Box::pin(tokio::time::sleep(WRITE_LIMIT * 2)),
+    };
+    let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut transport = Transport::new(socket, &TestHost, queue);
+    let mut state = TestHost;
+    let deadline = Instant::now() + WRITE_LIMIT;
+    tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            loss = transport.run(&mut state) => panic!("connection ended: {loss:?}"),
+            () = async {
+                peer.send(delivery_frame("fixture")).await.unwrap();
+                receipt_blocked.await.unwrap();
+                started.await.unwrap();
+            } => {}
+        }
+    })
+    .await
+    .unwrap();
+    drop(transport);
+    tokio::time::timeout_at(deadline, worker.finish(async {}))
+        .await
+        .unwrap();
 }
 
 fn delivery_frame(id: &str) -> Message {

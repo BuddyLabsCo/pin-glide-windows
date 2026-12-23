@@ -15,7 +15,7 @@ use crate::storage::{Cleanup, DeliveryRejection, PairingSenders, RegistrationSto
 mod tests;
 
 pub(super) struct Receiver<'a> {
-    pub(super) queue: DeliveryQueue,
+    pub(super) queue: &'a DeliveryQueue,
     updates: &'a ProgressUpdates,
     store: RegistrationStore,
     receiver_id: String,
@@ -69,7 +69,7 @@ impl DeliveryHost for Receiver<'_> {
                 if event.receiver_id != self.receiver_id {
                     return Err(DeliveryStatus::Protocol);
                 }
-                updates.cancel_authentication.send_replace(true);
+                updates.authentication.cancel();
                 updates
                     .inbox
                     .lock()
@@ -166,23 +166,18 @@ pub(super) fn start_processing<'a>(
     updates: &'a ProgressUpdates,
     receiver_id: String,
 ) -> Receiver<'a> {
-    let (queue, mut receive) = DeliveryQueue::channel();
-    let receiver = Receiver {
-        queue,
-        updates,
-        store: store.clone(),
-        pairing_senders: store.watch_pairing_senders(&receiver_id).ok(),
-        receiver_id: receiver_id.clone(),
-    };
-    let store = store.clone();
+    let pairing_senders = store.watch_pairing_senders(&receiver_id).ok();
+    let worker_store = store.clone();
+    let worker_receiver_id = receiver_id.clone();
     let inbox = updates.inbox.clone();
     let notify = updates.notify_sms.clone();
-    let mut cancelled = updates.cancel_authentication.subscribe();
     let mut pending = pending_add::watch_pending_adds();
-    let runtime = tokio::runtime::Handle::current();
-    let worker = tokio::task::spawn_blocking(move || {
-        let mut held = VecDeque::new();
-        runtime.block_on(async {
+    let queue = updates
+        .authentication
+        .start(move |mut receive, mut cancelled| async move {
+            let store = worker_store;
+            let receiver_id = worker_receiver_id;
+            let mut held = VecDeque::new();
             // A denied reconnect closes input, but a pending Sender can still be promoted.
             let mut drained = false;
             while !drained || !held.is_empty() {
@@ -246,12 +241,13 @@ pub(super) fn start_processing<'a>(
                 }
             }
         });
-    });
-    updates
-        .authentication
-        .set(worker)
-        .expect("one authentication worker per delivery operation");
-    receiver
+    Receiver {
+        queue,
+        updates,
+        store: store.clone(),
+        pairing_senders,
+        receiver_id,
+    }
 }
 
 fn authenticate(
