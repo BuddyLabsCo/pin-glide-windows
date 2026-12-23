@@ -35,6 +35,9 @@ use super::{
 use crate::service::{DeliveryStatus, power_changed};
 use crate::storage::settings::Shortcut;
 
+#[cfg(test)]
+mod tests;
+
 const TRAY_EVENT: u32 = WM_APP + 1;
 pub(super) const ACTIVATE: u32 = WM_APP + 2;
 const CORE_WAKE: u32 = WM_APP + 4;
