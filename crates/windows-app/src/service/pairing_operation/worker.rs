@@ -227,43 +227,43 @@ async fn finish_pairing(
     let pending_add = store
         .filter(|_| adding)
         .map(|store| store.pending_add_guard(&session_id));
-    let interrupted = pairing.interrupted();
     let (outcome, exiting) = tokio::select! {
         biased;
         _ = &mut stopping => (PairingOutcome::Canceled, true),
-        reason = interrupted => (reason, reason == PairingOutcome::Canceled),
-        outcome = async {
-            if let Err(outcome) = verify_and_save(&mut pairing, store).await {
-                return outcome;
-            }
-            pairing.report_confirmation().await
-        } => (outcome, false),
+        reason = pairing.interrupted() => (reason, reason == PairingOutcome::Canceled),
+        verified = verify_and_save(&mut pairing, store) => match verified {
+            Err(outcome) => (outcome, false),
+            Ok(()) => tokio::select! {
+                biased;
+                _ = &mut stopping => (PairingOutcome::Canceled, true),
+                _ = pairing.cancelled() => (PairingOutcome::Canceled, true),
+                outcome = pairing.report_confirmation() => (outcome, false),
+            },
+        },
     };
     let (PairingHandoff { session, attempt }, mut outcome) = pairing.finish(outcome);
     if outcome == PairingOutcome::KeyConfirmed(SessionState::CredentialReady) {
         if let Some(store) = store {
             finish_enrollment(service, store, updates, stopping, attempt, Some(session)).await;
         } else {
-            updates.publish(PairingProgress::Finished(
-                attempt.finish_registration(false),
-            ));
+            updates.registration_failed(&attempt);
         }
         return;
     }
     if adding && let Some(store) = store {
-        let completed = outcome == PairingOutcome::KeyConfirmed(SessionState::Completed);
-        let result = store.finish_add_sender(&session.session_id, &session.receiver_id, completed);
-        drop(pending_add);
-        if completed {
-            let pairing_id = result.ok().flatten();
-            outcome = attempt.finish_registration(pairing_id.is_some());
-            if let Some(pairing_id) = pairing_id
-                && outcome == PairingOutcome::KeyConfirmed(SessionState::Completed)
-            {
+        if outcome == PairingOutcome::KeyConfirmed(SessionState::Completed) {
+            let result = attempt.promote(|| {
+                store.finish_add_sender(&session.session_id, &session.receiver_id, true)
+            });
+            if let Ok(pairing_id) = result {
+                drop(pending_add);
                 updates.publish(PairingProgress::Completed { pairing_id });
                 return;
             }
+            outcome = attempt.fail_registration();
         }
+        let _ = store.finish_add_sender(&session.session_id, &session.receiver_id, false);
+        drop(pending_add);
     } else if let Some(store) = store {
         let _ = store.discard_enrollment_key(&session.session_id);
     }

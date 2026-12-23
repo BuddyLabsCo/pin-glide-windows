@@ -15,45 +15,29 @@ pub(super) async fn finish_enrollment(
     service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
-    mut stopping: impl Future + Unpin,
+    stopping: impl Future + Unpin,
     attempt: PairingAttempt,
     session: Option<PairingSession>,
 ) {
-    let outcome = tokio::select! {
+    let result = tokio::select! {
         biased;
-        _ = &mut stopping => return,
-        outcome = issue_credential(service, store, updates, session.as_ref()) => outcome,
+        _ = stopping => return,
+        result = register(service, store, updates, &attempt, session) => result,
     };
-    drop(session);
-    match outcome {
-        Ok(pending) => {
-            tokio::select! {
-                biased;
-                _ = stopping => {}
-                () = connect_and_promote(service, store, updates, pending, &attempt) => {}
-            }
-        }
-        Err(_) => updates.publish(PairingProgress::Finished(
-            attempt.finish_registration(false),
-        )),
+    if result.is_err() {
+        updates.registration_failed(&attempt);
     }
 }
 
-async fn issue_credential(
+async fn register(
     service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
-    session: Option<&PairingSession>,
-) -> Result<Enrollment, PairingOutcome> {
-    let mut pending = match session {
-        Some(session) => {
-            updates.publish(PairingProgress::CredentialReady);
-            let pending = start(service, store, session)?;
-            store
-                .save_enrollment(&pending)
-                .map_err(|_| PairingOutcome::Failed)?;
-            pending
-        }
+    attempt: &PairingAttempt,
+    session: Option<PairingSession>,
+) -> Result<(), PairingOutcome> {
+    let pending = match session.as_ref() {
+        Some(session) => start(service, store, session)?,
         None => store
             .enrollment()
             .ok()
@@ -63,11 +47,39 @@ async fn issue_credential(
     if pending.origin != service.origin() {
         return Err(PairingOutcome::Failed);
     }
-    let mut event = if session.is_some() {
+    let event = if session.is_some() {
         EnrollmentEvent::Start
     } else {
         EnrollmentEvent::Resume
     };
+    drop(session);
+    let operation_id = pending.operation_id.clone();
+    let session_id = pending.session_id.clone();
+    let result = async {
+        let pending = tokio::select! {
+            biased;
+            _ = attempt.cancelled() => return Err(PairingOutcome::Canceled),
+            pending = issue_credential(service, store, updates, attempt, pending, event) => pending?,
+        };
+        connect_and_promote(service, store, updates, pending, attempt).await
+    }.await;
+    if result == Err(PairingOutcome::Canceled) {
+        attempt.discard_cancelled_registration(|| {
+            let _ = store.finish_enrollment(&operation_id, false);
+            let _ = store.discard_enrollment_key(&session_id);
+        });
+    }
+    result
+}
+
+async fn issue_credential(
+    service: &Service,
+    store: &RegistrationStore,
+    updates: &ProgressUpdates,
+    registration: &PairingAttempt,
+    mut pending: Enrollment,
+    mut event: EnrollmentEvent<Vec<u8>>,
+) -> Result<Enrollment, PairingOutcome> {
     loop {
         let newly_issued = matches!(event, EnrollmentEvent::Issued(_));
         let action = pending
@@ -76,24 +88,22 @@ async fn issue_credential(
         match action {
             EnrollmentAction::Redeem(attempt, phase) => {
                 pending.phase = phase;
-                if attempt == 1 {
-                    updates.publish(PairingProgress::Checking);
-                    store
-                        .save_enrollment(&pending)
-                        .map_err(|_| PairingOutcome::Failed)?;
-                }
+                updates.publish(if attempt == 1 {
+                    PairingProgress::Checking
+                } else {
+                    PairingProgress::CredentialReady
+                });
+                registration.save_registration(|| store.save_enrollment(&pending))?;
                 event = redeem(service, store, &pending, attempt).await?;
             }
             EnrollmentAction::Connect(phase) => {
                 pending.phase = phase;
                 if newly_issued {
-                    store
-                        .save_enrollment(&pending)
-                        .map_err(|_| PairingOutcome::Failed)?;
+                    registration.save_registration(|| store.save_enrollment(&pending))?;
                 }
                 break;
             }
-            EnrollmentAction::Fail => return reject(store, &pending.operation_id),
+            EnrollmentAction::Fail => return reject(store, registration, &pending.operation_id),
         }
     }
     Ok(pending)
@@ -105,34 +115,26 @@ async fn connect_and_promote(
     updates: &ProgressUpdates,
     pending: Enrollment,
     attempt: &PairingAttempt,
-) {
+) -> Result<(), PairingOutcome> {
     updates.publish(PairingProgress::Connecting);
-    let result = async {
-        let token = pending.token(store).map_err(|_| PairingOutcome::Failed)?;
-        let mut receiver = Reconnect::new(service, &token, &pending.receiver_id, updates);
-        let connection = match receiver.open(true).await {
-            Ok(connection) => connection,
-            Err(SubscriptionError::Rejected { .. }) => return reject(store, &pending.operation_id),
-            Err(_) => return Err(PairingOutcome::Failed),
-        };
-        let pairing_id = store
-            .finish_enrollment(&pending.operation_id, true)
-            .map_err(|_| PairingOutcome::Failed)?
-            .ok_or(PairingOutcome::Failed)?;
-        let outcome = attempt.finish_registration(true);
-        if outcome == PairingOutcome::Canceled {
-            return Ok(());
+    let token = pending.token(store).map_err(|_| PairingOutcome::Failed)?;
+    let mut receiver = Reconnect::new(service, &token, &pending.receiver_id, updates);
+    let opened = tokio::select! {
+        biased;
+        _ = attempt.cancelled() => return Err(PairingOutcome::Canceled),
+        opened = receiver.open(true) => opened,
+    };
+    let connection = match opened {
+        Ok(connection) => connection,
+        Err(SubscriptionError::Rejected { .. }) => {
+            return reject(store, attempt, &pending.operation_id);
         }
-        updates.publish(PairingProgress::Completed { pairing_id });
-        receiver.receive(store, connection).await;
-        Ok(())
-    }
-    .await;
-    if result.is_err() {
-        updates.publish(PairingProgress::Finished(
-            attempt.finish_registration(false),
-        ));
-    }
+        Err(_) => return Err(PairingOutcome::Failed),
+    };
+    let pairing_id = attempt.promote(|| store.finish_enrollment(&pending.operation_id, true))?;
+    updates.publish(PairingProgress::Completed { pairing_id });
+    receiver.receive(store, connection).await;
+    Ok(())
 }
 
 fn start(
@@ -184,7 +186,11 @@ async fn redeem(
         .await
 }
 
-fn reject<T>(store: &RegistrationStore, operation_id: &str) -> Result<T, PairingOutcome> {
-    let _ = store.finish_enrollment(operation_id, false);
+fn reject<T>(
+    store: &RegistrationStore,
+    attempt: &PairingAttempt,
+    operation_id: &str,
+) -> Result<T, PairingOutcome> {
+    attempt.save_registration(|| store.finish_enrollment(operation_id, false).map(drop))?;
     Err(PairingOutcome::Failed)
 }

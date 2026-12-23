@@ -57,35 +57,22 @@ fn credential_ready_must_match_the_session_deadline_before_confirmation() {
 }
 
 #[test]
-fn http_supersession_is_preserved_unless_a_terminal_pairing_state_arrives() {
-    for terminal in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
-        let core = start(&directory);
-        let peer = Peer::new();
-        let target = PairingTarget::AddSender {
-            receiver_id: "receiver-1".into(),
-            token: "receiver-r",
-        };
-        let (claim, mut events, mut session) = peer.claim_for(&core, EXPIRY, target);
-        let actual = report(&core, &peer, claim, |mut connection| {
-            let body = json!({
-                "type":"/problems/operation_superseded","status":409,"code":"operation_superseded",
-                "title":"Superseded","detail":"Association changed","requestId":"fixture"
-            })
-            .to_string();
-            write!(connection,"HTTP/1.1 409 Conflict\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            if terminal {
-                session["state"] = json!("canceled");
-                send_state(&mut events, &session);
-            }
-        });
-        assert_eq!(
-            actual,
-            if terminal {
-                PairingOutcome::Canceled
-            } else {
-                PairingOutcome::Superseded
-            }
-        );
-    }
+fn http_supersession_is_preserved_on_a_quiet_pairing_channel() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = start(&directory);
+    let peer = Peer::new();
+    let target = PairingTarget::AddSender {
+        receiver_id: "receiver-1".into(),
+        token: "receiver-r",
+    };
+    let (claim, _events, _) = peer.claim_for(&core, EXPIRY, target);
+    let actual = report(&core, &peer, claim, |mut connection| {
+        let body = json!({
+            "type":"/problems/operation_superseded","status":409,"code":"operation_superseded",
+            "title":"Superseded","detail":"Association changed","requestId":"fixture"
+        })
+        .to_string();
+        write!(connection,"HTTP/1.1 409 Conflict\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    assert_eq!(actual, PairingOutcome::Superseded);
 }

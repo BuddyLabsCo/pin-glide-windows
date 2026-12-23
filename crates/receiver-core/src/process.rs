@@ -5,9 +5,13 @@ use std::{
 };
 
 use qrcode::QrCode;
-use tokio::sync::watch;
+use tokio::{sync::watch, time::Instant};
 
-use crate::{Storage, delivery::ReceivedSms, pairing::PairingOutcome};
+use crate::{
+    Storage,
+    delivery::ReceivedSms,
+    pairing::{PairingOutcome, SessionState},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingStatus {
@@ -64,15 +68,37 @@ impl Event {
 
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
-    qr: Option<Arc<QrCode>>,
+    qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
+}
+
+impl PairingStatus {
+    pub(crate) fn countdown(deadline: Instant) -> Self {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Self::Finished(PairingOutcome::Expired);
+        }
+        Self::Waiting {
+            seconds: remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
+        }
+    }
+}
+
+impl State {
+    fn snapshot(&self) -> Snapshot {
+        let mut snapshot = self.snapshot;
+        if let Some((_, deadline)) = &self.qr {
+            snapshot.pairing = Some(PairingStatus::countdown(*deadline));
+        }
+        snapshot
+    }
 }
 
 #[derive(Clone)]
 pub struct PairingObserver {
     commands: Arc<Commands>,
-    pub(crate) cancel: Arc<watch::Sender<bool>>,
+    cancel: Arc<watch::Sender<bool>>,
 }
 
 pub struct Core {
@@ -109,7 +135,7 @@ impl Commands {
                     return Ok(());
                 }
                 state.snapshot.delivery = delivery;
-                Event::State(state.snapshot)
+                Event::State(state.snapshot())
             }
             Command::Received(message) => {
                 if !message.source.is_active() {
@@ -167,24 +193,24 @@ impl PairingObserver {
     }
 
     pub fn status(&self) -> Option<PairingStatus> {
-        self.current()?.snapshot.pairing
+        self.current()?.snapshot().pairing
     }
 
     pub fn qr(&self) -> Option<(Arc<QrCode>, u64)> {
         let state = self.current()?;
-        let PairingStatus::Waiting { seconds } = state.snapshot.pairing? else {
+        let PairingStatus::Waiting { seconds } = state.snapshot().pairing? else {
             return None;
         };
         if *self.cancel.borrow() {
             return None;
         }
-        Some((state.qr.clone()?, seconds))
+        Some((state.qr.as_ref()?.0.clone(), seconds))
     }
 
     pub(crate) fn publish(
         &self,
         status: PairingStatus,
-        qr: Option<Arc<QrCode>>,
+        qr: Option<(Arc<QrCode>, Instant)>,
     ) -> Option<PairingStatus> {
         let mut state = self.current()?;
         if matches!(state.snapshot.pairing, Some(PairingStatus::Finished(_))) {
@@ -202,6 +228,81 @@ impl PairingObserver {
         self.commands.enqueue(state, Event::State(snapshot));
         // Waking the host releases the state lock and may start a replacement.
         self.status().filter(|current| *current == status)
+    }
+}
+
+pub struct PairingAttempt {
+    pub(crate) observer: PairingObserver,
+}
+
+impl Drop for PairingAttempt {
+    fn drop(&mut self) {
+        self.observer
+            .publish(PairingStatus::Finished(PairingOutcome::Canceled), None);
+    }
+}
+
+impl PairingAttempt {
+    pub fn fail_registration(&self) -> PairingOutcome {
+        match self
+            .observer
+            .publish(PairingStatus::Finished(PairingOutcome::Failed), None)
+        {
+            Some(PairingStatus::Finished(outcome)) => outcome,
+            _ => PairingOutcome::Canceled,
+        }
+    }
+
+    pub fn cancelled(&self) -> impl Future<Output = ()> + use<> {
+        let mut cancel = self.observer.cancel.subscribe();
+        async move {
+            let _ = cancel.wait_for(|stop| *stop).await;
+        }
+    }
+
+    fn registration(&self) -> Result<std::sync::MutexGuard<'_, State>, PairingOutcome> {
+        let state = self.observer.current().ok_or(PairingOutcome::Canceled)?;
+        if state.snapshot.pairing != Some(PairingStatus::Registering)
+            || *self.observer.cancel.borrow()
+        {
+            return Err(PairingOutcome::Canceled);
+        }
+        Ok(state)
+    }
+
+    pub fn discard_cancelled_registration(&self, discard: impl FnOnce()) {
+        // A replacement may already be resuming the same persisted operation.
+        if let Some(state) = self.observer.current()
+            && state.snapshot.pairing == Some(PairingStatus::Registering)
+            && *self.observer.cancel.borrow()
+        {
+            discard();
+        }
+    }
+
+    pub fn save_registration(
+        &self,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), PairingOutcome> {
+        let _current = self.registration()?;
+        save().map_err(|_| PairingOutcome::Failed)
+    }
+
+    pub fn promote(
+        &self,
+        commit: impl FnOnce() -> io::Result<Option<String>>,
+    ) -> Result<String, PairingOutcome> {
+        // Cancellation and replacement take the same lock. Release it before waking the host.
+        let mut state = self.registration()?;
+        let pairing_id = commit().ok().flatten().ok_or(PairingOutcome::Failed)?;
+        state.snapshot.pairing = Some(PairingStatus::Finished(PairingOutcome::KeyConfirmed(
+            SessionState::Completed,
+        )));
+        let snapshot = state.snapshot;
+        self.observer
+            .commands
+            .enqueue(state, Event::State(snapshot));
+        Ok(pairing_id)
     }
 }
 
@@ -247,7 +348,7 @@ impl Core {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.commands.state.lock().unwrap().snapshot
+        self.commands.state.lock().unwrap().snapshot()
     }
 
     pub fn observe_pairing(&self) -> Option<PairingObserver> {
@@ -260,7 +361,12 @@ impl Core {
 
     pub fn next_event(&self) -> Option<Event> {
         let mut state = self.commands.state.lock().unwrap();
-        while let Some(event) = state.pending.pop_front() {
+        while let Some(mut event) = state.pending.pop_front() {
+            if let Event::State(snapshot) = &mut event
+                && matches!(snapshot.pairing, Some(PairingStatus::Waiting { .. }))
+            {
+                snapshot.pairing = state.snapshot().pairing;
+            }
             if event.is_current() {
                 return Some(event);
             }

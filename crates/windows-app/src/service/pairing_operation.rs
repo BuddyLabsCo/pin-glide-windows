@@ -9,7 +9,7 @@ use receiver_core::{
     Command, Core, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
-    service::ClaimedPairing,
+    service::{ClaimedPairing, PairingAttempt},
 };
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
@@ -67,7 +67,23 @@ pub(super) struct ProgressUpdates {
     pub(super) cancel_authentication: watch::Sender<bool>,
 }
 
+fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
+    match status {
+        Some(PairingStatus::Confirming) => PairingProgress::Confirming,
+        Some(PairingStatus::Finished(outcome)) => PairingProgress::Finished(outcome),
+        _ => PairingProgress::Finished(PairingOutcome::Canceled),
+    }
+}
+
 impl ProgressUpdates {
+    pub(super) fn registration_failed(&self, attempt: &PairingAttempt) {
+        let outcome = attempt.fail_registration();
+        if outcome == PairingOutcome::Canceled {
+            self.delivery_status(DeliveryStatus::Unregistered);
+        }
+        self.publish(PairingProgress::Finished(outcome));
+    }
+
     pub(super) fn refresh_delivery(&self) {
         (self.notify)();
     }
@@ -90,11 +106,8 @@ impl ProgressUpdates {
                 self.snapshot.send_replace(Progress::Waiting(observer));
                 (self.notify)();
             }
-            Some(PairingStatus::Confirming) => self.publish(PairingProgress::Confirming),
-            Some(PairingStatus::Finished(outcome)) => {
-                self.publish(PairingProgress::Finished(outcome))
-            }
-            _ => {}
+            None => {}
+            status => self.publish(pairing_progress(status)),
         }
     }
 
@@ -216,11 +229,7 @@ impl PairingOperation {
             Progress::Display(progress) => progress.clone(),
             Progress::Waiting(observer) => match observer.qr() {
                 Some((code, seconds)) => PairingProgress::Waiting { code, seconds },
-                None => match observer.status() {
-                    Some(PairingStatus::Confirming) => PairingProgress::Confirming,
-                    Some(PairingStatus::Finished(outcome)) => PairingProgress::Finished(outcome),
-                    _ => PairingProgress::Finished(PairingOutcome::Canceled),
-                },
+                None => pairing_progress(observer.status()),
             },
         }
     }

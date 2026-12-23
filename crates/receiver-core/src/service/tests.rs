@@ -85,6 +85,7 @@ async fn development_origin_supports_http_and_both_websocket_routes() {
 fn fixture_session(service: &Service) -> PairingSession {
     let deadline = time::OffsetDateTime::from_unix_timestamp(1_893_456_060).unwrap();
     PairingSession {
+        cancel_on_drop: None,
         service: service.clone(),
         mode: super::pairing_session_view::Mode::NewReceiver,
         session_id: "session-1".into(),
@@ -273,6 +274,7 @@ async fn cancels_the_receiver_session_using_its_restricted_token() {
     let (listener, origin) = listen("localhost");
     let service = local_service(&listener, &origin, true);
     let session = PairingSession {
+        cancel_on_drop: None,
         service: service.clone(),
         mode: super::pairing_session_view::Mode::NewReceiver,
         session_id: "session-1".into(),

@@ -12,6 +12,8 @@ mod fixture;
 mod reconnect;
 #[path = "support/recovery_cleanup.rs"]
 mod recovery_cleanup;
+#[path = "support/registration_races.rs"]
+mod registration_races;
 #[path = "support/mod.rs"]
 mod support;
 

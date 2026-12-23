@@ -1,4 +1,8 @@
 use super::*;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[test]
 fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
@@ -51,6 +55,9 @@ fn abandoning_the_waiting_future_or_claim_clears_the_active_attempt() {
         wait_for(&core, PairingStatus::Waiting { seconds: 300 });
         stop.send(()).unwrap();
         worker.join().unwrap();
+        peer.delete("first", "restricted-first")
+            .write_all(NO_CONTENT)
+            .unwrap();
         assert!(core.observe_pairing().unwrap().qr().is_none());
         assert_eq!(
             core.snapshot().pairing,
@@ -59,26 +66,24 @@ fn abandoning_the_waiting_future_or_claim_clears_the_active_attempt() {
     });
     let (claim, _events, _) = peer.claim(&core, EXPIRY);
     drop(claim);
+    peer.delete("old", "restricted-old")
+        .write_all(NO_CONTENT)
+        .unwrap();
     assert_eq!(
         core.snapshot().pairing,
         Some(PairingStatus::Finished(PairingOutcome::Canceled))
     );
 }
 
-#[test]
-fn a_replacement_invalidates_a_waiting_notification_paused_in_wake() {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let directory = tempfile::tempdir().unwrap();
+fn pause_next_wake(
+    directory: &tempfile::TempDir,
+) -> (Core, Arc<AtomicBool>, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let armed = Arc::new(AtomicBool::new(false));
     let pause = armed.clone();
     let (paused, ready) = mpsc::channel();
     let (release, proceed) = mpsc::channel();
     let proceed = Mutex::new(proceed);
-    let core = start_with_wake(&directory, move || {
+    let core = start_with_wake(directory, move || {
         if pause.swap(false, Ordering::SeqCst) {
             paused.send(()).unwrap();
             proceed
@@ -88,6 +93,49 @@ fn a_replacement_invalidates_a_waiting_notification_paused_in_wake() {
                 .unwrap();
         }
     });
+    (core, armed, ready, release)
+}
+
+#[test]
+fn a_returning_observer_checks_token_expiry_while_the_countdown_is_paused() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, armed, ready, release) = pause_next_wake(&directory);
+    let peer = Peer::new();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| peer.run(&core));
+        let expiry = OffsetDateTime::now_utc() + Duration::from_secs(2);
+        let session = peer.create_session(
+            "first",
+            "restricted-first",
+            EXPIRY,
+            &expiry.format(&Rfc3339).unwrap(),
+            false,
+        );
+        wait_for(&core, PairingStatus::Preparing);
+        armed.store(true, Ordering::SeqCst);
+        let _events = peer.open("first", "restricted-first", &session);
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(core.observe_pairing().unwrap().qr().is_some());
+        thread::sleep(Duration::from_millis(2100));
+        let observer = core.observe_pairing().unwrap();
+        let qr = observer.qr();
+        let status = observer.status();
+        let snapshot = core.snapshot();
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), PairingOutcome::Expired);
+        assert!(qr.is_none());
+        assert_eq!(
+            status,
+            Some(PairingStatus::Finished(PairingOutcome::Expired))
+        );
+        assert_eq!(snapshot.pairing, status);
+    });
+}
+
+#[test]
+fn a_replacement_invalidates_a_waiting_notification_paused_in_wake() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, armed, ready, release) = pause_next_wake(&directory);
     let peer = Peer::new();
     let (notify, notifications) = mpsc::channel();
     thread::scope(|scope| {

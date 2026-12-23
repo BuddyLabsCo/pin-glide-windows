@@ -28,8 +28,9 @@ mod redemption;
 mod session;
 mod websocket;
 
+pub use crate::process::PairingAttempt;
 pub use redemption::Redemption;
-pub use session::{ClaimedPairing, PairingAttempt, PairingHandoff, PairingTarget};
+pub use session::{ClaimedPairing, PairingHandoff, PairingTarget};
 pub use websocket::SubscriptionError;
 
 #[cfg(feature = "test-support")]
@@ -45,6 +46,7 @@ pub struct Service {
 }
 
 pub struct PairingSession {
+    cancel_on_drop: Option<tokio::runtime::Handle>,
     service: Service,
     mode: pairing_session_view::Mode,
     pub session_id: String,
@@ -193,6 +195,7 @@ impl Service {
         }
 
         Ok(PairingSession {
+            cancel_on_drop: None,
             service: self.clone(),
             mode,
             session_id: session.session_id,
@@ -207,13 +210,17 @@ impl Service {
         })
     }
 
-    async fn cancel_session(&self, session: &PairingSession) -> bool {
+    fn cancel_session(&self, session: &PairingSession) -> impl Future<Output = bool> + use<> {
         let mut config = self.config.clone();
         config.bearer_access_token = Some(session.pairing_token.to_string());
-        matches!(
-            delete_pairing_session(&config, &session.session_id).await,
-            Ok(response) if response.status == StatusCode::NO_CONTENT
-        )
+        let id = session.session_id.clone();
+        async move {
+            let request = delete_pairing_session(&config, &id);
+            matches!(
+                tokio::time::timeout(Duration::from_secs(2), request).await,
+                Ok(Ok(response)) if response.status == StatusCode::NO_CONTENT
+            )
+        }
     }
 
     async fn confirm_receiver(
