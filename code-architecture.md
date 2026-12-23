@@ -67,9 +67,9 @@ within 500 lines.
   earlier of the session and B deadlines. Only the current attempt can
   publish progress. A returning window reads the current progress and
   requests the QR separately. Explicit refresh replaces the attempt.
-  Windows continues confirmation with the claimed session and commits
-  through Core registration. Both crates use the local peer in
-  `crates/receiver-core/tests/support/`.
+  Core verifies the claimed Sender, stages the protected provisional key,
+  and reports confirmation before handing the session to Windows enrollment.
+  Both crates use the local peer in `crates/receiver-core/tests/support/`.
 - Core `pairing/` owns provisional and active keys and the transitions from
   `credential_ready` to `credential_issued`. The first delivery WSS upgrade
   completes enrollment. The service adapter uses R for add-Sender creation and

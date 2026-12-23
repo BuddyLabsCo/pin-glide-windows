@@ -16,9 +16,9 @@ type PendingAdds = BTreeMap<PathBuf, PendingAdd>;
 static PENDING: LazyLock<watch::Sender<PendingAdds>> =
     LazyLock::new(|| watch::channel(BTreeMap::new()).0);
 
-pub struct AddSenderGuard<'a> {
-    store: &'a RegistrationStore,
-    session_id: &'a str,
+pub struct AddSenderGuard {
+    path: PathBuf,
+    session_id: String,
 }
 
 pub(crate) fn watch_pending_adds() -> watch::Receiver<PendingAdds> {
@@ -43,9 +43,12 @@ pub fn track_pending_add(store: &RegistrationStore, reference: &PairingReference
     });
 }
 
-impl<'a> AddSenderGuard<'a> {
-    pub fn new(store: &'a RegistrationStore, session_id: &'a str) -> Self {
-        Self { store, session_id }
+impl AddSenderGuard {
+    pub fn new(store: &RegistrationStore, session_id: &str) -> Self {
+        Self {
+            path: store.path().to_owned(),
+            session_id: session_id.into(),
+        }
     }
 }
 
@@ -57,14 +60,14 @@ impl PendingAdd {
     }
 }
 
-impl Drop for AddSenderGuard<'_> {
+impl Drop for AddSenderGuard {
     fn drop(&mut self) {
         PENDING.send_if_modified(|pending| {
             let current = pending
-                .get(self.store.path())
+                .get(&self.path)
                 .is_some_and(|entry| entry.session_id == self.session_id);
             if current {
-                pending.remove(self.store.path());
+                pending.remove(&self.path);
             }
             current
         });

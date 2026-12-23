@@ -5,13 +5,14 @@ use pin_glide_http::{
         Error,
         configuration::Configuration,
         pairing_api::{
-            PostPairingSessionCompleteSuccess, PostPairingSessionsError,
-            PostPairingSessionsSuccess, delete_pairing_session, post_pairing_session_complete,
+            PostPairingSessionsError, PostPairingSessionsSuccess, delete_pairing_session,
             post_pairing_sessions,
         },
+        urlencode,
     },
     models::{
-        CompleteRequest, CreateRequest, complete_request, create_request, pairing_session_view,
+        CompleteRequest, CreateRequest, PairingSessionView, Problem, complete_request,
+        create_request, pairing_session_view,
     },
 };
 use reqwest::{Certificate, Client, ClientBuilder, StatusCode, Url};
@@ -227,17 +228,45 @@ impl Service {
         &self,
         session: &PairingSession,
     ) -> Result<pairing_snapshot::Snapshot, CompletionError> {
-        let mut config = self.config.clone();
-        config.bearer_access_token = Some(session.pairing_token.to_string());
         let report = CompleteRequest::new(complete_request::KeyConfirmation::Confirmed);
-        let result = post_pairing_session_complete(&config, &session.session_id, report)
+        let config = &self.config;
+        let session_id = urlencode(&session.session_id);
+        // Retain the response status even if reading the body fails.
+        let response = config
+            .client
+            .post(format!(
+                "{}/v2/pairing-sessions/{session_id}/complete",
+                config.base_path
+            ))
+            .bearer_auth(session.pairing_token.as_str())
+            .json(&report)
+            .send()
             .await
-            .map_err(completion_error)?;
-        let Some(PostPairingSessionCompleteSuccess::Status200(snapshot)) = result.entity else {
+            .map_err(|error| {
+                if error.is_builder() {
+                    CompletionError::InvalidResponse
+                } else {
+                    CompletionError::Transport
+                }
+            })?;
+        let status = response.status();
+        if status.is_client_error() || status.is_server_error() {
+            let code = response
+                .json::<Problem>()
+                .await
+                .ok()
+                .filter(|problem| problem.status == i64::from(status.as_u16()))
+                .map(|problem| problem.code);
+            return Err(CompletionError::Rejected { status, code });
+        }
+        if status != StatusCode::OK {
             return Err(CompletionError::InvalidResponse);
-        };
-        if result.status != StatusCode::OK
-            || snapshot.mode != session.mode
+        }
+        let snapshot = response
+            .json::<PairingSessionView>()
+            .await
+            .map_err(|_| CompletionError::InvalidResponse)?;
+        if snapshot.mode != session.mode
             || OffsetDateTime::parse(&snapshot.expires_at, &Rfc3339).ok()
                 != Some(session.expires_at)
         {
@@ -256,31 +285,6 @@ enum CompletionError {
         status: StatusCode,
         code: Option<String>,
     },
-}
-
-fn completion_error(
-    error: Error<pin_glide_http::apis::pairing_api::PostPairingSessionCompleteError>,
-) -> CompletionError {
-    use pin_glide_http::apis::pairing_api::PostPairingSessionCompleteError::*;
-
-    match error {
-        Error::Reqwest(_) => CompletionError::Transport,
-        Error::ResponseError(response) => {
-            let code = match response.entity {
-                Some(
-                    Status401(problem) | Status404(problem) | Status409(problem)
-                    | Status410(problem) | Status422(problem) | Status500(problem)
-                    | Status503(problem),
-                ) if problem.status == i64::from(response.status.as_u16()) => Some(problem.code),
-                _ => None,
-            };
-            CompletionError::Rejected {
-                status: response.status,
-                code,
-            }
-        }
-        _ => CompletionError::InvalidResponse,
-    }
 }
 
 fn session_state(state: pairing_session_view::State) -> SessionState {

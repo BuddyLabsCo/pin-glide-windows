@@ -78,7 +78,8 @@ export function dependencyIssues(metadata) {
           continue;
         }
       } else if (pkg.name === "receiver-core") {
-        if (dependency.source?.startsWith("registry+") && coreDependencies.has(dependency.name)) continue;
+        if (dependency.source?.startsWith("registry+") &&
+            (coreDependencies.has(dependency.name) || (dependency.kind === "dev" && dependency.name === "quircs"))) continue;
       } else if (dependency.source) {
         continue;
       }

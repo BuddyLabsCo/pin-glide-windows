@@ -1,4 +1,5 @@
-use super::SessionState;
+use super::{SessionState, session::outcome};
+use crate::pairing::PairingOutcome;
 
 pub(super) struct Snapshot {
     pub session_id: String,
@@ -60,6 +61,16 @@ impl Snapshot {
             }
         };
         valid.then_some(self)
+    }
+
+    pub fn before_receiver_report(&self) -> Result<(), PairingOutcome> {
+        if self.state != SessionState::AwaitingConfirmation {
+            return Err(outcome(self.state, None));
+        }
+        if self.receiver_confirmed {
+            return Err(PairingOutcome::Failed);
+        }
+        Ok(())
     }
 
     pub fn into_claim(self) -> Option<Claim> {

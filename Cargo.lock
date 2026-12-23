@@ -4446,6 +4446,7 @@ dependencies = [
  "pin-glide-http",
  "pin-glide-wss",
  "qrcode",
+ "quircs",
  "reqwest",
  "serde",
  "serde_json",
