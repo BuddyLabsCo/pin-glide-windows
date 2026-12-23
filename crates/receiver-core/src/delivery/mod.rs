@@ -153,7 +153,13 @@ impl Inbox {
         let key = (envelope.crypto_version == 1 && self.accepts(envelope.pairing_id))
             .then(|| key_for_pairing(envelope.pairing_id))
             .flatten();
-        authenticate_original(arrival, envelope, key)
+        authenticate_original(
+            arrival,
+            envelope,
+            key,
+            #[cfg(test)]
+            None,
+        )
     }
 
     pub fn record_code(&mut self, original: &Original, code: &str) {
@@ -198,6 +204,7 @@ pub(crate) fn authenticate_original(
     arrival: Arrival,
     envelope: Envelope<'_>,
     key: Option<Zeroizing<[u8; 32]>>,
+    #[cfg(test)] before_parse: Option<&(dyn Fn() + Send + Sync)>,
 ) -> Result<Original, ReceiveError> {
     if envelope.crypto_version != 1 {
         return Err(ReceiveError::UnsupportedCrypto);
@@ -211,6 +218,10 @@ pub(crate) fn authenticate_original(
             .decrypt(&Nonce::from(nonce), ciphertext.as_slice())
             .map_err(|_| ReceiveError::AuthenticationFailed)?,
     );
+    #[cfg(test)]
+    if let Some(pause) = before_parse {
+        pause();
+    }
     let Plaintext::VerificationMessage {
         sms_text,
         received_at,

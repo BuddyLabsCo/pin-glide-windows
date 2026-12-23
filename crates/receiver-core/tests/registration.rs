@@ -37,7 +37,7 @@ fn readiness_requires_at_least_one_usable_pairing_key() {
     fs::write(store.path(), saved.to_string()).unwrap();
     assert!(!store.has_pairings().unwrap());
     assert_eq!(
-        store.connected_delivery_status(),
+        store.connected_delivery_status("receiver"),
         receiver_core::DeliveryStatus::Unregistered
     );
 
@@ -49,7 +49,7 @@ fn readiness_requires_at_least_one_usable_pairing_key() {
     fs::write(store.path(), saved.to_string()).unwrap();
     assert!(store.has_pairings().unwrap());
     assert_eq!(
-        store.connected_delivery_status(),
+        store.connected_delivery_status("receiver"),
         receiver_core::DeliveryStatus::Ready
     );
 }

@@ -12,6 +12,7 @@ use tokio_tungstenite::{
 };
 
 use super::*;
+mod fixtures;
 mod processing;
 
 #[tokio::test]
@@ -302,32 +303,27 @@ async fn a_stalled_receipt_write_ends_at_the_write_deadline() {
 #[test]
 fn stopping_core_closes_a_stalled_receipt_and_joins_pending_authentication() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    static KEY_READS: AtomicUsize = AtomicUsize::new(0);
-    static LOOKUP: Mutex<()> = Mutex::new(());
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("registration.json"), serde_json::json!({
-        "version":4,"receiver_id":"receiver","active_pairings":{"pair":{"sender_id":"sender","protected_key":vec![7u8;32],"name":"Fixture"}}
-    }).to_string()).unwrap();
-    let core = crate::Core::start(
-        crate::Storage {
-            directory: directory.path().into(),
-            protect: |_| unreachable!(),
-            unprotect: |bytes| {
-                if KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
-                    drop(LOOKUP.lock().unwrap());
-                }
-                Ok(zeroize::Zeroizing::new(bytes.to_vec()))
-            },
-        },
-        true,
-        || {},
-    )
-    .unwrap();
-    let held = LOOKUP.lock().unwrap();
+    let fixtures::PausedAuthentication {
+        directory: _directory,
+        core,
+        entered,
+        release,
+    } = fixtures::PausedAuthentication::new();
+    let published = Arc::new(AtomicUsize::new(0));
+    let observed = published.clone();
     let mut worker = DeliveryWorker::default();
     let cancellation = worker.cancellation();
     core.run(async {
-        let queue = worker.start_authenticated(core.registration(), "receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), || None);
+        let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
+        let queue = worker.start_authenticated(
+            core.registration(),
+            "receiver",
+            inbox.clone(),
+            OriginalTarget::Host(Arc::new(move |_| {
+                observed.fetch_add(1, Ordering::SeqCst);
+            })),
+            || None,
+        );
         let (client, peer) = tokio::io::duplex(4096);
         let (blocked, receipt_blocked) = tokio::sync::oneshot::channel();
         let client = DelayedWrite {
@@ -340,24 +336,41 @@ fn stopping_core_closes_a_stalled_receipt_and_joins_pending_authentication() {
         let mut state = TestHost;
         let (loss, (), ()) = timeout(WRITE_LIMIT, async {
             tokio::join!(
-                async { Transport::new(socket, &TestHost, queue).run(&mut state).await },
+                async {
+                    Transport::new(socket, &TestHost, queue)
+                        .run(&mut state)
+                        .await
+                },
                 core.stop_delivery_when(&cancellation, std::future::pending()),
                 async {
-                    peer.send(Message::text(serde_json::json!({"type":"delivery","version":2,"receiverId":"receiver","senderId":"sender","pairingId":"pair","messageId":"fixture","cryptoVersion":1,"nonce":"fixture","ciphertext":"fixture"}).to_string())).await.unwrap();
+                    peer.send(fixtures::encrypted_original()).await.unwrap();
                     receipt_blocked.await.unwrap();
-                    while KEY_READS.load(Ordering::SeqCst) < 2 {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
+                    entered.await.unwrap();
                     core.stop();
                 },
             )
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(loss.status, DeliveryStatus::Disconnected);
-        assert!(matches!(timeout(Duration::from_secs(1), peer.next()).await.unwrap(), None | Some(Err(_)) | Some(Ok(Message::Close(_)))));
-        assert!(timeout(Duration::from_millis(50), worker.finish(std::future::pending())).await.is_err());
-        drop(held);
-        timeout(WRITE_LIMIT, worker.finish(std::future::pending())).await.unwrap();
+        assert!(matches!(
+            timeout(Duration::from_secs(1), peer.next()).await.unwrap(),
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                worker.finish(std::future::pending())
+            )
+            .await
+            .is_err()
+        );
+        release.send(()).unwrap();
+        timeout(WRITE_LIMIT, worker.finish(std::future::pending()))
+            .await
+            .unwrap();
     });
+    assert_eq!(published.load(Ordering::SeqCst), 0);
     assert!(core.next_event().is_none());
 }
 

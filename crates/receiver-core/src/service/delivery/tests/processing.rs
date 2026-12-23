@@ -1,7 +1,5 @@
 use super::*;
 use crate::registration::{DeliveryRejection, PairingReference, RegistrationStore, pending_add};
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
-use base64::{Engine, engine::general_purpose::STANDARD};
 
 #[tokio::test]
 async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_pairing() {
@@ -147,29 +145,12 @@ impl DeliveryHost for ControlHost<'_> {
 
 #[test]
 fn removal_answers_ping_while_authentication_is_delayed_and_discards_the_original() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static KEY_READS: AtomicUsize = AtomicUsize::new(0);
-    static LOOKUP: Mutex<()> = Mutex::new(());
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("registration.json"), serde_json::json!({
-        "version":4,"receiver_id":"receiver","active_pairings":{"pair":{"sender_id":"sender","protected_key":vec![7u8;32],"name":"Fixture"}}
-    }).to_string()).unwrap();
-    let core = crate::Core::start(
-        crate::Storage {
-            directory: directory.path().into(),
-            protect: |_| unreachable!(),
-            unprotect: |bytes| {
-                if KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
-                    drop(LOOKUP.lock().unwrap());
-                }
-                Ok(zeroize::Zeroizing::new(bytes.to_vec()))
-            },
-        },
-        true,
-        || {},
-    )
-    .unwrap();
-    let held = LOOKUP.lock().unwrap();
+    let fixtures::PausedAuthentication {
+        directory,
+        core,
+        entered,
+        release,
+    } = fixtures::PausedAuthentication::new();
     let mut worker = DeliveryWorker::default();
     let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
     core.run(async {
@@ -185,14 +166,9 @@ fn removal_answers_ping_while_authentication_is_delayed_and_discards_the_origina
                 tokio::join!(
                     async { Transport::new(socket, &host, queue).run(&mut state).await },
                     async {
-                        let nonce = [3;12];
-                        let plaintext = br#"{"type":"verification_message","smsText":"fixture-removed-content"}"#;
-                        let ciphertext = Aes256Gcm::new((&[7;32]).into()).encrypt(&Nonce::from(nonce), plaintext.as_slice()).unwrap();
-                        peer.send(Message::text(serde_json::json!({"type":"delivery","version":2,"receiverId":"receiver","senderId":"sender","pairingId":"pair","messageId":"fixture","cryptoVersion":1,"nonce":STANDARD.encode(nonce),"ciphertext":STANDARD.encode(ciphertext)}).to_string())).await.unwrap();
+                        peer.send(fixtures::encrypted_original()).await.unwrap();
                         assert_receipt(peer.next().await.unwrap().unwrap(), "fixture");
-                        while KEY_READS.load(Ordering::SeqCst) < 2 {
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                        }
+                        entered.await.unwrap();
                         while core.snapshot().delivery != DeliveryStatus::Ready {
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
@@ -200,7 +176,7 @@ fn removal_answers_ping_while_authentication_is_delayed_and_discards_the_origina
                         peer.send(Message::Ping(vec![17].into())).await.unwrap();
                         assert_eq!(timeout(Duration::from_secs(1), peer.next()).await.unwrap().unwrap().unwrap(),Message::Pong(vec![17].into()));
                         assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
-                        drop(held);
+                        release.send(()).unwrap();
                         peer.send(Message::Close(None)).await.unwrap();
                     },
                 )

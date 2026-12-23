@@ -234,11 +234,17 @@ fn startup_keeps_receivers_without_usable_pairings_connected_but_not_ready() {
             PairingStart::Registered,
         );
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        let status = operation.delivery_status();
+        support::wait_for(
+            || {
+                let status = operation.delivery_status();
+                assert_ne!(status, DeliveryStatus::Ready);
+                status == DeliveryStatus::Unregistered
+            },
+            "connected Receiver did not finish checking its Pairings",
+        );
         operation.shutdown();
         stop.send(()).unwrap();
         server.join().unwrap();
-        assert_eq!(status, DeliveryStatus::Unregistered);
     }
 }
 

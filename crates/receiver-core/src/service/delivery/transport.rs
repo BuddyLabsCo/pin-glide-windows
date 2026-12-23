@@ -79,6 +79,7 @@ where
     async fn drive(&mut self, state: &mut impl Power) -> DeliveryStatus {
         let authenticate = &self.queue.send;
         let mut readiness = self.queue.readiness.get().cloned();
+        self.updates.delivery_status(self.queue.refresh_readiness());
         let mut resumes = state.current().1;
         let mut capacity = None;
         loop {
@@ -230,7 +231,7 @@ where
                     .is_some_and(|(expected, _)| payload.as_ref() == expected)
                 {
                     self.probe = None;
-                    self.updates.delivery_status(self.queue.connected_status());
+                    self.updates.delivery_status(self.queue.refresh_readiness());
                 }
             }
             Some(Ok(Message::Close(_))) => {

@@ -38,6 +38,8 @@ pub struct RegistrationStore {
     path: PathBuf,
     storage: Storage,
     changes: changes::RegistrationChanges,
+    #[cfg(test)]
+    pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub struct PairingReference<'a> {
@@ -162,6 +164,8 @@ impl RegistrationStore {
     pub fn new(path: PathBuf, storage: Storage) -> Self {
         Self {
             changes: changes::for_path(&path),
+            #[cfg(test)]
+            before_parse: None,
             path,
             storage,
         }
@@ -264,8 +268,14 @@ impl RegistrationStore {
             .flatten();
         let (key, name) = target.unzip();
         // Decrypt and parse without holding the lock needed by verified removal.
-        let original =
-            authenticate_original(arrival, envelope, key).map_err(DeliveryRejection::Receive)?;
+        let original = authenticate_original(
+            arrival,
+            envelope,
+            key,
+            #[cfg(test)]
+            self.before_parse.as_deref(),
+        )
+        .map_err(DeliveryRejection::Receive)?;
         if !accepts(&original.pairing_id)? {
             return Err(DeliveryRejection::Receive(
                 ReceiveError::PairingKeyUnavailable,

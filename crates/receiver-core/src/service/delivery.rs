@@ -75,16 +75,19 @@ pub struct DeliveryQueue {
 #[derive(Clone)]
 struct Readiness {
     changes: watch::Receiver<u64>,
-    status: watch::Receiver<(u64, DeliveryStatus)>,
+    requests: watch::Sender<u64>,
+    status: watch::Receiver<(u64, u64, DeliveryStatus)>,
 }
 
 impl Readiness {
     fn current(&self) -> DeliveryStatus {
-        let (revision, status) = *self.status.borrow();
-        if revision == *self.changes.borrow() {
-            status
-        } else {
+        let (revision, request, status) = *self.status.borrow();
+        if request != *self.requests.borrow() {
+            DeliveryStatus::Connecting
+        } else if revision != *self.changes.borrow() {
             DeliveryStatus::Unregistered
+        } else {
+            status
         }
     }
 
@@ -123,6 +126,17 @@ impl DeliveryQueue {
         self.readiness
             .get()
             .map_or(DeliveryStatus::Unregistered, Readiness::current)
+    }
+
+    fn refresh_readiness(&self) -> DeliveryStatus {
+        if let Some(readiness) = self.readiness.get() {
+            readiness
+                .requests
+                .send_modify(|request| *request = request.wrapping_add(1));
+            DeliveryStatus::Connecting
+        } else {
+            DeliveryStatus::Unregistered
+        }
     }
 
     fn is_cancelled(&self) -> bool {

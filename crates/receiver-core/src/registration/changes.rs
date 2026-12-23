@@ -29,17 +29,25 @@ pub(super) fn for_path(path: &Path) -> RegistrationChanges {
 impl RegistrationStore {
     /// Whether an active Pairing has recoverable key material.
     pub fn has_pairings(&self) -> std::io::Result<bool> {
-        let stored = self.read()?;
-        Ok(stored.active_pairings.values().any(|pairing| {
+        Ok(self.usable_pairings(&self.read()?))
+    }
+
+    fn usable_pairings(&self, stored: &super::Registration) -> bool {
+        stored.active_pairings.values().any(|pairing| {
             usable_correlation(&pairing.sender_id) && pairing.key(&self.storage).is_some()
-        }))
+        })
     }
 
     /// Readiness for a live Delivery connection.
-    pub fn connected_delivery_status(&self) -> DeliveryStatus {
-        match self.has_pairings() {
-            Ok(true) => DeliveryStatus::Ready,
-            Ok(false) => DeliveryStatus::Unregistered,
+    pub fn connected_delivery_status(&self, receiver_id: &str) -> DeliveryStatus {
+        match self.read() {
+            Ok(stored)
+                if stored.receiver_id.as_deref() == Some(receiver_id)
+                    && self.usable_pairings(&stored) =>
+            {
+                DeliveryStatus::Ready
+            }
+            Ok(_) => DeliveryStatus::Unregistered,
             Err(_) => DeliveryStatus::Credential,
         }
     }

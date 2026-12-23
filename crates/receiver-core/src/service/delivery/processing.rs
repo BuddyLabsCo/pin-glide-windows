@@ -161,20 +161,26 @@ impl DeliveryWorker {
         let receiver_id = receiver_id.to_owned();
         let mut pending = pending_add::watch_pending_adds();
         let mut changes = store.watch_changes();
-        let (ready, status) = watch::channel((u64::MAX, DeliveryStatus::Unregistered));
+        let (requests, mut requested) = watch::channel(0u64);
+        let (ready, status) = watch::channel((u64::MAX, u64::MAX, DeliveryStatus::Unregistered));
         let readiness = Readiness {
             changes: changes.clone(),
+            requests: requests.clone(),
             status,
         };
         let queue = self.start(move |mut receive, cancelled| async move {
-            let refresh = |changes: &mut watch::Receiver<u64>| {
+            // Keep the request channel open while draining accepted work after disconnect.
+            let _requests = requests;
+            let refresh = |changes: &mut watch::Receiver<u64>,
+                           requested: &mut watch::Receiver<u64>| {
                 let revision = *changes.borrow_and_update();
-                ready.send_replace((revision, store.connected_delivery_status()));
+                let request = *requested.borrow_and_update();
+                ready.send_replace((
+                    revision,
+                    request,
+                    store.connected_delivery_status(&receiver_id),
+                ));
             };
-            if cancelled.is_cancelled() {
-                return;
-            }
-            refresh(&mut changes);
             let mut held = VecDeque::new();
             // A denied reconnect closes input, but a pending Sender can still be promoted.
             let mut drained = false;
@@ -183,7 +189,11 @@ impl DeliveryWorker {
                     biased;
                     _ = cancelled.cancelled() => break,
                     _ = changes.changed(), if !drained => {
-                        refresh(&mut changes);
+                        refresh(&mut changes, &mut requested);
+                        None
+                    },
+                    _ = requested.changed(), if !drained => {
+                        refresh(&mut changes, &mut requested);
                         None
                     },
                     _ = pending.changed(), if !held.is_empty() => None,
@@ -192,7 +202,7 @@ impl DeliveryWorker {
                         queued
                     }
                 };
-                let process_one =
+                let mut process_one =
                     |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
                         if cancelled.is_cancelled() {
                             return;
@@ -210,10 +220,18 @@ impl DeliveryWorker {
                                 &cancelled,
                             )
                         });
-                        if !cancelled.is_cancelled()
-                            && let Err(category) = result
-                        {
-                            let _ = store.record_delivery_rejection(category);
+                        if cancelled.is_cancelled() {
+                            return;
+                        }
+                        let needs_refresh = ready.borrow().2 != DeliveryStatus::Ready;
+                        match result {
+                            Err(category) => {
+                                let _ = store.record_delivery_rejection(category);
+                            }
+                            Ok(()) if !drained && needs_refresh => {
+                                refresh(&mut changes, &mut requested);
+                            }
+                            Ok(()) => {}
                         }
                     };
                 let snapshot = pending.borrow_and_update().get(store.path()).cloned();

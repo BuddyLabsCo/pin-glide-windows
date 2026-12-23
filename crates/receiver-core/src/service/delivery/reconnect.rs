@@ -143,7 +143,6 @@ impl ConnectionLoop {
         connect: impl Fn() -> F,
     ) {
         loop {
-            host.delivery_status(queue.connected_status());
             let loss = connection.run(host, &mut self.state, queue).await;
             host.delivery_status(loss.status);
             if loss.status == DeliveryStatus::Revoked || queue.is_cancelled() {

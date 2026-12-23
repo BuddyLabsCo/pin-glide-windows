@@ -25,6 +25,8 @@ use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode
 
 #[path = "support/storage.rs"]
 mod platform;
+#[path = "delivery_connection/readiness.rs"]
+mod readiness;
 #[path = "support/socket.rs"]
 mod socket;
 #[path = "support/tls.rs"]
