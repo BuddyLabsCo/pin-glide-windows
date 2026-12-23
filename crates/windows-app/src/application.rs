@@ -2,27 +2,64 @@ use std::{cell::RefCell, sync::Arc};
 
 use receiver_core::{Core, Event};
 
-use crate::{platform, service::Service, ui};
+use crate::{
+    platform,
+    service::{PairingOperation, PairingStart, ReceivedSms, Service},
+    ui,
+};
+
+#[cfg(all(test, debug_assertions))]
+mod tests;
+
+struct Host {
+    core: Arc<Core>,
+    service: Option<Service>,
+    show_original: fn(ReceivedSms),
+    retiring: Vec<PairingOperation>,
+}
 
 thread_local! {
-    static PROCESS: RefCell<Option<(Arc<Core>, Option<Service>)>> = const { RefCell::new(None) };
+    static PROCESS: RefCell<Option<Host>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn current_core() -> Option<Arc<Core>> {
-    PROCESS.with_borrow(|process| process.as_ref().map(|(core, _)| core.clone()))
+    PROCESS.with_borrow(|host| Some(host.as_ref()?.core.clone()))
 }
 
-pub(crate) fn current_service() -> Option<Service> {
-    PROCESS.with_borrow(|process| process.as_ref()?.1.clone())
+pub(crate) fn start_operation(start: PairingStart) -> Option<PairingOperation> {
+    PROCESS.with_borrow(|host| {
+        let host = host.as_ref()?;
+        let service = host.service.clone();
+        Some(PairingOperation::start_on(
+            &host.core,
+            platform::popup_epoch,
+            move || service,
+            start,
+        ))
+    })
+}
+
+pub(crate) fn retire(operation: PairingOperation) {
+    PROCESS.with_borrow_mut(|host| {
+        if let Some(host) = host {
+            host.retiring.retain(|previous| !previous.worker_finished());
+            host.retiring.push(operation);
+        }
+    });
 }
 
 fn dispatch() {
-    let Some(core) = current_core() else { return };
+    let Some((core, show_original)) = PROCESS.with_borrow(|host| {
+        let host = host.as_ref()?;
+        Some((host.core.clone(), host.show_original))
+    }) else {
+        return;
+    };
     while let Some(event) = core.next_event() {
         match event {
             Event::State(snapshot) => platform::set_delivery_status(snapshot.delivery),
             Event::Refresh => ui::refresh_progress(),
-            Event::Original(message) => ui::show_original(message),
+            Event::Original(message) => show_original(message),
         }
     }
 }
@@ -38,7 +75,12 @@ impl Process {
                 let _ = slint::invoke_from_event_loop(dispatch);
             },
         )?;
-        PROCESS.set(Some((Arc::new(core), service)));
+        PROCESS.set(Some(Host {
+            core: Arc::new(core),
+            service,
+            show_original: ui::show_original,
+            retiring: Vec::new(),
+        }));
         Ok(Self)
     }
 }
@@ -49,7 +91,11 @@ impl Drop for Process {
             core.stop();
         }
         ui::close();
-        PROCESS.take();
+        if let Some(host) = PROCESS.take() {
+            for operation in host.retiring {
+                operation.shutdown();
+            }
+        }
     }
 }
 
@@ -123,7 +169,7 @@ pub(crate) fn run_with_connection(
         &platform::Instance,
         windows_sys::Win32::Foundation::HWND,
     ) -> std::io::Result<platform::ActivationListener>,
-    connect: fn() -> Option<crate::service::Service>,
+    connect: impl FnOnce() -> Option<Service>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = platform::enable_per_monitor_dpi() {
         eprintln!("Could not set per-monitor DPI awareness: {error}");
@@ -140,7 +186,7 @@ pub(crate) fn run_with_connection(
     };
     let _process = Process::start(connect())?;
     let mut backend_ready = false;
-    let mut resumed = false;
+    let mut pending_enrollment = ui::start_receiver();
     loop {
         let ui_result = (|| {
             if !backend_ready {
@@ -148,9 +194,9 @@ pub(crate) fn run_with_connection(
                 backend_ready = true;
             }
             dispatch();
-            if !resumed {
-                ui::resume_pairing(connect)?;
-                resumed = true;
+            if pending_enrollment {
+                ui::resume_pairing()?;
+                pending_enrollment = false;
             }
             if explicit {
                 ui::open();

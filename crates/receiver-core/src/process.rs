@@ -39,6 +39,15 @@ pub enum Event {
     Original(ReceivedSms),
 }
 
+impl Event {
+    fn is_current(&self) -> bool {
+        match self {
+            Self::Original(message) => message.source.is_active(),
+            Self::State(_) | Self::Refresh => true,
+        }
+    }
+}
+
 struct State {
     snapshot: Snapshot,
     pending: VecDeque<Event>,
@@ -63,7 +72,10 @@ impl Commands {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         let event = match command {
-            Command::Refresh => Event::Refresh,
+            Command::Refresh => {
+                state.pending.retain(Event::is_current);
+                Event::Refresh
+            }
             Command::Delivery(delivery) => {
                 if state.snapshot.delivery == delivery {
                     return Ok(());
@@ -72,6 +84,9 @@ impl Commands {
                 Event::State(state.snapshot)
             }
             Command::Received(message) => {
+                if !message.source.is_active() {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
                 if message.original.arrival.unlocked_epoch.is_none() {
                     return Ok(());
                 }
@@ -129,7 +144,13 @@ impl Core {
     }
 
     pub fn next_event(&self) -> Option<Event> {
-        self.commands.state.lock().unwrap().pending.pop_front()
+        let mut state = self.commands.state.lock().unwrap();
+        while let Some(event) = state.pending.pop_front() {
+            if event.is_current() {
+                return Some(event);
+            }
+        }
+        None
     }
 
     // The Service adapter drives each operation on its worker until cancellation finishes.

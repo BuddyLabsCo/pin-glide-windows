@@ -1,6 +1,6 @@
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
 use receiver_core::{Core, Event};
@@ -8,7 +8,7 @@ use std::fs;
 use windows_app::service::PairingOperation;
 
 use super::{
-    fixture::{Socket, send_event},
+    fixture::{Socket, assert_receipt, send_event},
     support,
 };
 
@@ -52,14 +52,10 @@ pub(super) fn assert_delivery_receipts(delivery: &mut Socket, key: &[u8]) {
             bad_plaintext,
         ),
     ] {
-        let expected = json!({
-            "type":"receipt", "version":2,
-            "senderId":envelope["senderId"], "messageId":envelope["messageId"],
-        });
+        let sender = envelope["senderId"].as_str().unwrap().to_owned();
+        let message = envelope["messageId"].as_str().unwrap().to_owned();
         send_event(delivery, envelope);
-        let receipt: Value =
-            serde_json::from_str(delivery.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(receipt, expected);
+        assert_receipt(delivery, &sender, &message);
     }
     send_event(
         delivery,

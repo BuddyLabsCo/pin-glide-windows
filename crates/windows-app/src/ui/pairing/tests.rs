@@ -210,3 +210,51 @@ fn desktop_sessions(
         );
     })
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
+    use crate::{application::Process, fixture as peer};
+    peer::in_test_process(|_| {
+        select_test_backend().unwrap();
+        let (listener, service) = peer::listen();
+        let process = Process::start(Some(service)).unwrap();
+        super::resume_pairing().unwrap();
+        let tls = peer::acceptor();
+        let accept = || peer::accept(&tls, &listener);
+        let waiting = peer::snapshot("previous", "awaiting_authorization", 30);
+        peer::accept_creation(accept(), &waiting);
+        let mut events = peer::accept_events(accept(), "previous");
+        peer::send_state(&mut events, waiting);
+        events.close(None).unwrap();
+        let mut delete = BufReader::new(accept());
+        let (request, headers, _) = peer::read_request_parts(&mut delete);
+        assert_eq!(request, "DELETE /v2/pairing-sessions/previous HTTP/1.1\r\n");
+        peer::assert_bearer(&headers);
+
+        let started = Instant::now();
+        PAIRING
+            .with_borrow(|view| view.as_ref().unwrap().window.clone_strong())
+            .invoke_refresh();
+        let mut replacement = BufReader::new(accept());
+        assert_eq!(
+            read_request(&mut replacement),
+            "POST /v2/pairing-sessions HTTP/1.1\r\n"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "refresh waited for DELETE"
+        );
+
+        let (exited, exit) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let result = exit.recv_timeout(Duration::from_millis(150));
+            peer::no_content(delete.get_mut());
+            assert_eq!(result, Err(mpsc::RecvTimeoutError::Timeout));
+            exit.recv_timeout(Duration::from_secs(3)).unwrap();
+        });
+        drop(process);
+        exited.send(()).unwrap();
+        server.join().unwrap();
+    });
+}

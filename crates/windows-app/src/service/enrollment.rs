@@ -144,7 +144,8 @@ fn start(
             .expires_at
             .min(session.pairing_token_expires_at)
             .into(),
-        (store.storage.protect)(session.pairing_token.as_bytes())
+        store
+            .protect_token(&session.pairing_token)
             .map_err(|_| PairingOutcome::Failed)?,
     ))
 }
@@ -189,7 +190,8 @@ async fn redeem(
             if issued.receiver_id == pending.receiver_id && !issued.receiver_token.is_empty() =>
         {
             let token = Zeroizing::new(issued.receiver_token);
-            (store.storage.protect)(token.as_bytes())
+            store
+                .protect_token(&token)
                 .map(EnrollmentEvent::Issued)
                 .map_err(|_| PairingOutcome::Failed)
         }

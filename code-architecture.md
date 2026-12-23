@@ -95,7 +95,9 @@ within 500 lines.
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.
   A Windows lock clears visible SMS popups and invalidates pending display
-  callbacks. A locked arrival still receives a Receipt and authentication.
+  callbacks. Pairing removal discards that Pairing's queued originals. Receiver
+  revocation discards all of its originals. Core rejects late submissions
+  from either source. A locked arrival still receives a Receipt and authentication.
   Ordinary snapshots exclude message content, OTPs, keys and credentials.
 
 ## 4. Persistent state
@@ -228,9 +230,10 @@ The Slint build treats compiler warnings as errors in CI.
 | Packaging, `windows-app/build.rs`, UI assets, development/production packaging workflows | Yes | Yes | + installer, policy and publication tests | Skip |
 | `packaging/windows/production-publication.mjs` | + release tests | Yes | + installer, policy and publication tests | Skip |
 | Cargo manifests, lockfile, toolchain, `.cargo/` config | + advisories | Yes | + installer, policy and publication tests | Lockfile or generated manifests only |
-| Quality scripts, CI workflow, shared local actions | + release tests and advisories | Yes | + installer, policy and publication tests | Skip |
+| `.github/workflows/ci.yml` | + release tests and advisories | Yes | + installer, policy and publication tests | Yes |
+| Quality scripts or shared local actions | + release tests and advisories | Yes | + installer, policy and publication tests | Skip |
 | `deny.toml` | + advisories | Yes | Skip | Skip |
-| Contract scripts or contracts workflow | Yes | Yes | Skip | Yes |
+| Contract scripts | Yes | Yes | Skip | Yes |
 | Push to main | + release tests and advisories | Yes | Full baseline; installer when applicable | Same classification as PRs |
 | Weekly advisory schedule | Advisories only | Skip | Skip | Skip |
 

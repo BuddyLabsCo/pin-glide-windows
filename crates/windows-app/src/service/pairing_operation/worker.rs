@@ -34,7 +34,8 @@ pub(super) fn spawn(
     let (delivery_updates, delivery) = watch::channel(DeliveryStatus::Unregistered);
     let (stop, stopping) = oneshot::channel();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
-    let updates = ProgressUpdates {
+    let mut updates = ProgressUpdates {
+        authentication: Default::default(),
         snapshot: snapshot.clone(),
         delivery: delivery_updates,
         notify: notify.clone(),
@@ -71,14 +72,20 @@ pub(super) fn spawn(
                             _ = core.stopped() => {}
                         }
                     };
-                    core.run(drive(
-                        &service,
-                        &updates,
-                        std::pin::pin!(cancel),
-                        SystemTime::now,
-                        store.as_ref(),
-                        start,
-                    ));
+                    core.run(async {
+                        drive(
+                            &service,
+                            &updates,
+                            std::pin::pin!(cancel),
+                            SystemTime::now,
+                            store.as_ref(),
+                            start,
+                        )
+                        .await;
+                        if let Some(worker) = updates.authentication.take() {
+                            let _ = worker.await;
+                        }
+                    });
                 }
                 _ => {
                     updates.delivery_status(DeliveryStatus::Unconfigured);

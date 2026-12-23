@@ -217,22 +217,11 @@ pub(super) fn start_processing(
     let notify = updates.notify_sms.clone();
     let mut pending = store.watch_pending_adds();
     let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let worker = tokio::task::spawn_blocking(move || {
         let mut held = VecDeque::new();
-        let process = |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
-            let incoming = queued.incoming;
-            let result = delivery.and_then(|delivery| {
-                authenticate(&receiver_id, delivery, incoming.arrival, &store, &inbox)
-            });
-            match result {
-                Ok((original, sender_name)) => notify(original.from_sender(sender_name, &inbox)),
-                Err(category) => {
-                    let _ = store.record_delivery_rejection(category);
-                }
-            }
-        };
         runtime.block_on(async {
-            loop {
+            // The connection owner drops the only sender when the operation ends.
+            while !receive.is_closed() {
                 let queued = tokio::select! {
                     biased;
                     _ = pending.changed(), if !held.is_empty() => None,
@@ -241,6 +230,27 @@ pub(super) fn start_processing(
                         None => break,
                     },
                 };
+                let process =
+                    |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
+                        if receive.is_closed() {
+                            return;
+                        }
+                        let incoming = queued.incoming;
+                        let result = delivery.and_then(|delivery| {
+                            authenticate(&receiver_id, delivery, incoming.arrival, &store, &inbox)
+                        });
+                        if receive.is_closed() {
+                            return;
+                        }
+                        match result {
+                            Ok((original, sender_name)) => {
+                                notify(original.from_sender(sender_name, &inbox))
+                            }
+                            Err(category) => {
+                                let _ = store.record_delivery_rejection(category);
+                            }
+                        }
+                    };
                 let snapshot = store.pending_add(&pending.borrow_and_update()).cloned();
                 let is_pending = |delivery: &Delivery| {
                     snapshot.as_ref().is_some_and(|entry| {
@@ -273,6 +283,10 @@ pub(super) fn start_processing(
             }
         });
     });
+    updates
+        .authentication
+        .set(worker)
+        .expect("one authentication worker per delivery operation");
     queue
 }
 

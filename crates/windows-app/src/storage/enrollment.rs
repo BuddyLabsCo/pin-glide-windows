@@ -48,17 +48,16 @@ impl Enrollment {
         Ok(Zeroizing::new(token.to_owned()))
     }
 
-    #[cfg(test)]
-    pub(crate) fn protect_token(token: &str) -> io::Result<Vec<u8>> {
-        super::protect(token.as_bytes())
-    }
-
     fn matches(&self, pairing: &ProvisionalPairing) -> bool {
         pairing.session_id == self.session_id && pairing.receiver_id == self.receiver_id
     }
 }
 
 impl RegistrationStore {
+    pub(crate) fn protect_token(&self, token: &str) -> io::Result<Vec<u8>> {
+        (self.storage.protect)(token.as_bytes())
+    }
+
     pub(super) fn enrollment_path(&self) -> std::path::PathBuf {
         self.path.with_extension("pending.json")
     }

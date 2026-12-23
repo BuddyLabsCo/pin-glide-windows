@@ -1,16 +1,27 @@
-use std::{io, sync::mpsc, time::Duration};
+use std::{
+    io,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 
-use receiver_core::{Command, Core, DeliveryStatus, Event, Storage};
+use receiver_core::{
+    Command, Core, DeliveryStatus, Event, Storage,
+    delivery::{Arrival, Inbox, Original},
+};
 use zeroize::Zeroizing;
+
+fn storage(directory: &tempfile::TempDir) -> Storage {
+    Storage {
+        directory: directory.path().to_owned(),
+        protect: |bytes| Ok(bytes.iter().map(|byte| !byte).collect()),
+        unprotect: |bytes| Ok(Zeroizing::new(bytes.iter().map(|byte| !byte).collect())),
+    }
+}
 
 #[test]
 fn process_owns_state_and_disables_queued_events_on_shutdown() {
     let directory = tempfile::tempdir().unwrap();
-    let storage = Storage {
-        directory: directory.path().to_owned(),
-        protect: |bytes| Ok(bytes.iter().map(|byte| !byte).collect()),
-        unprotect: |bytes| Ok(Zeroizing::new(bytes.iter().map(|byte| !byte).collect())),
-    };
+    let storage = storage(&directory);
     let (wake, notified) = mpsc::channel();
     let core = Core::start(storage, true, move || wake.send(()).unwrap()).unwrap();
     notified.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -57,4 +68,38 @@ fn process_owns_state_and_disables_queued_events_on_shutdown() {
         unconfigured.snapshot().delivery,
         DeliveryStatus::Unconfigured
     );
+}
+
+#[test]
+fn removal_releases_only_its_original_and_revocation_rejects_all_late_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start(storage(&directory), true, || {}).unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let queue = |id: &str| {
+        let arrival = Arrival::capture(Some(1));
+        let original = Original {
+            source_time: arrival.time,
+            arrival,
+            pairing_id: id.to_owned(),
+            body: format!("From {id}"),
+        };
+        core.commands
+            .submit(Command::Received(original.from_sender(id.into(), &inbox)))
+    };
+    queue("first").unwrap();
+    queue("second").unwrap();
+    inbox.lock().unwrap().remove_pairing("first".into());
+    core.commands.submit(Command::Refresh).unwrap();
+    assert!(queue("first").is_err());
+    let mut originals = std::iter::from_fn(|| core.next_event()).filter_map(|event| match event {
+        Event::Original(message) => Some(message.original.body),
+        _ => None,
+    });
+    assert_eq!(originals.next().as_deref(), Some("From second"));
+    assert_eq!(originals.next(), None);
+
+    queue("second").unwrap();
+    inbox.lock().unwrap().revoke();
+    assert_eq!(originals.next(), None);
+    assert!(queue("second").is_err());
 }

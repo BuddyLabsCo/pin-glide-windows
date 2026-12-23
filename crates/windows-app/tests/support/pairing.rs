@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::{
 };
 use windows_app::service::Service;
 
-mod socket;
+pub(crate) mod socket;
 use socket::accept_socket;
 pub use socket::read_request_parts;
 
@@ -25,11 +25,48 @@ pub use socket::read_request_parts;
 mod sender;
 pub use sender::{decode_pixels, sender_handshake};
 #[path = "tls.rs"]
-mod tls;
+pub(crate) mod tls;
 pub use tls::acceptor;
 
 pub type Connection = TlsStream<TcpStream>;
 pub type Socket = WebSocket<Connection>;
+
+#[cfg(debug_assertions)]
+pub fn in_test_process(run: impl FnOnce(&std::path::Path)) {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var("PINGLIDE_ISOLATED_TEST").as_deref() == Ok(name) {
+        let directory = std::env::var_os("PINGLIDE_TEST_DIRECTORY").unwrap();
+        return run(std::path::Path::new(&directory));
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("PinGlideTest-")
+        .tempdir()
+        .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env("PINGLIDE_ISOLATED_TEST", name)
+        .env("PINGLIDE_TEST_DIRECTORY", directory.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name}");
+}
+
+pub fn assert_receipt(socket: &mut Socket, sender_id: &str, message_id: &str) {
+    let receipt: Value = loop {
+        match socket.read().unwrap() {
+            Message::Text(text) => break serde_json::from_str(&text).unwrap(),
+            Message::Ping(_) => socket.flush().unwrap(),
+            frame => panic!("unexpected fixture frame: {frame:?}"),
+        }
+    };
+    assert_eq!(
+        receipt,
+        json!({
+            "type": "receipt", "version": 2, "senderId": sender_id, "messageId": message_id,
+        })
+    );
+}
 
 pub fn send_authenticated_delivery(
     socket: &mut Socket,

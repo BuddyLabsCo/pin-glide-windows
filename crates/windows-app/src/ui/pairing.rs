@@ -33,26 +33,8 @@ pub(super) fn open(chinese: bool) -> Result<(), PlatformError> {
     open_pairing(chinese, start_operation).map(drop)
 }
 
-pub(super) fn resume(
-    chinese: bool,
-    store: RegistrationStore,
-    connect: fn() -> Option<Service>,
-) -> Result<(), PlatformError> {
-    create_view(
-        chinese,
-        move |notify, start| {
-            PairingOperation::spawn(
-                connect,
-                notify,
-                Some(store.clone()),
-                start,
-                super::sms::receive,
-            )
-        },
-        false,
-        false,
-    )?;
-    Ok(())
+pub(crate) fn resume_pairing() -> Result<(), PlatformError> {
+    create_view(platform::chinese(), start_operation, false, false).map(drop)
 }
 
 pub fn open_pairing(
@@ -84,8 +66,7 @@ pub(super) fn enrolling() -> bool {
 
 pub(super) fn open_from_main(
     chinese: bool,
-    store: &RegistrationStore,
-    connect: impl Fn() -> Option<Service> + Clone + Send + 'static,
+    start: impl Fn(fn(), PairingStart) -> PairingOperation + 'static,
     adding: bool,
 ) -> Result<PairingWindow, PlatformError> {
     let resumable = PAIRING.with_borrow_mut(|view| {
@@ -97,20 +78,16 @@ pub(super) fn open_from_main(
     if resumable && reopen()? {
         return Ok(PAIRING.with_borrow(|view| view.as_ref().unwrap().window.clone_strong()));
     }
-    let store = store.clone();
     create_view(
         chinese,
-        move |notify, start| {
-            PairingOperation::spawn(
-                connect.clone(),
+        move |notify, phase| {
+            start(
                 notify,
-                Some(store.clone()),
                 if adding {
                     PairingStart::AddSender
                 } else {
-                    start
+                    phase
                 },
-                if adding { drop } else { super::sms::receive },
             )
         },
         true,
@@ -243,8 +220,10 @@ pub(super) fn shutdown() {
     }
 }
 
-fn start_operation(notify: fn(), start: PairingStart) -> PairingOperation {
-    PairingOperation::start_receiving(connect_service, notify, start, super::sms::receive)
+pub(super) fn start_operation(notify: fn(), start: PairingStart) -> PairingOperation {
+    crate::application::start_operation(start).unwrap_or_else(|| {
+        PairingOperation::start_receiving(connect_service, notify, start, super::sms::receive)
+    })
 }
 
 pub(crate) fn connect_service() -> Option<Service> {
@@ -321,7 +300,8 @@ fn refresh() {
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {
-            view.operation = (view.start)();
+            let previous = std::mem::replace(&mut view.operation, (view.start)());
+            crate::application::retire(previous);
             view.render();
         }
     });

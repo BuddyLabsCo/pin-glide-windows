@@ -25,3 +25,13 @@ pub use application::{launch, select_backend};
 pub use platform::set_animation_preference_override;
 #[cfg(all(test, windows))]
 mod startup_tests;
+
+#[cfg(test)]
+extern crate self as windows_app;
+#[cfg(test)]
+#[allow(
+    unused_imports,
+    reason = "the shared Service fixture also exports QR helpers"
+)]
+#[path = "../tests/support/pairing.rs"]
+mod fixture;

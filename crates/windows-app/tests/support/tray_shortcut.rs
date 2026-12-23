@@ -1,7 +1,6 @@
 use std::{fs, ptr::null_mut, sync::mpsc, thread, time::Duration};
 
-use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use serde_json::json;
 use windows_app::service::Service;
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -66,20 +65,7 @@ fn tray_shortcut_copies_with_another_process_focused() {
                 (message_id, sequence),
                 json!({"type":"verification_message","smsText":"Synthetic SMS"}),
             );
-            loop {
-                match socket.read().unwrap() {
-                    Message::Text(text) => {
-                        let receipt: Value = serde_json::from_str(&text).unwrap();
-                        assert_eq!(
-                            receipt,
-                            json!({"type":"receipt","version":2,"senderId":"sender-1","messageId":message_id})
-                        );
-                        break;
-                    }
-                    Message::Ping(_) => socket.flush().unwrap(),
-                    frame => panic!("unexpected fixture frame: {frame:?}"),
-                }
-            }
+            service_fixture::assert_receipt(&mut socket, "sender-1", message_id);
         }
         socket
     });

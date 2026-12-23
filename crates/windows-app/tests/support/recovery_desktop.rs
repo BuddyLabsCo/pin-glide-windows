@@ -121,12 +121,7 @@ fn check_hidden_delivery(socket: &mut Socket) {
             (text, sequence),
             json!({"type":"verification_message", "smsText": text}),
         );
-        let receipt: Value =
-            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(
-            receipt,
-            json!({"type":"receipt", "version":2, "senderId":"new-sender", "messageId":text})
-        );
+        assert_receipt(socket, "new-sender", text);
         support::wait_for(
             || {
                 let windows = sms_windows();
@@ -199,10 +194,7 @@ async fn exercise() {
                 "smsText": "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。",
             }),
         );
-        let receipt: Value =
-            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(receipt["version"], 2);
-        assert_eq!(receipt["messageId"], "synthetic");
+        assert_receipt(&mut socket, "sender-1", "synthetic");
         next.recv_timeout(Duration::from_secs(10)).unwrap();
         send_authenticated_delivery(
             &mut socket,
@@ -215,10 +207,7 @@ async fn exercise() {
                 "smsText": "【鹊信】您的包裹已送达前台。\n请于 20:00 前领取。",
             }),
         );
-        let receipt: Value =
-            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(receipt["version"], 2);
-        assert_eq!(receipt["messageId"], "parcel");
+        assert_receipt(&mut socket, "sender-2", "parcel");
         next.recv_timeout(Duration::from_secs(10)).unwrap();
         send_event(
             &mut socket,

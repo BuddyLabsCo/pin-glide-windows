@@ -70,6 +70,7 @@ pub(super) struct ProgressUpdates {
     pub(super) inbox: Arc<Mutex<Inbox>>,
     pub(super) notify_sms: SmsReceiver,
     pub(super) delivery_capacity: Arc<Semaphore>,
+    pub(super) authentication: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
 }
 
 impl ProgressUpdates {
@@ -189,11 +190,6 @@ impl PairingOperation {
         start: PairingStart,
         notify_sms: fn(ReceivedSms),
     ) -> Self {
-        #[cfg(windows)]
-        if let Some(core) = crate::application::current_core() {
-            let service = crate::application::current_service();
-            return Self::start_on(&core, crate::platform::popup_epoch, move || service, start);
-        }
         worker::spawn(
             connect,
             Arc::new(notify),
@@ -237,6 +233,13 @@ impl PairingOperation {
 
     pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
         Some(Zeroizing::new(self.inbox.lock().ok()?.latest()?.to_owned()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn worker_finished(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(|(_, worker)| worker.is_finished())
     }
 
     pub fn shutdown(mut self) {

@@ -74,7 +74,6 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
-    use crate::storage::Enrollment;
     use serde_json::json;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -109,6 +108,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     });
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("registration.json");
+    let store = RegistrationStore::new(path.clone());
     std::fs::write(&path, json!({
         "version": 4,
         "receiver_id": "fixture",
@@ -116,11 +116,10 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
             "pairing": {
                 "sender_id": "sender",
                 "name": "Fixture",
-                "protected_key": Enrollment::protect_token(std::str::from_utf8(&[b'K'; 32]).unwrap()).unwrap(),
+                "protected_key": store.protect_token(std::str::from_utf8(&[b'K'; 32]).unwrap()).unwrap(),
             }
         }
     }).to_string()).unwrap();
-    let store = RegistrationStore::new(path);
     let (mut updates, _) = progress_channel();
     let (send, mut originals) = tokio::sync::mpsc::unbounded_channel();
     updates.notify_sms = std::sync::Arc::new(move |message| send.send(message.original).unwrap());

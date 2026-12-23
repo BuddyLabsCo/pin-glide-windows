@@ -337,10 +337,10 @@ fn deliver(
     nonce: u8,
 ) {
     send_delivery(socket, pairing, sender, key, body, nonce);
-    let receipt: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(
-        receipt,
-        json!({"type":"receipt", "version":2, "senderId":format!("{sender}-sender"), "messageId":format!("{sender}-{nonce}")})
+    assert_receipt(
+        socket,
+        &format!("{sender}-sender"),
+        &format!("{sender}-{nonce}"),
     );
 }
 

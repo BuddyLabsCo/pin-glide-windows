@@ -13,8 +13,8 @@ mod sms;
 #[cfg(test)]
 pub(crate) use sms::{popup_count, receive as receive_sms};
 
-pub(crate) use pairing::connect_service;
 pub(crate) use pairing::refresh_progress;
+pub(crate) use pairing::{connect_service, resume_pairing};
 pub use pairing::{open_pairing, visible_pairing};
 pub(crate) use settings::initialize as initialize_preferences;
 pub use settings::settings_visible;
@@ -22,16 +22,20 @@ pub(crate) use settings::{finish_shortcut_capture, restore_shortcut};
 pub(crate) use sms::show_original;
 pub use sms::show_sms;
 
-pub(crate) fn resume_pairing(connect: fn() -> Option<Service>) -> Result<(), PlatformError> {
-    if let Ok(store) = RegistrationStore::for_current_user() {
-        if store.enrollment().is_ok_and(|entry| entry.is_some()) {
-            return pairing::resume(platform::chinese(), store, connect);
-        }
-        if store.has_registration() {
-            start_registered(store, connect);
-        }
+pub(crate) fn start_receiver() -> bool {
+    let Ok(store) = RegistrationStore::for_current_user() else {
+        return false;
+    };
+    if store.enrollment().is_ok_and(|entry| entry.is_some()) {
+        return true;
     }
-    Ok(())
+    if store.has_registration() {
+        replace_registered(crate::application::start_operation(
+            PairingStart::Registered,
+        ));
+        update_delivery_status();
+    }
+    false
 }
 
 thread_local! {
@@ -56,7 +60,7 @@ pub fn open_settings() {
 fn open_settings_with(store: Option<RegistrationStore>) -> Result<(), PlatformError> {
     if let Some(store) = store
         && let Some(main) =
-            registered_window(&store, platform::chinese(), pairing::connect_service)?
+            registered_window(&store, platform::chinese(), pairing::start_operation)?
     {
         settings::show(&main, &store)?;
         hide_welcome()?;
@@ -137,21 +141,6 @@ fn refresh_delivery_ui() {
     update_delivery_status();
 }
 
-fn start_registered(
-    store: RegistrationStore,
-    connect: impl FnOnce() -> Option<Service> + Send + 'static,
-) {
-    let operation = PairingOperation::spawn(
-        connect,
-        notify_progress,
-        Some(store),
-        PairingStart::Registered,
-        sms::receive,
-    );
-    replace_registered(Some(operation));
-    update_delivery_status();
-}
-
 fn replace_registered(next: Option<PairingOperation>) {
     let previous = REGISTERED.replace(next);
     if let Some(operation) = previous {
@@ -165,9 +154,20 @@ pub fn open_registered(
     connect: impl Fn() -> Option<Service> + Clone + Send + 'static,
 ) -> Result<Option<MainWindow>, PlatformError> {
     let store = RegistrationStore::new(path);
-    let window = show_registered_with(&store, chinese, connect.clone())?;
+    let registration = store.clone();
+    let start = move |notify, start| {
+        PairingOperation::spawn(
+            connect.clone(),
+            notify,
+            Some(registration.clone()),
+            start,
+            sms::receive,
+        )
+    };
+    let window = show_registered_with(&store, chinese, start.clone())?;
     if window.is_some() {
-        start_registered(store, connect);
+        replace_registered(Some(start(notify_progress, PairingStart::Registered)));
+        update_delivery_status();
     }
     Ok(window)
 }
@@ -238,15 +238,15 @@ fn hide_welcome() -> Result<(), PlatformError> {
 }
 
 fn show_registered(store: &RegistrationStore, chinese: bool) -> Result<bool, PlatformError> {
-    show_registered_with(store, chinese, pairing::connect_service).map(|window| window.is_some())
+    show_registered_with(store, chinese, pairing::start_operation).map(|window| window.is_some())
 }
 
 fn show_registered_with(
     store: &RegistrationStore,
     chinese: bool,
-    connect: impl Fn() -> Option<Service> + Clone + Send + 'static,
+    start: impl Fn(fn(), PairingStart) -> PairingOperation + Clone + 'static,
 ) -> Result<Option<MainWindow>, PlatformError> {
-    let window = registered_window(store, chinese, connect)?;
+    let window = registered_window(store, chinese, start)?;
     if let Some(window) = &window {
         show_main(window)?;
     }
@@ -256,7 +256,7 @@ fn show_registered_with(
 fn registered_window(
     store: &RegistrationStore,
     chinese: bool,
-    connect: impl Fn() -> Option<Service> + Clone + Send + 'static,
+    start: impl Fn(fn(), PairingStart) -> PairingOperation + Clone + 'static,
 ) -> Result<Option<MainWindow>, PlatformError> {
     if !store.has_registration() && !registered_revoked() {
         return Ok(None);
@@ -275,12 +275,7 @@ fn registered_window(
         window.on_open_pairing(move || {
             let Some(window) = weak.upgrade() else { return };
             let adding = recovery_status(&pairing_store).is_none() && !pairing::enrolling();
-            let result = pairing::open_from_main(
-                window.get_chinese(),
-                &pairing_store,
-                connect.clone(),
-                adding,
-            );
+            let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
             match result {
                 Ok(pairing) if pairing.window().is_visible() => {
                     let _ = window.hide();

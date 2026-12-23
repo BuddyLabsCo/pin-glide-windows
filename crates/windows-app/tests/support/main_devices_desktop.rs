@@ -254,11 +254,7 @@ fn send_rename_sms(socket: &mut Socket) {
             "smsText":"【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。",
         }),
     );
-    let receipt = socket.read().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(receipt.to_text().unwrap()).unwrap(),
-        json!({"type":"receipt", "version":2, "senderId":NAMES[0], "messageId":"after-rename"}),
-    );
+    assert_receipt(socket, NAMES[0], "after-rename");
 }
 
 async fn check_delivered_popup() {
