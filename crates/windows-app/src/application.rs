@@ -66,8 +66,15 @@ pub(crate) fn dispatch() {
             Event::State(snapshot) => platform::set_delivery_status(snapshot.delivery),
             Event::Refresh if fallback => ui::update_delivery_status(),
             Event::Refresh => ui::refresh_progress(),
-            Event::Original(_) if fallback => {}
+            Event::Original(message) if fallback => {
+                let _ = core.commands.submit(receiver_core::Command::PopupClosed {
+                    order: message.original.arrival.order,
+                    reason: receiver_core::delivery::PopupClose::Evicted,
+                });
+            }
             Event::Original(message) => show_original(message),
+            Event::PopupUpdate(_) if fallback => {}
+            Event::PopupUpdate(update) => ui::show_update(update),
         }
     }
 }

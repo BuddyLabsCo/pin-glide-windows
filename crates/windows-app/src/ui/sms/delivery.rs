@@ -1,10 +1,18 @@
-use slint::{CloseRequestResponse, ComponentHandle};
+use i_slint_core::animations::{EasingCurve, easing_curve};
+use receiver_core::{
+    Command,
+    delivery::{Arrival, ExtractionState, PopupUpdate, Sms},
+};
+use slint::{
+    CloseRequestResponse, ComponentHandle, PlatformError, Timer, winit_030::WinitWindowAccessor,
+};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 
 use crate::{SmsWindow, platform, service::ReceivedSms};
 
 use super::{
-    LayoutMotion, Popup, PopupClose, PopupSource, STACK, clear, dismiss, now, show_sms_for_session,
+    LayoutMotion, Popup, PopupClose, PopupSource, STACK, WorkArea, clear, dismiss, expiry, now,
 };
 
 pub(crate) fn receive(message: ReceivedSms) {
@@ -13,23 +21,109 @@ pub(crate) fn receive(message: ReceivedSms) {
 
 pub(crate) fn show_original(message: ReceivedSms) {
     let arrival = message.original.arrival;
-    let display = show_sms_for_session(
-        message.original.into(),
-        message.sender_name,
-        platform::chinese(),
-        arrival,
-        Some(message.source),
-    );
-    #[cfg(test)]
+    let source = message.source.clone();
+    STACK.with_borrow_mut(|stack| stack.displaying.insert(arrival.order, None));
     let display = async move {
-        let shown = display.await.unwrap().is_some();
+        let result = show_sms_for_session(
+            message.original.into(),
+            message.sender_name,
+            platform::chinese(),
+            arrival,
+            Some(message.source),
+        )
+        .await;
+        let buffered =
+            STACK.with_borrow_mut(|stack| stack.displaying.remove(&arrival.order).flatten());
+        let shown = result.as_ref().is_ok_and(Option::is_some);
+        #[cfg(test)]
         super::tests::DISPLAYS.with_borrow_mut(|results| results.insert(arrival.order, shown));
+        if shown {
+            if let Some(state) = buffered {
+                show_update(PopupUpdate { source, state });
+            }
+        } else if source.is_active()
+            && let Some(core) = crate::application::current_core()
+        {
+            let _ = core.commands.submit(Command::PopupClosed {
+                order: arrival.order,
+                reason: PopupClose::Evicted,
+            });
+        }
+        result
     };
-    let _ = slint::spawn_local(display);
+    if slint::spawn_local(display).is_err() {
+        STACK.with_borrow_mut(|stack| stack.displaying.remove(&arrival.order));
+        if let Some(core) = crate::application::current_core() {
+            let _ = core.commands.submit(Command::PopupClosed {
+                order: arrival.order,
+                reason: PopupClose::Evicted,
+            });
+        }
+    }
 }
 
 pub(super) fn eligible(epoch: u64, source: Option<&PopupSource>) -> bool {
     platform::popup_epoch() == Some(epoch) && source.is_none_or(PopupSource::is_active)
+}
+
+pub(crate) fn show_update(update: PopupUpdate) {
+    if !update.source.is_active() || platform::popup_epoch().is_none() {
+        return;
+    }
+    let order = update.source.order();
+    STACK.with_borrow_mut(|stack| {
+        if let Some(buffered) = stack.displaying.get_mut(&order)
+            && !matches!(buffered, Some(ExtractionState::Finished(_)))
+        {
+            *buffered = Some(update.state);
+        } else if let Some(popup) = stack.visible.get_mut(&order)
+            && !popup.finished
+            && popup.source.as_ref().is_some_and(PopupSource::is_active)
+        {
+            let animate = platform::animations_enabled();
+            match update.state {
+                ExtractionState::Pending => popup.window.set_extracting(true),
+                ExtractionState::Finished(code) => {
+                    popup.finished = true;
+                    if let Some(code) = code.filter(|code| !code.is_empty()) {
+                        if popup.window.get_extracting() && animate {
+                            let started = now();
+                            popup.reveal = Some(started);
+                            popup.tick_reveal(started, animate);
+                        }
+                        popup.window.set_otp(code.into());
+                    }
+                    popup.window.set_extracting(false);
+                }
+            }
+            stack.schedule_frame(animate);
+        }
+    });
+}
+
+impl Popup {
+    pub(super) fn tick_reveal(&mut self, now: Instant, animate: bool) {
+        let Some(started) = self.reveal else { return };
+        let millis = if animate {
+            now.saturating_duration_since(started).as_secs_f32() * 1000.0
+        } else {
+            370.0
+        };
+        let progress = |delay: f32, duration: f32, curve| {
+            easing_curve(&curve, ((millis - delay) / duration).clamp(0.0, 1.0))
+        };
+        let reveal = EasingCurve::CubicBezier([0.22, 1.0, 0.36, 1.0]);
+        self.window.set_status_opacity(
+            1.0 - progress(0.0, 110.0, EasingCurve::CubicBezier([0.0, 0.0, 0.58, 1.0])),
+        );
+        self.window.set_row_progress(progress(40.0, 300.0, reveal));
+        self.window.set_code_progress(progress(80.0, 280.0, reveal));
+        self.window
+            .set_copy_progress(progress(150.0, 220.0, reveal));
+        if millis >= 370.0 {
+            self.reveal = None;
+        }
+    }
 }
 
 pub(super) fn bind_actions(window: &SmsWindow, owner: HWND, id: u64) {
@@ -38,9 +132,6 @@ pub(super) fn bind_actions(window: &SmsWindow, owner: HWND, id: u64) {
         let _ = slint::invoke_from_event_loop(move || dismiss(id, PopupClose::Dismissed));
         CloseRequestResponse::KeepWindowShown
     });
-    if window.get_otp().is_empty() {
-        return;
-    }
     window.on_copy_code(move || {
         let otp = STACK.with_borrow(|stack| {
             let popup = stack.visible.get(&id)?;
@@ -76,4 +167,102 @@ pub(in crate::ui) fn close_invalid() {
         }
         stack.schedule_frame(animate);
     });
+}
+
+pub async fn show_sms(
+    sms: Sms,
+    sender_name: String,
+    chinese: bool,
+) -> Result<Option<SmsWindow>, PlatformError> {
+    let arrival = Arrival::capture(platform::popup_epoch());
+    show_sms_for_session(sms, sender_name, chinese, arrival, None).await
+}
+
+async fn show_sms_for_session(
+    sms: Sms,
+    sender_name: String,
+    chinese: bool,
+    arrival: Arrival,
+    source: Option<PopupSource>,
+) -> Result<Option<SmsWindow>, PlatformError> {
+    let Some(epoch) = arrival.unlocked_epoch else {
+        return Ok(None);
+    };
+    let id = arrival.order;
+    let eligible = || eligible(epoch, source.as_ref());
+    if !eligible() {
+        return Ok(None);
+    }
+    let window = platform::new_popup()?;
+    window.set_chinese(chinese);
+    let native = window.window().winit_window().await?;
+    if !eligible() {
+        return Ok(None);
+    }
+    window.set_otp(sms.otp.into());
+    window.set_sms(sms.body.into());
+    window.set_sender_name(sender_name.into());
+    let native_error = |error| {
+        PlatformError::OtherError(format!("Could not configure the SMS popup: {error}").into())
+    };
+    let owner = platform::prepare_popup(&native).map_err(native_error)?;
+    if let Some(position) = STACK.with_borrow(|stack| {
+        stack
+            .visible
+            .first_key_value()
+            .map(|(_, popup)| popup.window.window().position())
+    }) {
+        platform::position_popup(owner, position).map_err(native_error)?;
+    }
+    WorkArea::read(owner, &window)
+        .map_err(native_error)?
+        .constrain(&window);
+    window.show()?;
+    if !eligible() {
+        clear(&window);
+        return Ok(None);
+    }
+
+    bind_actions(&window, owner, id);
+    let animate = platform::animations_enabled();
+    window.set_motion_enabled(animate);
+    let visible = STACK.with_borrow_mut(|stack| {
+        if let Some((_, previous)) = stack.visible.range(..id).next_back()
+            && let Err(error) = platform::order_popup(owner, previous.hwnd)
+        {
+            clear(&window);
+            return Err(native_error(error));
+        }
+        stack.visible.insert(
+            id,
+            Popup {
+                window: window.clone_strong(),
+                source,
+                hwnd: owner,
+                expiry: Timer::default(),
+                motion: None,
+                reveal: None,
+                finished: !window.get_otp().is_empty(),
+                size: [0; 2],
+            },
+        );
+        let started = now();
+        let motion = LayoutMotion::for_stack(animate);
+        let result = stack.layout(Some(id), motion, started);
+        if result.is_err() {
+            stack.remove(id, PopupClose::Evicted, false, started);
+            let _ = stack.layout(None, LayoutMotion::None, started);
+        }
+        stack.schedule_frame(animate);
+        result.map_err(native_error)?;
+        let Some(popup) = stack.visible.get(&id) else {
+            return Ok(false);
+        };
+        expiry::start(&popup.expiry, id);
+        Ok(true)
+    })?;
+    if visible {
+        native.request_redraw();
+    }
+    Ok(visible.then_some(window))
 }

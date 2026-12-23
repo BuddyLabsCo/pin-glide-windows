@@ -81,7 +81,14 @@ export component SmsWindow inherits Window {
     in property <string> sms;
     in property <string> sender-name;
     in property <length> available-height: 240px;
-    private property <length> body-top: root.otp != "" ? 94px : 50px;
+    in property <bool> extracting;
+    in property <bool> motion-enabled;
+    in property <float> status-opacity;
+    in property <float> row-progress: 1;
+    in property <float> code-progress: 1;
+    in property <float> copy-progress: 1;
+    private property <length> row-height: root.otp != "" ? 44px * root.row-progress : 0px;
+    private property <length> body-top: 50px + root.row-height;
     private property <length> footer-height: 38px;
     out property <length> one-line-height: root.body-top + 22px + root.footer-height;
     private property <bool> scrolls: original-text.height > body.height;
@@ -106,68 +113,112 @@ export component SmsWindow inherits Window {
             clicked => { root.dismiss(); }
         }
 
-        VerticalLayout {
+        HorizontalLayout {
             x: 16px;
             y: 12px;
             width: root.width - 32px;
-            height: root.body-top - 20px;
-            spacing: 8px;
+            height: 30px;
+            spacing: 7px;
 
-            HorizontalLayout {
-                height: 30px;
-                spacing: 7px;
+            Rectangle {
+                width: 24px;
 
                 Rectangle {
                     width: 24px;
+                    height: 24px;
+                    border-radius: 6px;
+                    clip: true;
 
-                    Rectangle {
-                        width: 24px;
-                        height: 24px;
-                        border-radius: 6px;
-                        clip: true;
-
-                        Image {
-                            source: @image-url("assets/app-icon.png");
-                            width: parent.width;
-                            height: parent.height;
-                        }
+                    Image {
+                        source: @image-url("assets/app-icon.png");
+                        width: parent.width;
+                        height: parent.height;
                     }
-                }
-
-                Text {
-                    text: root.chinese ? "鹊信" : "Pin Glide";
-                    font-size: 13px;
-                    font-weight: 600;
-                    color: #25322e;
-                    vertical-alignment: center;
-                }
-
-                Rectangle {
-                    horizontal-stretch: 1;
                 }
             }
 
-            if root.otp != "": HorizontalLayout {
-                height: 36px;
-                spacing: 12px;
+            Text {
+                text: root.chinese ? "鹊信" : "Pin Glide";
+                font-size: 13px;
+                font-weight: 600;
+                color: #25322e;
+                vertical-alignment: center;
+            }
 
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.otp;
-                    font-family: "Segoe UI";
-                    font-size: 30px;
-                    font-weight: 600;
-                    letter-spacing: 0.5px;
-                    color: #25322e;
-                    overflow: elide;
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            status := Rectangle {
+                width: status-text.preferred-width + 26px;
+                opacity: root.extracting ? 1 : root.status-opacity;
+                visible: self.opacity > 0;
+                private property <float> phase: root.motion-enabled && self.opacity > 0 ? mod(animation-tick(), 1.2s) / 400ms : 1;
+
+                for dot in 3: Rectangle {
+                    x: 7px * dot;
+                    y: 13px - 4px * (1 - parent.opacity);
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #93ccc1;
+
+                    Rectangle {
+                        private property <float> distance: abs(status.phase - dot);
+                        private property <float> pulse: max(0, 1 - min(distance, 3 - distance));
+                        opacity: pulse * pulse * (3 - 2 * pulse);
+                        border-radius: 2px;
+                        background: #006b60;
+                    }
+                }
+
+                status-text := Text {
+                    x: 26px;
+                    y: -4px * (1 - parent.opacity);
+                    width: self.preferred-width;
+                    height: 30px;
+                    text: root.chinese ? "正在提取验证码" : "Extracting code";
+                    font-size: 13px;
+                    color: #006b60;
                     vertical-alignment: center;
+                    accessible-live-region: polite;
                 }
+            }
+        }
 
-                CopyCodeButton {
-                    label: root.chinese ? "复制验证码" : "Copy code";
-                    clicked => { root.copy-code(); }
-                    dismissed => { root.dismiss(); }
-                }
+        Rectangle {
+            x: 0;
+            y: 42px;
+            width: root.width;
+            height: root.row-height;
+            private property <length> action-y: 26px * root.row-progress - 18px;
+
+            Text {
+                x: 16px;
+                y: parent.action-y + 5px * (1 - root.code-progress);
+                width: root.width - 148px;
+                height: 36px;
+                text: root.otp;
+                font-family: "Segoe UI";
+                font-size: 30px;
+                font-weight: 600;
+                letter-spacing: 0.5px;
+                color: #25322e.mix(#008675, root.code-progress);
+                opacity: root.code-progress;
+                overflow: elide;
+                vertical-alignment: center;
+                visible: root.otp != "" && self.opacity > 0;
+            }
+
+            CopyCodeButton {
+                x: root.width - 120px + 8px * (1 - root.copy-progress);
+                y: parent.action-y;
+                height: 36px;
+                opacity: root.copy-progress;
+                visible: root.otp != "" && self.opacity > 0;
+                label: root.chinese ? "复制验证码" : "Copy code";
+                clicked => { root.copy-code(); }
+                dismissed => { root.dismiss(); }
             }
         }
 
