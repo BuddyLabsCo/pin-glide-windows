@@ -1,7 +1,10 @@
 use std::{fs::File, io::Write, path::Path};
 
 use serde::Deserialize;
-use slint::{LogicalPosition, Window, platform::WindowEvent};
+use slint::{
+    LogicalPosition, Window,
+    platform::{PointerEventButton, WindowEvent},
+};
 
 #[derive(Deserialize)]
 pub struct Sample {
@@ -34,10 +37,24 @@ pub fn check_popup(window: &Window, name: &str, height: u32) {
     capture(window, name);
 }
 
+pub fn click(window: &Window, position: LogicalPosition) {
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
 pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
+    let position = LogicalPosition::new(150.0, body_top + 10.0);
+    // A newly expanded copy button may be under the physical pointer.
+    window.dispatch_event(WindowEvent::PointerMoved { position });
     let before = window.take_snapshot().unwrap();
     window.dispatch_event(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(150.0, body_top + 10.0),
+        position,
         delta_x: 0.0,
         delta_y: -3000.0,
     });
@@ -49,9 +66,14 @@ pub fn check_body_only_scroll(window: &Window, body_top: f32, name: &str) {
     // At fractional DPI the last body row may straddle the footer boundary.
     let footer = (before.height() as f32 - 38.0 * scale).ceil() as usize;
     let frames = (before.as_slice(), after.as_slice());
+    let header_difference = frames.0[..row(body_top)]
+        .iter()
+        .zip(&frames.1[..row(body_top)])
+        .position(|(left, right)| left != right);
     assert!(
-        frames.0[..row(body_top)] == frames.1[..row(body_top)],
-        "the SMS header moved"
+        header_difference.is_none(),
+        "{name}: the SMS header moved at {:?}",
+        header_difference.map(|index| (index % width, index / width))
     );
     assert!(
         (pixel(body_top)..footer).any(|line| {

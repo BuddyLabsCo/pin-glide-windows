@@ -67,10 +67,9 @@ pub(crate) fn dispatch() {
             Event::Refresh if fallback => ui::update_delivery_status(),
             Event::Refresh => ui::refresh_progress(),
             Event::Original(message) if fallback => {
-                let _ = core.commands.submit(receiver_core::Command::PopupClosed {
-                    order: message.original.arrival.order,
-                    reason: receiver_core::delivery::PopupClose::Evicted,
-                });
+                let _ = core
+                    .commands
+                    .popup_undisplayable(message.original.arrival.order);
             }
             Event::Original(message) => show_original(message),
             Event::PopupUpdate(_) if fallback => {}

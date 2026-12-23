@@ -1,8 +1,5 @@
 use i_slint_core::animations::{EasingCurve, easing_curve};
-use receiver_core::{
-    Command,
-    delivery::{Arrival, ExtractionState, PopupUpdate, Sms},
-};
+use receiver_core::delivery::{Arrival, ExtractionState, PopupUpdate, Sms};
 use slint::{
     CloseRequestResponse, ComponentHandle, PlatformError, Timer, winit_030::WinitWindowAccessor,
 };
@@ -44,20 +41,14 @@ pub(crate) fn show_original(message: ReceivedSms) {
         } else if source.is_active()
             && let Some(core) = crate::application::current_core()
         {
-            let _ = core.commands.submit(Command::PopupClosed {
-                order: arrival.order,
-                reason: PopupClose::Evicted,
-            });
+            let _ = core.commands.popup_undisplayable(arrival.order);
         }
         result
     };
     if slint::spawn_local(display).is_err() {
         STACK.with_borrow_mut(|stack| stack.displaying.remove(&arrival.order));
         if let Some(core) = crate::application::current_core() {
-            let _ = core.commands.submit(Command::PopupClosed {
-                order: arrival.order,
-                reason: PopupClose::Evicted,
-            });
+            let _ = core.commands.popup_undisplayable(arrival.order);
         }
     }
 }
@@ -81,6 +72,7 @@ pub(crate) fn show_update(update: PopupUpdate) {
             && popup.source.as_ref().is_some_and(PopupSource::is_active)
         {
             let animate = platform::animations_enabled();
+            let mut row_changed = false;
             match update.state {
                 ExtractionState::Pending => popup.window.set_extracting(true),
                 ExtractionState::Finished(code) => {
@@ -92,9 +84,13 @@ pub(crate) fn show_update(update: PopupUpdate) {
                             popup.tick_reveal(started, animate);
                         }
                         popup.window.set_otp(code.into());
+                        row_changed = true;
                     }
                     popup.window.set_extracting(false);
                 }
+            }
+            if row_changed {
+                let _ = stack.layout(None, LayoutMotion::for_resize(animate), now());
             }
             stack.schedule_frame(animate);
         }

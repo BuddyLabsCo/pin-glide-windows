@@ -8,6 +8,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::*;
 use gallery::{Sample, samples};
 
+#[cfg(debug_assertions)]
+mod extraction;
 #[path = "../../../tests/support/sms.rs"]
 mod gallery;
 #[cfg(debug_assertions)]

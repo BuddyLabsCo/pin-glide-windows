@@ -101,6 +101,13 @@ pub struct Commands {
 }
 
 impl Commands {
+    pub fn popup_undisplayable(&self, order: u64) -> io::Result<()> {
+        self.submit(Command::PopupClosed {
+            order,
+            reason: PopupClose::Evicted,
+        })
+    }
+
     pub fn submit(&self, command: Command) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {

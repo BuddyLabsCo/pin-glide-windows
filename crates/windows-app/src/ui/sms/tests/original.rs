@@ -5,7 +5,7 @@ use std::{
 
 use receiver_core::{
     Command,
-    delivery::{Arrival, ExtractionState, Inbox, PopupClose, PopupSource, PopupUpdate},
+    delivery::{Arrival, Inbox, PopupClose, PopupSource},
 };
 use slint::ComponentHandle;
 use windows_sys::Win32::{
@@ -46,10 +46,10 @@ fn original_popups_follow_their_core_arrivals() {
                 check_stale_callbacks(&inbox, handle).await;
                 check_eviction(&inbox).await;
                 check_original_layout(&inbox).await;
-                check_live_extraction(&inbox, &settings).await;
+                super::extraction::check_live_extraction(&inbox, &settings).await;
                 // SAFETY: this only queries the clipboard sequence.
                 assert_eq!(unsafe { GetClipboardSequenceNumber() }, clipboard);
-                check_live_copy(&inbox).await;
+                super::extraction::check_live_copy(&inbox, handle).await;
                 slint::quit_event_loop().unwrap();
             })
             .unwrap();
@@ -190,6 +190,7 @@ async fn check_original_layout(inbox: &Arc<Mutex<Inbox>>) {
             let scale = popup.window().scale_factor();
             check_short_work_area(inbox, &sample.sms, scale).await;
             check_one_line_popups(sample, scale).await;
+            super::extraction::check_live_one_line(inbox, sample, scale).await;
         }
     }
 }
@@ -247,7 +248,7 @@ async fn check_short_work_area(inbox: &Arc<Mutex<Inbox>>, body: &str, scale: f32
     super::WORK_AREA.set(None);
 }
 
-fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSource) {
+pub(super) fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSource) {
     fixture::queue_original(
         &application::current_core().unwrap(),
         inbox,
@@ -259,239 +260,6 @@ fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSour
     .unwrap()
 }
 
-fn window(order: u64) -> SmsWindow {
+pub(super) fn window(order: u64) -> SmsWindow {
     STACK.with_borrow(|stack| stack.visible[&order].window.clone_strong())
-}
-
-fn update(source: &PopupSource, state: ExtractionState) -> std::io::Result<()> {
-    application::current_core()
-        .unwrap()
-        .commands
-        .submit(Command::PopupUpdate(PopupUpdate {
-            source: source.clone(),
-            state,
-        }))
-}
-
-async fn check_live_extraction(inbox: &Arc<Mutex<Inbox>>, settings: &crate::SettingsWindow) {
-    let samples = gallery::samples();
-    let sample = &samples[0];
-    let (id, source) = queue(inbox, "我的设备", &sample.sms);
-    until(Duration::from_secs(2), || popup_count() == 1).await;
-    let popup = window(id);
-    gallery::check_popup(popup.window(), "sms-extraction-original", 132);
-    update(&source, ExtractionState::Pending).unwrap();
-    application::dispatch();
-    assert!(popup.get_extracting());
-    gallery::check_popup(popup.window(), "sms-loading", 132);
-    let static_dots = popup.window().take_snapshot().unwrap();
-    super::pause(400).await;
-    assert!(static_dots.as_slice() == popup.window().take_snapshot().unwrap().as_slice());
-    let before = super::bounds(&popup);
-    update(&source, ExtractionState::Finished(Some(sample.otp.clone()))).unwrap();
-    application::dispatch();
-    assert_eq!(popup.get_otp(), sample.otp);
-    assert!(!popup.get_extracting());
-    until(Duration::from_secs(2), || {
-        super::bounds(&popup).top < before.top
-    })
-    .await;
-    assert_eq!(super::bounds(&popup).bottom, before.bottom);
-    gallery::check_popup(popup.window(), "sms-extraction-success", 176);
-    update(&source, ExtractionState::Finished(Some("AB07".into()))).unwrap();
-    application::dispatch();
-    assert_eq!(popup.get_otp(), sample.otp);
-    popup.invoke_dismiss();
-    assert!(update(&source, ExtractionState::Pending).is_err());
-
-    let (first, source) = queue(inbox, "我的设备", &sample.sms);
-    let (second, other) = queue(inbox, "备用设备", "【鹊信】订单 12345678 已送达前台。");
-    update(&source, ExtractionState::Pending).unwrap();
-    update(&source, ExtractionState::Finished(Some(sample.otp.clone()))).unwrap();
-    update(&other, ExtractionState::Pending).unwrap();
-    application::dispatch();
-    until(Duration::from_secs(2), || popup_count() == 2).await;
-    assert_eq!(window(first).get_otp(), sample.otp);
-    let other_popup = window(second);
-    assert!(other_popup.get_extracting() && other_popup.get_otp().is_empty());
-    update(&other, ExtractionState::Finished(None)).unwrap();
-    application::dispatch();
-    assert!(!other_popup.get_extracting() && other_popup.get_otp().is_empty());
-    update(&other, ExtractionState::Pending).unwrap();
-    application::dispatch();
-    assert!(!other_popup.get_extracting());
-    window(first).invoke_dismiss();
-    gallery::check_popup(other_popup.window(), "sms-no-result", 110);
-    other_popup.invoke_dismiss();
-
-    let long = samples
-        .iter()
-        .find(|sample| sample.key == "sms-long")
-        .unwrap();
-    check_live_scroll(inbox, long).await;
-
-    settings.invoke_apply_popup_duration("1".into());
-    let (id, source) = queue(inbox, "我的设备", &sample.sms);
-    until(Duration::from_secs(2), || popup_count() == 1).await;
-    let start = Instant::now();
-    let popup = window(id);
-    update(&source, ExtractionState::Pending).unwrap();
-    super::pause(500).await;
-    update(&source, ExtractionState::Finished(Some(sample.otp.clone()))).unwrap();
-    application::dispatch();
-    until(Duration::from_millis(850), || source.closed().is_some()).await;
-    assert_eq!(source.closed(), Some(PopupClose::Expired));
-    assert!(start.elapsed() < Duration::from_millis(1350));
-    assert!(!popup.window().is_visible());
-    settings.invoke_apply_popup_duration("5".into());
-    check_reveal_motion(inbox, sample).await;
-}
-
-async fn check_live_scroll(inbox: &Arc<Mutex<Inbox>>, long: &gallery::Sample) {
-    let (id, source) = queue(inbox, "我的设备", &long.sms);
-    until(Duration::from_secs(2), || popup_count() == 1).await;
-    let popup = window(id);
-    update(&source, ExtractionState::Pending).unwrap();
-    application::dispatch();
-    let bounds = super::bounds(&popup);
-    popup
-        .window()
-        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(150.0, 70.0),
-            delta_x: 0.0,
-            delta_y: -160.0,
-        });
-    let before = popup.window().take_snapshot().unwrap();
-    update(&source, ExtractionState::Finished(Some(long.otp.clone()))).unwrap();
-    application::dispatch();
-    let after = popup.window().take_snapshot().unwrap();
-    let scale = popup.window().scale_factor();
-    let pixel = |n: f32| (n * scale).round() as usize;
-    let width = before.width() as usize;
-    let before_row = pixel(50.0) * width;
-    let after_row = pixel(94.0) * width;
-    let comparison = pixel(90.0) * width;
-    assert_eq!(
-        before.as_slice()[before_row..before_row + comparison],
-        after.as_slice()[after_row..after_row + comparison]
-    );
-    assert_eq!(super::extent(super::bounds(&popup)), super::extent(bounds));
-    popup
-        .window()
-        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(150.0, 110.0),
-            delta_x: 0.0,
-            delta_y: 3000.0,
-        });
-    gallery::check_popup(popup.window(), "sms-long", 240);
-    gallery::check_body_only_scroll(popup.window(), 94.0, "sms-long-body-scrolled");
-    popup.invoke_dismiss();
-}
-
-async fn check_reveal_motion(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::Sample) {
-    let (id, source) = queue(inbox, "我的设备", &sample.sms);
-    until(Duration::from_secs(2), || popup_count() == 1).await;
-    let popup = window(id);
-    platform::set_animation_preference_override(Some(true));
-    crate::ui::update_motion();
-    update(&source, ExtractionState::Pending).unwrap();
-    application::dispatch();
-    let pulsing_dots = popup.window().take_snapshot().unwrap();
-    super::pause(400).await;
-    assert!(pulsing_dots.as_slice() != popup.window().take_snapshot().unwrap().as_slice());
-    super::TIME.set(Some(Instant::now()));
-    let before = super::bounds(&popup);
-    update(&source, ExtractionState::Finished(Some(sample.otp.clone()))).unwrap();
-    application::dispatch();
-    assert_eq!(popup.get_row_progress(), 0.0);
-    super::advance(40);
-    assert_eq!(popup.get_row_progress(), 0.0);
-    super::advance(60);
-    assert!(popup.get_row_progress() > 0.0 && popup.get_row_progress() < 1.0);
-    assert!(popup.get_status_opacity() > 0.0 && popup.get_code_progress() > 0.0);
-    assert_eq!(popup.get_copy_progress(), 0.0);
-    super::pause(30).await;
-    assert_eq!(super::bounds(&popup).bottom, before.bottom);
-    gallery::capture(popup.window(), "sms-motion-100");
-    super::advance(150);
-    assert_eq!(popup.get_status_opacity(), 0.0);
-    assert!(popup.get_copy_progress() > 0.0 && popup.get_copy_progress() < 1.0);
-    super::pause(30).await;
-    assert_eq!(super::bounds(&popup).bottom, before.bottom);
-    gallery::capture(popup.window(), "sms-motion-250");
-    super::advance(90);
-    assert_eq!(popup.get_row_progress(), 1.0);
-    super::advance(20);
-    assert_eq!(popup.get_code_progress(), 1.0);
-    super::advance(10);
-    assert_eq!(popup.get_copy_progress(), 1.0);
-    until(Duration::from_secs(2), || {
-        super::bounds(&popup).top < before.top
-    })
-    .await;
-    assert_eq!(super::bounds(&popup).bottom, before.bottom);
-    gallery::check_popup(popup.window(), "sms-motion-final", 176);
-    platform::set_animation_preference_override(Some(false));
-    crate::ui::update_motion();
-    popup.invoke_dismiss();
-    super::TIME.set(None);
-}
-
-async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>) {
-    let samples = gallery::samples();
-    let long = samples
-        .iter()
-        .find(|sample| sample.key == "sms-long-code")
-        .unwrap();
-    let (id, source) = queue(inbox, "我的设备", &long.sms);
-    let (other_id, other) = queue(inbox, "Phone", "Other SMS");
-    until(Duration::from_secs(2), || popup_count() == 2).await;
-    let popup = window(id);
-    update(&source, ExtractionState::Finished(Some(long.otp.clone()))).unwrap();
-    update(&other, ExtractionState::Finished(Some("AB07".into()))).unwrap();
-    application::dispatch();
-    until(Duration::from_secs(2), || {
-        popup
-            .window()
-            .size()
-            .to_logical(popup.window().scale_factor())
-            .height
-            >= 175.0
-    })
-    .await;
-    gallery::check_popup(popup.window(), "sms-long-code", 176);
-    popup.invoke_copy_code();
-    assert_eq!(
-        platform::read_unicode_clipboard().unwrap().as_deref(),
-        Some(long.otp.as_str())
-    );
-    assert_eq!(source.closed(), Some(PopupClose::Dismissed));
-    assert!(!popup.window().is_visible() && popup.get_otp().is_empty());
-    let survivor = window(other_id);
-    assert!(survivor.window().is_visible());
-    let (opened, ready) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
-            // SAFETY: this thread holds the clipboard without modifying its contents.
-            unsafe {
-                let busy = OpenClipboard(std::ptr::null_mut()) != 0;
-                opened.send(busy).unwrap();
-                if busy {
-                    let _ = released.recv();
-                    CloseClipboard();
-                }
-            }
-        });
-        assert!(ready.recv().unwrap());
-        survivor.invoke_copy_code();
-        release.send(()).unwrap();
-    });
-    assert_eq!(other.closed(), Some(PopupClose::Dismissed));
-    assert!(!survivor.window().is_visible());
-    assert_eq!(
-        platform::read_unicode_clipboard().unwrap().as_deref(),
-        Some(long.otp.as_str())
-    );
 }

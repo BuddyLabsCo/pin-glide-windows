@@ -37,13 +37,17 @@ const SLIDE_DURATION: Duration = Duration::from_millis(220);
 #[derive(Clone, Copy)]
 enum LayoutMotion {
     None,
-    Exit,
+    Resize,
     Stack,
 }
 
 impl LayoutMotion {
     fn for_stack(animate: bool) -> Self {
         if animate { Self::Stack } else { Self::None }
+    }
+
+    fn for_resize(animate: bool) -> Self {
+        if animate { Self::Resize } else { Self::None }
     }
 
     fn exits(self) -> bool {
@@ -123,6 +127,12 @@ struct Motion {
 }
 
 impl Motion {
+    fn retarget(&mut self, to: Frame) {
+        self.from.position.x += to.position.x - self.to.position.x;
+        self.from.position.y += to.position.y - self.to.position.y;
+        self.to = to;
+    }
+
     fn frame(&self, now: Instant) -> Option<Frame> {
         let fraction = now.duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
         if fraction >= 1.0 {
@@ -234,6 +244,17 @@ impl Stack {
                 alpha: 255,
             };
             bottom -= gap;
+            if matches!(motion, LayoutMotion::Resize)
+                && self.area == Some(area)
+                && let Some(mut active) = popup.motion.take()
+            {
+                active.retarget(to);
+                if let Some(frame) = active.frame(started) {
+                    popup.draw(frame)?;
+                    popup.motion = Some(active);
+                    continue;
+                }
+            }
             popup.motion = None;
             if matches!(motion, LayoutMotion::Stack) && Some(id) == incoming {
                 popup.start_motion(Motion {
@@ -286,6 +307,7 @@ impl Stack {
 
     fn tick(&mut self, animate: bool) {
         let now = now();
+        let revealing = self.visible.values().any(|popup| popup.reveal.is_some());
         for popup in self.visible.values_mut() {
             popup.window.set_motion_enabled(animate);
             popup.tick_reveal(now, animate);
@@ -298,6 +320,9 @@ impl Stack {
                 }
             }
         }
+        if revealing {
+            let _ = self.layout(None, LayoutMotion::for_resize(animate), now);
+        }
         self.leaving.retain(|popup| {
             if let Some(frame) = animate.then(|| popup.motion.as_ref()?.frame(now)).flatten()
                 && popup.draw(frame).is_ok()
@@ -307,26 +332,23 @@ impl Stack {
             clear(&popup.window);
             false
         });
-        if self.leaving.is_empty()
-            && self
-                .visible
-                .values()
-                .all(|popup| popup.motion.is_none() && popup.reveal.is_none())
-        {
+        if !self.needs_frames() {
             self.animation.stop();
         }
+    }
+
+    fn needs_frames(&self) -> bool {
+        !self.leaving.is_empty()
+            || self
+                .visible
+                .values()
+                .any(|popup| popup.motion.is_some() || popup.reveal.is_some())
     }
 
     fn schedule_frame(&mut self, animate: bool) {
         if !animate {
             self.tick(false);
-        } else if !self.animation.running()
-            && (!self.leaving.is_empty()
-                || self
-                    .visible
-                    .values()
-                    .any(|popup| popup.motion.is_some() || popup.reveal.is_some()))
-        {
+        } else if !self.animation.running() && self.needs_frames() {
             self.animation
                 .start(TimerMode::Repeated, Duration::from_millis(16), || {
                     STACK.with_borrow_mut(|stack| stack.tick(true));
@@ -384,11 +406,7 @@ pub(super) fn refresh_layout(resized: bool) {
         if let Some(area) = area
             && (size_changed || stack.area != Some(area))
         {
-            let motion = if animate {
-                LayoutMotion::Exit
-            } else {
-                LayoutMotion::None
-            };
+            let motion = LayoutMotion::for_resize(animate);
             if stack.layout_in(area, None, motion, now()).is_ok() {
                 stack.area = Some(area);
             }
