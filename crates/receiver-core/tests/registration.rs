@@ -351,7 +351,8 @@ fn stopping_one_owner_keeps_cleanup_available_to_the_other() {
 }
 
 fn wait_for_cleanup(journal: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Allow for filesystem flushes and one-second retries on slow CI runners.
+    let deadline = Instant::now() + Duration::from_secs(15);
     while journal.exists() {
         assert!(
             Instant::now() < deadline,

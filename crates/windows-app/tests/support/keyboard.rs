@@ -6,8 +6,8 @@ use windows_sys::Win32::{
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{
             INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-            MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, SetActiveWindow,
-            VK_NEXT,
+            KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
+            SetActiveWindow, VK_NEXT,
         },
         WindowsAndMessaging::{
             CallNextHookEx, GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
@@ -99,6 +99,47 @@ pub(super) fn press(window: HWND, keys: &[u16]) {
     send(window, chord(keys));
 }
 
+pub(super) fn with_pointer_at(window: HWND, x: i32, y: i32, action: impl FnOnce()) {
+    struct RestorePointer(POINT);
+    impl Drop for RestorePointer {
+        fn drop(&mut self) {
+            // SAFETY: restore the captured screen position after the fixture interaction.
+            unsafe { SetCursorPos(self.0.x, self.0.y) };
+        }
+    }
+
+    assert_eq!(foreground(), window);
+    let dpi = super::window_size::logical_dpi(window);
+    let mut point = POINT {
+        x: x * dpi / 96,
+        y: y * dpi / 96,
+    };
+    let mut original = POINT::default();
+    // SAFETY: both points are writable and the target is checked against the fixture window.
+    unsafe {
+        assert_ne!(GetCursorPos(&raw mut original), 0);
+        assert_ne!(ClientToScreen(window, &raw mut point), 0);
+        assert_eq!(GetAncestor(WindowFromPoint(point), GA_ROOT), window);
+    }
+    let _restore = RestorePointer(original);
+    // SAFETY: the screen point belongs to the foreground fixture.
+    unsafe { assert_ne!(SetCursorPos(point.x, point.y), 0) };
+    action();
+}
+
+#[allow(dead_code)]
+pub(super) fn type_text(window: HWND, text: &str) {
+    send(
+        window,
+        text.encode_utf16().flat_map(|unit| {
+            [
+                (unit, KEYEVENTF_UNICODE),
+                (unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ]
+        }),
+    );
+}
+
 fn chord(keys: &[u16]) -> impl Iterator<Item = (u16, u32)> + '_ {
     keys.iter()
         .map(|&key| (key, 0))
@@ -114,15 +155,17 @@ fn send(window: HWND, events: impl IntoIterator<Item = (u16, u32)>) {
     let input: Vec<_> = events
         .into_iter()
         .map(|(key, flags)| {
+            let unicode = flags & KEYEVENTF_UNICODE != 0;
             let mut input = INPUT {
                 r#type: INPUT_KEYBOARD,
                 ..Default::default()
             };
             input.Anonymous.ki = KEYBDINPUT {
-                wVk: key,
+                wVk: if unicode { 0 } else { key },
+                wScan: if unicode { key } else { 0 },
                 dwExtraInfo: FIXTURE_INPUT,
                 dwFlags: flags
-                    | if key == VK_NEXT {
+                    | if !unicode && key == VK_NEXT {
                         KEYEVENTF_EXTENDEDKEY
                     } else {
                         0

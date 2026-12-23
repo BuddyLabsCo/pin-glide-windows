@@ -128,6 +128,16 @@ pub(super) fn live_region_is_polite(handle: usize, label: &str) -> bool {
 }
 
 #[allow(dead_code)]
+pub(super) fn keyboard_focusable(handle: usize, label: &str) -> bool {
+    with_automation(|automation| {
+        let element = named_element(automation, handle, label, None)?.expect("visible status");
+        // SAFETY: COM is initialized and the element belongs to the fixture.
+        Ok(unsafe { element.CurrentIsKeyboardFocusable()?.as_bool() })
+    })
+    .unwrap()
+}
+
+#[allow(dead_code)]
 pub(super) fn toggle(window: usize, label: &str) {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationTogglePattern, UIA_ButtonControlTypeId, UIA_TogglePatternId,
