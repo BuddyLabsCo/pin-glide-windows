@@ -4,6 +4,9 @@ use zeroize::Zeroizing;
 
 use super::{Cleanup, RegistrationStore};
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct ModelAuthority(pub(super) Vec<u8>, pub(super) Vec<u8>);
+
 pub struct ReceiverCredential {
     receiver_id: String,
     pub(crate) token: Zeroizing<String>,
@@ -24,6 +27,31 @@ pub(crate) struct CredentialRejection {
 impl CredentialRejection {
     pub(crate) fn reject(self) {
         self.store.record_cleanup(self.event);
+    }
+}
+
+impl RegistrationStore {
+    pub(crate) fn model_authority(
+        &self,
+        receiver_id: &str,
+        pairing_id: &str,
+        sender_id: &str,
+    ) -> Option<ModelAuthority> {
+        #[cfg(test)]
+        if let Some(pause) = &self.before_model_authority {
+            pause();
+        }
+        let mut stored = self.read().ok()?;
+        if stored.authorization_failure().is_some()
+            || stored.receiver_id.as_deref() != Some(receiver_id)
+        {
+            return None;
+        }
+        let token = stored
+            .protected_receiver_token
+            .filter(|token| !token.is_empty())?;
+        let pairing = stored.active_pairings.remove(pairing_id)?;
+        (pairing.sender_id == sender_id).then_some(ModelAuthority(token, pairing.protected_key))
     }
 }
 

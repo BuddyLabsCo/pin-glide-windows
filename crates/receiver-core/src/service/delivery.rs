@@ -16,6 +16,7 @@ use crate::{
     DeliveryStatus,
     delivery::{Arrival, usable_correlation},
     registration::{CredentialRejection, ReceiverCredential},
+    settings::{ExtractionSettings, SettingsStore},
 };
 
 mod processing;
@@ -42,6 +43,7 @@ pub(super) struct IncomingDelivery {
     text: Utf8Bytes,
     arrival: Arrival,
     hold_capacity: Option<OwnedSemaphorePermit>,
+    extraction: Option<ExtractionSettings>,
 }
 
 pub struct QueuedDelivery {
@@ -70,6 +72,7 @@ pub struct DeliveryQueue {
     hold_capacity: Arc<Semaphore>,
     readiness: OnceLock<Readiness>,
     cancellation: OnceLock<DeliveryCancellation>,
+    settings: Option<Arc<SettingsStore>>,
 }
 
 #[derive(Clone)]
@@ -117,6 +120,7 @@ impl DeliveryQueue {
                 hold_capacity: Arc::new(Semaphore::new(MAX_HELD_DELIVERIES)),
                 readiness: OnceLock::new(),
                 cancellation: OnceLock::new(),
+                settings: None,
             },
             Deliveries(receive),
         )
@@ -190,6 +194,7 @@ impl Default for DeliveryWorker {
 impl DeliveryWorker {
     fn start<F: Future<Output = ()> + 'static>(
         &self,
+        settings: Option<Arc<SettingsStore>>,
         process: impl FnOnce(Deliveries, DeliveryCancellation) -> F + Send + 'static,
     ) -> &DeliveryQueue {
         let mut task = self.task.lock().unwrap();
@@ -197,7 +202,8 @@ impl DeliveryWorker {
             task.is_none(),
             "one authentication worker per delivery operation"
         );
-        let (queue, deliveries) = DeliveryQueue::channel();
+        let (mut queue, deliveries) = DeliveryQueue::channel();
+        queue.settings = settings;
         assert!(queue.cancellation.set(self.cancelled.clone()).is_ok());
         assert!(self.queue.set(queue).is_ok());
         let cancelled = self.cancelled.clone();

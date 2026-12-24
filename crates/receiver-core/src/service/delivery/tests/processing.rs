@@ -19,11 +19,16 @@ async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_
     pending_add::track_pending_add(&store, &reference);
     let mut worker = DeliveryWorker::default();
     let (send, mut processed) = tokio::sync::mpsc::unbounded_channel();
-    let queue = worker.start_ordered(&store, "receiver", move |arrival, _, envelope, _, _| {
-        send.send((arrival.order, envelope.pairing_id.to_owned()))
-            .unwrap();
-        Err(DeliveryRejection::InvalidEnvelope)
-    });
+    let queue = worker.start_ordered(
+        &store,
+        "receiver",
+        None,
+        move |queued, _, envelope, _, _| {
+            send.send((queued.arrival().order, envelope.pairing_id.to_owned()))
+                .unwrap();
+            Err(DeliveryRejection::InvalidEnvelope)
+        },
+    );
     let (client, peer) = tokio::io::duplex(4096);
     let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
     let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
@@ -84,7 +89,7 @@ async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held
     let mut worker = DeliveryWorker::default();
     let inbox = Arc::new(Mutex::new(Default::default()));
     let (send, mut observed) = tokio::sync::mpsc::unbounded_channel();
-    let queue = worker.start_ordered(&store, "receiver", move |_, _, envelope, _, _| {
+    let queue = worker.start_ordered(&store, "receiver", None, move |_, _, envelope, _, _| {
         send.send(envelope.pairing_id.to_owned()).unwrap();
         Ok(())
     });

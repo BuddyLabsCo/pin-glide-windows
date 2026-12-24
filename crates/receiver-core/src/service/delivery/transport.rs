@@ -215,6 +215,11 @@ where
                         text,
                         arrival,
                         hold_capacity,
+                        extraction: self
+                            .queue
+                            .settings
+                            .as_ref()
+                            .and_then(|store| store.extraction()),
                     };
                     self.outbound
                         .push_back((Message::text(reply), Some(incoming)));

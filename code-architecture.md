@@ -112,17 +112,27 @@ within 500 lines.
   or writing a close reply. Journal it against the protected credential,
   preserve registration and Pairings, and
   require explicit replacement. An already admitted Delivery connection can
-  still drain work. A temporary registration read failure affects readiness
-  and can recover on that connection. A verified `device_revoked` for the
-  authenticated Receiver applies permanent revocation.
+  still drain originals. Rejecting its credential cancels model work that
+  depends on that credential. A temporary registration read failure affects
+  readiness and can recover on that connection. A verified `device_revoked`
+  for the authenticated Receiver applies permanent revocation.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
   arrival time and the unlocked session epoch, if any. Preserve a usable UTC
   `receivedAt` or fall back to arrival time. A targeted original event carries
-  this metadata, the text and the local Sender name. The popup initially
-  displays only the original. Only an independent nonempty result can update
-  the latest OTP, ordered by source time and then arrival sequence.
+  this metadata, the text and the local Sender name. Core captures committed
+  model settings when accepting a Delivery frame and screens the authenticated
+  original once when AI is on and configured. A maximal run of 4–8 ASCII
+  alphanumerics with a digit makes the message eligible. Eligible originals
+  carry targeted progress and finish
+  once. Credential acquisition and inference each have a three-second limit.
+  Disabling AI, losing authority and stopping Core cancel outstanding work.
+  Disabling AI invalidates queued and buffered loading events. The delivery
+  worker joins its extraction tasks before returning.
+  Dismissal, expiry and eviction cancel their own work. Session lock closes
+  the view and allows extraction to finish. Only an independent nonempty
+  result can update the latest OTP, ordered by source time and arrival sequence.
 - Slint renders state and emits actions. Rust owns popup copy and shortcut
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.

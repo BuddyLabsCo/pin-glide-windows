@@ -15,8 +15,9 @@ fn observed_policy_close_survives_shutdown_during_the_close_reply() {
     let credential = store.receiver_credential().unwrap();
     core.run(async {
         let mut worker = DeliveryWorker::default();
-        let queue = worker
-            .start(|mut deliveries, _| async move { while deliveries.recv().await.is_some() {} });
+        let queue = worker.start(None, |mut deliveries, _| async move {
+            while deliveries.recv().await.is_some() {}
+        });
         let cancel = worker.cancellation();
         let (client, peer) = tokio::io::duplex(4096);
         let (blocked, writing_reply) = tokio::sync::oneshot::channel();

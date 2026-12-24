@@ -20,12 +20,13 @@ use crate::{
 mod add_sender;
 mod diagnostics;
 pub use diagnostics::DeliveryRejection;
+pub(crate) use diagnostics::ExtractionFailure;
 mod changes;
 mod cleanup;
 pub use cleanup::Cleanup;
 mod credential;
-pub(crate) use credential::CredentialRejection;
 pub use credential::ReceiverCredential;
+pub(crate) use credential::{CredentialRejection, ModelAuthority};
 mod enrollment;
 pub use enrollment::Enrollment;
 mod pairing_senders;
@@ -44,7 +45,13 @@ pub struct RegistrationStore {
     changes: std::sync::Arc<changes::RegistrationChanges>,
     #[cfg(test)]
     pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) before_model_authority: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) extraction_diagnostic: Option<tokio::sync::mpsc::UnboundedSender<bool>>,
 }
+
+type DeliveryTarget = (Zeroizing<[u8; 32]>, String, Option<ModelAuthority>);
 
 pub struct PairingReference<'a> {
     pub session_id: &'a str,
@@ -145,6 +152,10 @@ impl RegistrationStore {
             changes: changes::for_path(&path),
             #[cfg(test)]
             before_parse: None,
+            #[cfg(test)]
+            before_model_authority: None,
+            #[cfg(test)]
+            extraction_diagnostic: None,
             path,
             storage,
         }
@@ -189,6 +200,18 @@ impl RegistrationStore {
         envelope: Envelope<'_>,
         inbox: &Mutex<Inbox>,
     ) -> Result<(Original, String), DeliveryRejection> {
+        self.receive_authenticated(receiver_id, sender_id, arrival, envelope, inbox)
+            .map(|(original, name, _)| (original, name))
+    }
+
+    pub(crate) fn receive_authenticated(
+        &self,
+        receiver_id: &str,
+        sender_id: &str,
+        arrival: Arrival,
+        envelope: Envelope<'_>,
+        inbox: &Mutex<Inbox>,
+    ) -> Result<(Original, String, Option<ModelAuthority>), DeliveryRejection> {
         let accepts = |pairing_id: &str| {
             inbox
                 .lock()
@@ -198,7 +221,10 @@ impl RegistrationStore {
         let target = accepts(envelope.pairing_id)?
             .then(|| self.delivery_target(receiver_id, envelope.pairing_id, sender_id))
             .flatten();
-        let (key, name) = target.unzip();
+        let (key, name, authority) = match target {
+            Some((key, name, authority)) => (Some(key), name, authority),
+            None => (None, String::new(), None),
+        };
         // Decrypt and parse without holding the lock needed by verified removal.
         let original = authenticate_original(
             arrival,
@@ -213,7 +239,7 @@ impl RegistrationStore {
                 ReceiveError::PairingKeyUnavailable,
             ));
         }
-        Ok((original, name.unwrap_or_default()))
+        Ok((original, name, authority))
     }
 
     fn delivery_target(
@@ -221,7 +247,7 @@ impl RegistrationStore {
         receiver_id: &str,
         pairing_id: &str,
         sender_id: &str,
-    ) -> Option<(Zeroizing<[u8; 32]>, String)> {
+    ) -> Option<DeliveryTarget> {
         let mut stored = self.read().ok()?;
         if stored.receiver_id.as_deref() != Some(receiver_id) {
             return None;
@@ -234,7 +260,11 @@ impl RegistrationStore {
         if key.is_none() {
             self.changed();
         }
-        Some((key?, pairing.name?))
+        let authority = stored
+            .protected_receiver_token
+            .filter(|token| !token.is_empty())
+            .map(|token| ModelAuthority(token, pairing.protected_key));
+        Some((key?, pairing.name?, authority))
     }
 
     pub fn receiver_credential(&self) -> io::Result<ReceiverCredential> {

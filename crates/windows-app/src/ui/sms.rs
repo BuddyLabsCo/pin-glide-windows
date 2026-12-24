@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 
 #[cfg(test)]
 use receiver_core::delivery::Sms;
-use receiver_core::delivery::{ExtractionState, PopupClose};
+use receiver_core::delivery::{PopupClose, PopupUpdate};
 #[cfg(test)]
 use slint::winit_030::WinitWindowAccessor;
 
@@ -70,7 +70,7 @@ impl LayoutMotion {
 #[derive(Default)]
 struct Stack {
     visible: BTreeMap<u64, Popup>,
-    displaying: BTreeMap<u64, Option<ExtractionState>>,
+    displaying: BTreeMap<u64, Option<PopupUpdate>>,
     leaving: Vec<Popup>,
     animation: Timer,
     area: Option<WorkArea>,
