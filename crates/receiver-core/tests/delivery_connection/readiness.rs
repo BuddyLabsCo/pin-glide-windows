@@ -55,6 +55,74 @@ fn fixture_frame() -> Message {
 }
 
 #[test]
+fn core_observes_connection_changes_without_usable_pairings() {
+    let (directory, core) = registered_core();
+    let path = directory.path().join("registration.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["active_pairings"] = json!({});
+    fs::write(&path, saved.to_string()).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (replace, replacing) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let tls = tls::acceptor();
+        let open = || {
+            socket::accept_socket(
+                tls.accept(tls::accept_loopback(&listener)).unwrap(),
+                "/v2/receiver/events",
+                FIXTURE_TOKEN,
+            )
+        };
+        let mut first = open();
+        replacing.recv_timeout(Duration::from_secs(5)).unwrap();
+        first.close(None).unwrap();
+        let _second = open();
+        stopped.recv_timeout(Duration::from_secs(8)).unwrap();
+    });
+    let credential = core.registration().receiver_credential().unwrap();
+    let state_events = || {
+        std::iter::from_fn(|| core.next_event())
+            .filter_map(|event| match event {
+                Event::State(snapshot) => Some(snapshot.delivery),
+                Event::Original(_) => panic!("no fixture message was sent"),
+                Event::Refresh => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    core.run(async {
+        let power = ConnectivitySource::default();
+        let mut connections = ConnectionLoop::new(power.subscribe());
+        let (statuses, mut observed) = async_mpsc::unbounded_channel();
+        let host = ObservedDisplay { core: &core, statuses };
+        let connection = connections.open(false, || credential.connect(&service), |status| host.delivery_status(status)).await.unwrap();
+        let mut worker = DeliveryWorker::default();
+        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), || None);
+        timeout(Duration::from_secs(8), async {
+            tokio::select! {
+                () = connections.receive(connection, &host, queue, || credential.connect(&service)) => panic!("fixture disconnected"),
+                () = async {
+                    expect_readiness(&mut observed, DeliveryStatus::Unregistered).await;
+                    let first = state_events();
+                    assert_eq!(first.last(), Some(&DeliveryStatus::Unregistered));
+                    assert!(!first.contains(&DeliveryStatus::Ready));
+                    replace.send(()).unwrap();
+                    while observed.recv().await.unwrap() != DeliveryStatus::Disconnected {}
+                    expect_readiness(&mut observed, DeliveryStatus::Unregistered).await;
+                    let second = state_events();
+                    assert_eq!(second.first(), Some(&DeliveryStatus::Disconnected));
+                    assert_eq!(second.last(), Some(&DeliveryStatus::Unregistered));
+                    assert!(!second.contains(&DeliveryStatus::Ready));
+                } => {}
+            }
+        }).await.unwrap();
+        timeout(Duration::from_secs(5), worker.finish(async {})).await.unwrap();
+    });
+    stop.send(()).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn reconnect_and_resume_revalidate_key_availability_and_authentication_recovers_readiness() {
     static KEY_AVAILABLE: AtomicBool = AtomicBool::new(true);
     for initial in [true, false] {

@@ -23,6 +23,8 @@ use serde_json::json;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
+#[path = "delivery_connection/lifecycle.rs"]
+mod lifecycle;
 #[path = "support/storage.rs"]
 mod platform;
 #[path = "delivery_connection/readiness.rs"]
