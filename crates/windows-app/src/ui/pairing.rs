@@ -242,10 +242,6 @@ pub(super) fn delivery_status() -> Option<DeliveryStatus> {
     PAIRING.with_borrow(|view| view.as_ref().map(|view| view.operation.delivery_status()))
 }
 
-pub(super) fn latest_otp() -> Option<zeroize::Zeroizing<String>> {
-    PAIRING.with_borrow(|view| view.as_ref()?.operation.latest_otp())
-}
-
 pub(crate) fn refresh_progress() {
     retirement::retire_unavailable();
     PAIRING.with_borrow_mut(|pairing| {

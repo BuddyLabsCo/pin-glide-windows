@@ -140,16 +140,18 @@ pub(super) fn bind_actions(window: &SmsWindow, owner: HWND, id: u64) {
         CloseRequestResponse::KeepWindowShown
     });
     window.on_copy_code(move || {
-        let otp = STACK.with_borrow(|stack| {
-            let popup = stack.visible.get(&id)?;
-            popup
-                .source
-                .as_ref()
-                .is_none_or(PopupSource::is_active)
-                .then(|| popup.window.get_otp())
-        });
-        if let Some(otp) = otp.filter(|otp| !otp.is_empty()) {
-            platform::write_unicode_clipboard(owner, &otp);
+        if let Some(epoch) = platform::unlocked_epoch() {
+            let otp = STACK.with_borrow(|stack| {
+                let popup = stack.visible.get(&id)?;
+                popup
+                    .source
+                    .as_ref()
+                    .is_none_or(PopupSource::is_active)
+                    .then(|| popup.window.get_otp())
+            });
+            if let Some(otp) = otp.filter(|otp| !otp.is_empty()) {
+                platform::write_unicode_clipboard(owner, &otp, epoch);
+            }
         }
         dismiss(id, PopupClose::Dismissed);
     });

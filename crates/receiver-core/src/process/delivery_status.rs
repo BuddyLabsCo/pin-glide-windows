@@ -1,6 +1,8 @@
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{Commands, Event, State};
+use super::{Commands, Core, Event, State};
+use crate::delivery::Inbox;
+use zeroize::Zeroizing;
 
 pub struct DeliveryObserver {
     commands: Arc<Commands>,
@@ -32,11 +34,30 @@ impl Commands {
 }
 
 impl DeliveryObserver {
+    pub fn attach_inbox(&self, inbox: &Arc<Mutex<Inbox>>) {
+        let mut state = self.commands.state.lock().unwrap();
+        if state.delivery_generation == self.generation
+            && !*self.commands.stopping.borrow()
+            && let Some(previous) = state.delivery_inbox.replace(inbox.clone())
+            && !Arc::ptr_eq(&previous, inbox)
+        {
+            previous.lock().unwrap().revoke();
+        }
+    }
+
     pub fn publish(&self, status: DeliveryStatus) {
         let state = self.commands.state.lock().unwrap();
         if state.delivery_generation == self.generation && !*self.commands.stopping.borrow() {
             self.commands.set_delivery(state, status);
         }
+    }
+}
+
+impl Core {
+    pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
+        let state = self.commands.state.lock().ok()?;
+        let inbox = state.delivery_inbox.as_ref()?.lock().ok()?;
+        Some(Zeroizing::new(inbox.latest()?.to_owned()))
     }
 }
 

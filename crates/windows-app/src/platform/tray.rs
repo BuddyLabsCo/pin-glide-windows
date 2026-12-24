@@ -338,8 +338,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_HOTKEY => {
             if shortcut::triggered(wparam, lparam) {
-                let _outcome = crate::ui::latest_otp()
-                    .map(|code| super::write_unicode_clipboard(window, &code));
+                let _outcome = super::unlocked_epoch().and_then(|epoch| {
+                    let code = crate::application::current_core()?.latest_otp()?;
+                    Some(super::write_unicode_clipboard(window, &code, epoch))
+                });
                 #[cfg(debug_assertions)]
                 if let Some(directory) = crate::test_environment::directory() {
                     let _ = std::fs::write(

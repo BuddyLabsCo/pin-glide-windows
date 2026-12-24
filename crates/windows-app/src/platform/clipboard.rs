@@ -19,9 +19,10 @@ pub(crate) enum ClipboardWrite {
     Written,
     Busy,
     Failed,
+    Blocked,
 }
 
-pub(crate) fn write_unicode_clipboard(owner: HWND, text: &str) -> ClipboardWrite {
+pub(crate) fn write_unicode_clipboard(owner: HWND, text: &str, epoch: u64) -> ClipboardWrite {
     let text = zeroize::Zeroizing::new(super::wide(text));
     // SAFETY: transfer the movable allocation to Windows only if SetClipboardData succeeds.
     unsafe {
@@ -29,16 +30,22 @@ pub(crate) fn write_unicode_clipboard(owner: HWND, text: &str) -> ClipboardWrite
         if handle.is_null() {
             return ClipboardWrite::Failed;
         }
+        if OpenClipboard(owner) == 0 {
+            GlobalFree(handle);
+            return ClipboardWrite::Busy;
+        }
         let data = GlobalLock(handle).cast::<u16>();
         if data.is_null() {
+            CloseClipboard();
             GlobalFree(handle);
             return ClipboardWrite::Failed;
         }
         ptr::copy_nonoverlapping(text.as_ptr(), data, text.len());
         GlobalUnlock(handle);
-        if OpenClipboard(owner) == 0 {
+        if super::unlocked_epoch() != Some(epoch) {
+            CloseClipboard();
             GlobalFree(handle);
-            return ClipboardWrite::Busy;
+            return ClipboardWrite::Blocked;
         }
         let written =
             EmptyClipboard() != 0 && !SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null();

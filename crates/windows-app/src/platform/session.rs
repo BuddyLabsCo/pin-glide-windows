@@ -112,9 +112,15 @@ pub(super) fn session_changed(unlocked: bool) {
 }
 
 pub(crate) fn popup_epoch() -> Option<u64> {
+    if super::tray::without_ui() {
+        return None;
+    }
+    unlocked_epoch()
+}
+
+pub(crate) fn unlocked_epoch() -> Option<u64> {
     let epoch = POPUP_EPOCH.load(Ordering::Acquire);
-    (!super::tray::without_ui()
-        && epoch & 1 == 0
+    (epoch & 1 == 0
         && super::popup::session_unlocked()
         && POPUP_EPOCH.load(Ordering::Acquire) == epoch)
         .then_some(epoch)

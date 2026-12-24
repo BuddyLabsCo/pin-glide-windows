@@ -9,7 +9,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     Storage,
-    delivery::PopupClose,
+    delivery::{Inbox, PopupClose},
     pairing::{PairingOutcome, SessionState},
     registration::RegistrationStore,
     settings::{ModelSource, SettingsSnapshot, SettingsStore},
@@ -42,6 +42,7 @@ pub use events::{Command, Event};
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
     delivery_generation: u64,
+    delivery_inbox: Option<Arc<Mutex<Inbox>>>,
     qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
@@ -357,6 +358,7 @@ impl Core {
             state: Mutex::new(State {
                 pairing: None,
                 delivery_generation: 0,
+                delivery_inbox: None,
                 qr: None,
                 snapshot,
                 pending: VecDeque::from([Event::State(snapshot)]),
@@ -466,6 +468,9 @@ impl Core {
         state.snapshot.pairing = None;
         state.pending.clear();
         state.popups.clear();
+        if let Some(inbox) = state.delivery_inbox.take() {
+            inbox.lock().unwrap().revoke();
+        }
         drop(state);
         self.registration.stop_cleanup();
     }

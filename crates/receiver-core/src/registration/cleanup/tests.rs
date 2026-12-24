@@ -79,7 +79,7 @@ fn a_blocked_repair_replacement_still_retires_the_removed_popup_and_latest_otp()
     let arrival = Arrival::capture(Some(1));
     let original = Original {
         arrival,
-        source_time: arrival.time,
+        source_time: arrival.time.into(),
         pairing_id: "removed".into(),
         body: "Test message".into(),
     };

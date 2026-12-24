@@ -14,7 +14,7 @@ pub(crate) use popup::{
     fade_popup, new_popup, order_popup, popup_attributes, popup_bounds, popup_work_area,
     position_popup, prepare_popup, prepare_popup_exit, round_popup,
 };
-pub(crate) use session::popup_epoch;
+pub(crate) use session::{popup_epoch, unlocked_epoch};
 pub(crate) use shell_metadata::configure_taskbar;
 pub use tray::Tray;
 pub(crate) use tray::{capture_shortcut, replace_shortcut, wake_fallback, without_ui};
