@@ -66,7 +66,7 @@ impl DeliveryWorker {
                     return Err(DeliveryStatus::Protocol);
                 }
                 let senders = senders.ok_or(DeliveryStatus::Disconnected)?;
-                let known = match senders.matches(&event.pairing_id, &event.sender_id) {
+                let known = match senders.matches_removal(&event.pairing_id, &event.sender_id) {
                     Ok(Some(true)) => true,
                     Ok(Some(false)) => return Err(DeliveryStatus::Protocol),
                     Ok(None) => pending_add::current_pending_add(store).is_some_and(|entry| {

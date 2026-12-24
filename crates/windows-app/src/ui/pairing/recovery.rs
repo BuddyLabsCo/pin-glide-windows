@@ -1,7 +1,7 @@
 use receiver_core::registration::RegistrationStatus;
 use slint::ComponentHandle;
 
-use super::{PAIRING, PairingOutcome, PairingProgress, PairingStart, View, create_view};
+use super::{PAIRING, PairingProgress, PairingStart, View, create_view};
 use crate::storage::RegistrationStore;
 
 pub(in crate::ui) fn main_action(
@@ -58,20 +58,19 @@ pub(super) fn return_to_main(view: &mut View) {
     }
 }
 
-pub(super) fn register_new_receiver() -> bool {
+pub(super) fn register_new_receiver() {
     let restart = PAIRING.with_borrow(|pairing| {
         let view = pairing.as_ref()?;
         (view.window.get_recovering_receiver()
             && matches!(
                 view.operation.current(),
-                PairingProgress::Finished(PairingOutcome::RecoveryUnavailable)
+                PairingProgress::Waiting { .. } | PairingProgress::Finished(_)
             ))
         .then(|| (view.window.get_chinese(), view.start.clone()))
     });
-    if let Some((chinese, start)) = restart {
-        let _ = create_view(chinese, start, true, PairingStart::Fresh);
-        true
-    } else {
-        false
+    if let Some((chinese, start)) = restart
+        && let Err(error) = create_view(chinese, start, true, PairingStart::Fresh)
+    {
+        eprintln!("Could not open new Receiver registration: {error}");
     }
 }

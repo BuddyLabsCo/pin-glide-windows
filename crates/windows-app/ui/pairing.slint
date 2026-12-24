@@ -1,7 +1,8 @@
 import { Button, Palette } from "std-widgets.slint";
 import { BackButton } from "back_button.slint";
 import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
-
+import { PairingStage } from "pairing_stage.slint";
+export { PairingStage }
 export struct NamePaste {
     text: string,
     error: string,
@@ -280,21 +281,6 @@ component QrLoading inherits Rectangle {
     }
 }
 
-export enum PairingStage {
-    preparing,
-    waiting,
-    confirming,
-    credential-ready,
-    checking,
-    connecting,
-    completed,
-    failed,
-    create-failed,
-    recovery-unavailable,
-    expired,
-    canceled,
-}
-
 export component PairingWindow inherits Window {
     in property <bool> chinese;
     in property <bool> adding-device;
@@ -309,6 +295,7 @@ export component PairingWindow inherits Window {
     out property <bool> name-focused: name-form.name-focused;
     in property <bool> recovering-receiver;
     callback refresh();
+    callback register-new-receiver();
     callback back();
     callback finish-naming();
     callback read-name-paste() -> NamePaste;
@@ -369,6 +356,12 @@ export component PairingWindow inherits Window {
                 wrap: word-wrap;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+            }
+
+            if root.recovering-receiver && (root.waiting || (root.problem && root.stage != PairingStage.recovery-unavailable)): Button {
+                horizontal-stretch: 0;
+                text: root.chinese ? "注册新接收端" : "Register a new Receiver";
+                clicked => { root.register-new-receiver(); }
             }
         }
 
@@ -470,7 +463,13 @@ export component PairingWindow inherits Window {
                 text: root.stage == PairingStage.recovery-unavailable
                     ? (root.chinese ? "注册新接收端" : "Register a new Receiver")
                     : (root.chinese ? "刷新二维码" : "Refresh QR code");
-                clicked => { root.refresh(); }
+                clicked => {
+                    if root.stage == PairingStage.recovery-unavailable {
+                        root.register-new-receiver();
+                    } else {
+                        root.refresh();
+                    }
+                }
             }
 
             Rectangle {

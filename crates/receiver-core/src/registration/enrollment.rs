@@ -276,6 +276,11 @@ impl RegistrationStore {
             };
             let pairing_id = active.promote(enrollment, pairing)?;
             replace_json(&self.path, &active)?;
+            if active.recovery_refresh_pending
+                && let Some(receiver_id) = &active.receiver_id
+            {
+                self.refresh_pairing_watch(&active, receiver_id, []);
+            }
             self.changed();
             let _ = remove_file_if_present(&path);
             return Ok(pairing_id);

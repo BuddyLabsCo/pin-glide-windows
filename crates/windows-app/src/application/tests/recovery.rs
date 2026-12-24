@@ -1,5 +1,6 @@
 use std::{fs, io::BufReader, path::Path, sync::Mutex};
 
+use receiver_core::registration::PairingSenders;
 use serde_json::Value;
 use slint::Model;
 use tokio_tungstenite::tungstenite::{
@@ -9,6 +10,9 @@ use tokio_tungstenite::tungstenite::{
 
 use super::*;
 use crate::service::PairingProgress;
+
+#[path = "recovery/late_delivery_status.rs"]
+mod late_delivery_status;
 
 #[test]
 fn recovery_restarts_with_the_same_receiver_and_delivers_only_for_surviving_pairings() {
@@ -114,6 +118,9 @@ fn recovery_restarts_with_the_same_receiver_and_delivers_only_for_surviving_pair
             assert_eq!(metadata.sender_name("pairing-1"), None);
             assert_eq!(metadata.sender_name("pairing-2"), None);
             assert!(!store.has_pairings().unwrap());
+            let inbox = Arc::new(Mutex::new(receiver_core::delivery::Inbox::default()));
+            let senders = store.watch_pairing_senders("receiver-1", &inbox).unwrap();
+            assert_visible_senders(&senders, false, false);
             let prior_rejections = diagnostic_rejections(&path);
             drop(core);
             send_authenticated_delivery(
@@ -159,6 +166,7 @@ fn recovery_restarts_with_the_same_receiver_and_delivers_only_for_surviving_pair
                 },
                 "the recovered registration is reconciled",
             );
+            assert_visible_senders(&senders, false, keep_sender);
             assert_originals(&core, &path, prior_rejections, keep_sender);
             ui::open();
             assert_recovery_views(&core, &path, keep_sender, expected_status);
@@ -177,6 +185,17 @@ fn recovery_restarts_with_the_same_receiver_and_delivers_only_for_surviving_pair
             assert_peer_left(&mut socket);
         }
     });
+}
+
+fn assert_visible_senders(senders: &PairingSenders, approving: bool, backup: bool) {
+    assert_eq!(
+        senders.matches("pairing-1", "sender-1").unwrap(),
+        approving.then_some(true)
+    );
+    assert_eq!(
+        senders.matches("pairing-2", "sender-2").unwrap(),
+        backup.then_some(true)
+    );
 }
 
 fn seed_old_receiver(directory: &Path, keep_sender: bool) -> (std::path::PathBuf, Value) {

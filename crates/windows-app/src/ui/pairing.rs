@@ -125,6 +125,7 @@ fn create_view(
         .window()
         .on_close_requested(|| CloseRequestResponse::HideWindow);
     window.on_refresh(refresh);
+    window.on_register_new_receiver(recovery::register_new_receiver);
     window.on_back(back);
     window.on_finish_naming(finish_naming);
     let weak = window.as_weak();
@@ -154,7 +155,7 @@ fn create_view(
     {
         window.set_recovering_receiver(true);
     }
-    if matches!(phase, PairingStart::RecoverReceiver) {
+    if matches!(phase, PairingStart::RecoverReceiver | PairingStart::Fresh) {
         recovery::retire_previous();
     }
     let operation = resumed.unwrap_or_else(|| start(super::notify_progress, phase));
@@ -301,9 +302,6 @@ fn back() {
 
 fn refresh() {
     retirement::retire_unavailable();
-    if recovery::register_new_receiver() {
-        return;
-    }
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {

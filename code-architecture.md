@@ -232,8 +232,8 @@ within 500 lines.
   revocation, the registration retains only a revocation marker. Keep settings.
   With R unavailable and an existing Receiver ID, start recovery through an
   authorized Sender. Offer explicit new registration when there is no usable
-  Receiver ID or the Service reports that the Receiver cannot be recovered. Installation upgrades preserve
-  data. Uninstall removes app-owned data and registrations.
+  Receiver ID, an authorized Sender is unavailable, or the Service reports
+  that the Receiver cannot be recovered. Installation upgrades preserve data. Uninstall removes app-owned data and registrations.
 - Keep SMS bodies in their popups and the latest OTP in memory. Keep both
   out of persistent storage and logs. Leave the OS clipboard alone on cleanup.
 - Core writes UTC timestamps and fixed diagnostic categories to

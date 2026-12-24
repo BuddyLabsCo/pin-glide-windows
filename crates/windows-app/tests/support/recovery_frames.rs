@@ -1,5 +1,7 @@
 use std::{fs, io::BufReader, net::TcpListener, sync::mpsc, thread, time::Duration};
 
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
 use i_slint_core::animations::{Instant as AnimationTime, current_tick, update_animations};
 use serde_json::{Value, json};
 use slint::{
@@ -76,13 +78,23 @@ async fn capture_waiting(window: &PairingWindow) {
     evidence(window.window(), "pair-waiting-live");
 }
 
-fn reject_recovery_creation(connection: Connection) {
+fn read_creation(connection: Connection, expected: Value) -> BufReader<Connection> {
     let mut request = BufReader::new(connection);
-    let (line, _, body) = read_request_parts(&mut request);
+    let (line, headers, body) = read_request_parts(&mut request);
     assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body).unwrap(),
-        json!({"mode":"recover_receiver","receiverId":"receiver-1"})
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    assert!(
+        !headers
+            .iter()
+            .any(|header| header.to_ascii_lowercase().starts_with("authorization:"))
+    );
+    request
+}
+
+fn reject_recovery_creation(connection: Connection) {
+    let mut request = read_creation(
+        connection,
+        json!({"mode":"recover_receiver","receiverId":"receiver-1"}),
     );
     write_response(
         request.get_mut(),
@@ -102,7 +114,15 @@ fn issue_replacement(
     scan: &mpsc::Receiver<Value>,
 ) {
     let initial = snapshot(session, "awaiting_authorization", lifetime);
-    accept_creation(accept(tls, listener), &initial);
+    let mut request = read_creation(accept(tls, listener), json!({"mode":"new_receiver"}));
+    write_response(
+        request.get_mut(),
+        "201 Created",
+        &json!({
+            "session":initial,"pairingToken":TOKEN,"pairingTokenExpiresAt":initial["expiresAt"]
+        }),
+    );
+    drop(request);
     let mut events = accept_events(accept(tls, listener), session);
     send_state(&mut events, &initial);
     let qr = scan.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -149,6 +169,7 @@ pub(super) async fn re_enroll() {
     let (scan, qr) = mpsc::channel::<Value>();
     let (second_scan, second_qr) = mpsc::channel::<Value>();
     let (prepared, capture_done) = mpsc::channel();
+    let (deny, denied) = mpsc::channel();
     let (stalled, upgrade_waiting) = mpsc::channel();
     let (resume, finish_upgrade) = mpsc::channel();
     let server = thread::spawn(move || {
@@ -157,7 +178,7 @@ pub(super) async fn re_enroll() {
         reject_recovery_creation(accept(&tls, &listener));
         issue_replacement(&tls, &listener, "new-receiver", 272, &qr);
         let mut delivery = accept_delivery(accept(&tls, &listener));
-        reject_recovery_creation(accept(&tls, &listener));
+        cancel_unapproved_recovery(&tls, &listener, denied);
         issue_replacement(&tls, &listener, "replacement", 30, &second_qr);
         let upgrade = accept(&tls, &listener);
         stalled.send(()).unwrap();
@@ -182,7 +203,8 @@ pub(super) async fn re_enroll() {
     assert_eq!(window.get_stage(), PairingStage::Preparing);
     verify_preparation(&window);
     prepared.send(()).unwrap();
-    let window = register_after_unavailable_recovery(window).await;
+    stage(&window, PairingStage::RecoveryUnavailable).await;
+    let window = choose_new_registration(&window, (220.0, 333.0));
     capture_waiting(&window).await;
     let pixels = qr_pixels(&window);
     let width = pixels.len().isqrt();
@@ -200,7 +222,7 @@ pub(super) async fn re_enroll() {
     fs::write(&path, stored.to_string()).unwrap();
     click(main.window(), 200.0, 188.0);
     let recovery = ui::visible_pairing().expect("Main opened recovery for unreadable R");
-    let replacement = register_after_unavailable_recovery(recovery).await;
+    let replacement = register_after_canceled_approval(recovery, deny).await;
     assert!(!replacement.get_adding_device());
     stage(&replacement, PairingStage::Waiting).await;
     let pixels = qr_pixels(&replacement);
@@ -225,10 +247,51 @@ pub(super) async fn re_enroll() {
     server.join().unwrap();
 }
 
-async fn register_after_unavailable_recovery(recovery: PairingWindow) -> PairingWindow {
+fn cancel_unapproved_recovery(
+    tls: &native_tls::TlsAcceptor,
+    listener: &TcpListener,
+    denied: mpsc::Receiver<()>,
+) {
+    let mut request = read_creation(
+        accept(tls, listener),
+        json!({"mode":"recover_receiver","receiverId":"receiver-1"}),
+    );
+    let mut session = snapshot("no-approver", "awaiting_authorization", 30);
+    session["mode"] = json!("recover_receiver");
+    write_response(
+        request.get_mut(),
+        "201 Created",
+        &json!({
+            "session":session,"pairingToken":TOKEN,"pairingTokenExpiresAt":session["expiresAt"]
+        }),
+    );
+    drop(request);
+    let mut events = accept_events(accept(tls, listener), "no-approver");
+    send_state(&mut events, &session);
+    denied.recv_timeout(Duration::from_secs(8)).unwrap();
+    session["state"] = json!("canceled");
+    send_state(&mut events, &session);
+    events
+        .close(Some(CloseFrame {
+            code: CloseCode::Policy,
+            reason: "pairing_session_closed".into(),
+        }))
+        .unwrap();
+}
+
+async fn register_after_canceled_approval(
+    recovery: PairingWindow,
+    deny: mpsc::Sender<()>,
+) -> PairingWindow {
+    stage(&recovery, PairingStage::Waiting).await;
+    deny.send(()).unwrap();
+    stage(&recovery, PairingStage::Canceled).await;
+    choose_new_registration(&recovery, (370.0, 40.0))
+}
+
+fn choose_new_registration(recovery: &PairingWindow, (x, y): (f32, f32)) -> PairingWindow {
     assert!(recovery.get_recovering_receiver());
-    stage(&recovery, PairingStage::RecoveryUnavailable).await;
-    click(recovery.window(), 220.0, 333.0);
+    click(recovery.window(), x, y);
     let pairing = ui::visible_pairing().unwrap();
     assert!(!pairing.get_recovering_receiver());
     pairing
@@ -287,6 +350,8 @@ fn verify_recovery_terminal_buttons() {
     let action = Rc::new(Cell::new(None));
     let record = action.clone();
     window.on_refresh(move || record.set(Some("refresh")));
+    let record = action.clone();
+    window.on_register_new_receiver(move || record.set(Some("register")));
 
     for terminal in [
         PairingStage::Failed,
@@ -299,13 +364,15 @@ fn verify_recovery_terminal_buttons() {
         window.set_recovering_receiver(true);
         let recovery = window.window().take_snapshot().unwrap();
         assert!(
-            reference.as_slice() == recovery.as_slice(),
+            region(&reference, 0, 65, 440, 495) == region(&recovery, 0, 65, 440, 495),
             "recovery uses the regular retry layout for {terminal:?}"
         );
         assert!(pixel(&recovery, 170, 333) == pixel(&recovery, 270, 333));
         assert!(pixel(&recovery, 170, 333) != pixel(&recovery, 150, 333));
         click(window.window(), 220.0, 333.0);
         assert_eq!(action.take(), Some("refresh"));
+        click(window.window(), 370.0, 40.0);
+        assert_eq!(action.take(), Some("register"));
         window.window().dispatch_event(WindowEvent::PointerExited);
     }
     window.hide().unwrap();

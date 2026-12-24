@@ -18,15 +18,43 @@ struct PairingWatch {
     senders: Weak<PairingSenders>,
 }
 
-pub struct PairingSenders(Mutex<Senders>);
+pub struct PairingSenders(Mutex<SenderIndex>);
+
+struct SenderIndex {
+    identities: Senders,
+    recovery_refresh_pending: bool,
+}
 
 impl PairingSenders {
     pub fn matches(&self, pairing_id: &str, sender_id: &str) -> io::Result<Option<bool>> {
+        self.lookup(pairing_id, sender_id, false)
+    }
+
+    pub(crate) fn matches_removal(
+        &self,
+        pairing_id: &str,
+        sender_id: &str,
+    ) -> io::Result<Option<bool>> {
+        self.lookup(pairing_id, sender_id, true)
+    }
+
+    fn lookup(
+        &self,
+        pairing_id: &str,
+        sender_id: &str,
+        allow_pending: bool,
+    ) -> io::Result<Option<bool>> {
         let senders = self
             .0
             .lock()
             .map_err(|_| io::Error::other("Pairing sender identities are unavailable"))?;
-        Ok(senders.get(pairing_id).map(|sender| sender == sender_id))
+        if senders.recovery_refresh_pending && !allow_pending {
+            return Ok(None);
+        }
+        Ok(senders
+            .identities
+            .get(pairing_id)
+            .map(|sender| sender == sender_id))
     }
 }
 
@@ -51,7 +79,7 @@ impl RegistrationStore {
             senders: Weak::new(),
         });
         let senders = Arc::new(PairingSenders(Mutex::new(
-            self.read()?.pairing_senders(receiver_id),
+            self.read()?.sender_index(receiver_id),
         )));
         watches.last_mut().unwrap().senders = Arc::downgrade(&senders);
         Ok(senders)
@@ -72,7 +100,7 @@ impl RegistrationStore {
         {
             if let Some(senders) = watch.senders.upgrade() {
                 *senders.0.lock().unwrap_or_else(PoisonError::into_inner) =
-                    registration.pairing_senders(receiver_id);
+                    registration.sender_index(receiver_id);
             }
             for pairing_id in retired.clone() {
                 watch.retire(pairing_id);
@@ -93,6 +121,13 @@ impl PairingWatch {
 }
 
 impl Registration {
+    fn sender_index(&self, receiver_id: &str) -> SenderIndex {
+        SenderIndex {
+            identities: self.pairing_senders(receiver_id),
+            recovery_refresh_pending: self.recovery_refresh_pending,
+        }
+    }
+
     fn pairing_senders(&self, receiver_id: &str) -> Senders {
         if self.receiver_id.as_deref() != Some(receiver_id) {
             return Senders::new();
