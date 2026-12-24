@@ -236,11 +236,11 @@ pub(crate) fn refresh_tooltip() {
         clippy::undocumented_unsafe_blocks,
         reason = "data identifies the current tray icon"
     )]
-    unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &data);
-    }
+    let _modified = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     #[cfg(test)]
-    TOOLTIP_UPDATES.with_borrow_mut(|updates| updates.push(data.szTip));
+    if _modified != 0 {
+        TOOLTIP_UPDATES.with_borrow_mut(|updates| updates.push(data.szTip));
+    }
 }
 
 pub(crate) fn delivery_status() -> DeliveryStatus {

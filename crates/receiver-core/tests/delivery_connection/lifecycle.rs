@@ -1,17 +1,8 @@
 use super::*;
-use std::cell::Cell;
 
-fn fail_then_deny(attempts: &Cell<usize>) -> SubscriptionError {
-    attempts.set(attempts.get() + 1);
-    if attempts.get() == 1 {
-        SubscriptionError::Transport
-    } else {
-        SubscriptionError::Rejected {
-            status: 403,
-            code: None,
-        }
-    }
-}
+#[path = "../support/retry.rs"]
+mod retry;
+use retry::fail_then_deny;
 
 #[tokio::test(start_paused = true)]
 async fn network_improvement_interrupts_a_wait_for_retry() {

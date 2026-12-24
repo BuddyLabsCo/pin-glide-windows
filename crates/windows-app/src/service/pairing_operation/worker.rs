@@ -89,7 +89,7 @@ pub(super) fn spawn(
                         if let Some((store, credential)) = registered {
                             tokio::select! {
                                 biased;
-                                () = &mut cancel => {}
+                                () = &mut cancel => updates.delivery_status(DeliveryStatus::Disconnected),
                                 () = receive_registered(&service, store, &updates, credential) => {}
                             }
                         } else {
