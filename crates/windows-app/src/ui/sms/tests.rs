@@ -219,33 +219,41 @@ async fn check_native_work_area_notification(sample: &Sample, tray: HWND) {
     };
     assert_anchored(&lower, &upper, original);
 
-    let changed = RECT {
-        right: native.right - 45,
-        bottom: native.bottom - 32,
-        ..native
-    };
     let simulated = WorkArea {
-        edges: edges(changed),
+        edges: [
+            native.left,
+            native.top,
+            native.right - 45,
+            native.bottom - 32,
+        ],
         scale,
     };
     let notify = || {
         // SAFETY: the fixture owns this live tray HWND.
         unsafe { SendMessageW(tray, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0) };
     };
-    platform::SIMULATED_WORK_AREA.set(Some(changed));
+    WORK_AREA.set(Some(simulated));
     notify();
     until(Duration::from_secs(2), || {
         is_anchored(&lower, &upper, simulated)
     })
     .await;
-    assert_eq!(edges(gallery::monitor_work_area(hwnd)), original.edges);
-
-    platform::SIMULATED_WORK_AREA.set(None);
+    let restored = WorkArea {
+        edges: edges(gallery::monitor_work_area(hwnd)),
+        scale,
+    };
+    assert_eq!(restored.edges, original.edges);
+    WORK_AREA.set(None);
+    let reads = platform::NATIVE_WORK_AREA_READS.get();
     notify();
     until(Duration::from_secs(2), || {
-        is_anchored(&lower, &upper, original)
+        is_anchored(&lower, &upper, restored)
     })
     .await;
+    assert!(
+        platform::NATIVE_WORK_AREA_READS.get() > reads,
+        "work-area notification must requery GetMonitorInfoW"
+    );
     close_all();
 }
 

@@ -136,12 +136,12 @@ pub(super) async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>, newest_first: boo
     if newest_first {
         copies.reverse();
     }
-    let [first, second] = copies;
+    let [first, (remaining_popup, remaining_source, remaining_code)] = copies;
     copy_and_verify(first).await;
-    assert!(second.0.window().is_visible());
-    assert_eq!(second.1.closed(), None);
-    assert_eq!(second.0.get_otp(), second.2);
-    copy_and_verify(second).await;
+    assert!(remaining_popup.window().is_visible());
+    assert_eq!(remaining_source.closed(), None);
+    assert_eq!(remaining_popup.get_otp(), remaining_code);
+    copy_and_verify((remaining_popup, remaining_source, remaining_code)).await;
     WORK_AREA.set(None);
 }
 

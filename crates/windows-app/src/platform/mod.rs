@@ -10,8 +10,6 @@ mod tray;
 pub(crate) use clipboard::write_unicode_clipboard;
 pub(crate) use clipboard::{ClipboardError, read_unicode_clipboard};
 pub use instance::{ActivationListener, Instance};
-#[cfg(test)]
-pub(crate) use popup::SIMULATED_WORK_AREA;
 pub(crate) use popup::{
     fade_popup, new_popup, order_popup, popup_attributes, popup_bounds, popup_work_area,
     position_popup, prepare_popup, prepare_popup_exit, round_popup,
@@ -40,6 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 thread_local! {
     static ANIMATION_PREFERENCE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
     static LANGUAGE: Cell<Language> = const { Cell::new(Language::System) };
+    #[cfg(test)]
+    pub(crate) static NATIVE_WORK_AREA_READS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub fn set_animation_preference_override(enabled: Option<bool>) {
