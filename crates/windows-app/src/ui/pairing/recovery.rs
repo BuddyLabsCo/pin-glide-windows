@@ -41,41 +41,33 @@ pub(super) fn retry_startup() -> bool {
         .then(|| {
             view.operation
                 .registration()
-                .map(RegistrationStore::startup)
+                .map_or(ReceiverStartup::Unavailable, RegistrationStore::startup)
         })
-        .flatten()
     });
-    match startup {
-        None => return false,
-        Some(
-            startup @ (ReceiverStartup::PendingEnrollment { .. } | ReceiverStartup::Unavailable),
-        ) => {
+    let Some(startup) = startup else { return false };
+    match PairingStart::for_startup(startup) {
+        Some((
+            start @ (PairingStart::ResumePending | PairingStart::StartupUnavailable),
+            recovering,
+        )) => {
             PAIRING.with_borrow_mut(|pairing| {
                 let view = pairing.as_mut().unwrap();
-                let start = if let ReceiverStartup::PendingEnrollment {
-                    recovering_receiver,
-                } = startup
-                {
-                    view.window.set_recovering_receiver(recovering_receiver);
-                    PairingStart::ResumePending
-                } else {
-                    PairingStart::StartupUnavailable
-                };
+                view.window.set_recovering_receiver(recovering);
                 let next = (view.start)(super::super::notify_progress, start);
                 crate::application::retire(std::mem::replace(&mut view.operation, next));
                 view.render();
             });
         }
-        Some(startup) => {
+        next => {
             let view = PAIRING.take().unwrap();
             let chinese = view.window.get_chinese();
             let receiver = view.receiver().unwrap();
             let _ = view.window.hide();
             crate::application::retire(view.operation);
-            let result = if startup == ReceiverStartup::Registered {
+            let result = if let Some((start, _)) = next {
                 super::super::replace_registered(Some((receiver.start)(
                     super::super::notify_progress,
-                    PairingStart::Registered,
+                    start,
                 )));
                 super::super::show_registered(&receiver, chinese).map(drop)
             } else {

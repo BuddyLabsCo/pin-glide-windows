@@ -264,7 +264,7 @@ impl PairingAttempt {
         self.finish_registration(PairingOutcome::Failed)
     }
 
-    pub(crate) fn finish_registration(&self, outcome: PairingOutcome) -> PairingOutcome {
+    pub fn finish_registration(&self, outcome: PairingOutcome) -> PairingOutcome {
         match self
             .observer
             .publish(PairingStatus::Finished(outcome), None)

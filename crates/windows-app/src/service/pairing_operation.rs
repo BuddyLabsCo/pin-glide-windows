@@ -9,6 +9,7 @@ use receiver_core::{
     Command, Core, DeliveryObserver, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
+    registration::{ReceiverCredential, ReceiverStartup},
     service::{
         PairingAttempt,
         delivery::{DeliveryWorker, OriginalTarget},
@@ -54,14 +55,45 @@ pub struct PairingOperation {
     pub(crate) recovering_receiver: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum PairingStart {
+    PairOrResume,
     ResumePending,
     StartupUnavailable,
     Fresh,
     RecoverReceiver,
     Registered,
+    SavedReceiver(Result<Box<ReceiverCredential>, DeliveryStatus>),
     AddSender,
+}
+
+impl PairingStart {
+    fn resolve_open(self, store: Option<&RegistrationStore>) -> (Self, bool) {
+        if matches!(self, Self::PairOrResume)
+            && let Some(decision @ (Self::ResumePending | Self::StartupUnavailable, _)) =
+                Self::for_startup(
+                    store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup),
+                )
+        {
+            decision
+        } else {
+            (self, false)
+        }
+    }
+
+    pub(crate) fn for_startup(startup: ReceiverStartup) -> Option<(Self, bool)> {
+        Some(match startup {
+            ReceiverStartup::Registered(credential) => (Self::SavedReceiver(Ok(credential)), false),
+            ReceiverStartup::UnusableCredential(status) => {
+                (Self::SavedReceiver(Err(status)), false)
+            }
+            ReceiverStartup::PendingEnrollment {
+                recovering_receiver,
+            } => (Self::ResumePending, recovering_receiver),
+            ReceiverStartup::Unavailable => (Self::StartupUnavailable, false),
+            ReceiverStartup::Unregistered => return None,
+        })
+    }
 }
 
 type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
@@ -92,10 +124,14 @@ impl ProgressUpdates {
         }
     }
 
-    pub(super) fn registration_failed(&self, attempt: &PairingAttempt) {
-        let outcome = attempt.fail_registration();
-        if outcome == PairingOutcome::Canceled {
-            self.delivery_status(DeliveryStatus::Unregistered);
+    pub(super) fn registration_failed(&self, attempt: &PairingAttempt, outcome: PairingOutcome) {
+        let outcome = attempt.finish_registration(outcome);
+        match outcome {
+            PairingOutcome::Canceled => self.delivery_status(DeliveryStatus::Unregistered),
+            PairingOutcome::EnrollmentUnavailable => {
+                self.delivery_status(DeliveryStatus::RegistrationUnavailable)
+            }
+            _ => {}
         }
         self.publish(PairingProgress::Finished(outcome));
     }

@@ -5,7 +5,7 @@ use std::{
 };
 
 use receiver_core::{
-    Core, PairingStatus,
+    Core, DeliveryStatus, PairingStatus,
     pairing::{
         EnrollmentAction as Action, EnrollmentEvent as Event, EnrollmentPhase as Phase,
         PairingOutcome,
@@ -23,7 +23,7 @@ fn startup_distinguishes_absent_unreadable_pending_and_registered_storage() {
     let directory = tempfile::tempdir().unwrap();
     let core = Core::start(fixture::storage(&directory), true, || {}).unwrap();
     let store = core.registration();
-    assert_eq!(store.startup(), ReceiverStartup::Unregistered);
+    assert!(matches!(store.startup(), ReceiverStartup::Unregistered));
     assert!(matches!(
         core.resume_pending_enrollment(),
         Err(PairingOutcome::EnrollmentUnavailable)
@@ -32,7 +32,7 @@ fn startup_distinguishes_absent_unreadable_pending_and_registered_storage() {
     let path = store.path();
     let invalid = br#"{"version":99}"#;
     fs::write(path, invalid).unwrap();
-    assert_eq!(store.startup(), ReceiverStartup::Unavailable);
+    assert!(matches!(store.startup(), ReceiverStartup::Unavailable));
     assert!(matches!(
         core.resume_pending_enrollment(),
         Err(PairingOutcome::EnrollmentUnavailable)
@@ -46,23 +46,47 @@ fn startup_distinguishes_absent_unreadable_pending_and_registered_storage() {
     assert_eq!(fs::read(path).unwrap(), invalid);
     fs::remove_file(path).unwrap();
 
-    let pending = save_pending_attempt(store, true);
-    assert_eq!(pending, path);
-    assert_eq!(
+    save_pending_attempt(store, true);
+    let legacy = fs::read(path).unwrap();
+    assert!(matches!(
         store.startup(),
         ReceiverStartup::PendingEnrollment {
             recovering_receiver: false
         }
-    );
+    ));
     let (attempt, enrollment) = core.resume_pending_enrollment().unwrap();
     assert_eq!(enrollment.operation_id, "operation");
     drop(attempt);
+    assert_eq!(fs::read(path).unwrap(), legacy);
     store.finish_enrollment("operation", false).unwrap();
-    assert_eq!(store.startup(), ReceiverStartup::Registered);
-    assert_eq!(
-        store.receiver_credential().unwrap().receiver_id(),
-        "receiver"
-    );
+    let ReceiverStartup::Registered(credential) = store.startup() else {
+        panic!("startup lost the committed Receiver");
+    };
+    assert_eq!(credential.receiver_id(), "receiver");
+}
+
+#[test]
+fn startup_reports_why_a_saved_receiver_cannot_receive() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = RegistrationStore::from_storage(fixture::storage(&directory));
+    for (flags, expected) in [
+        (json!({}), DeliveryStatus::MissingCredential),
+        (json!({"receiver_revoked": true}), DeliveryStatus::Revoked),
+        (
+            json!({"receiver_credential_rejected": true}),
+            DeliveryStatus::Credential,
+        ),
+    ] {
+        let mut stored = json!({"version": 6, "receiver_id": "receiver", "active_pairings": {}});
+        stored
+            .as_object_mut()
+            .unwrap()
+            .extend(flags.as_object().unwrap().clone());
+        fs::write(store.path(), stored.to_string()).unwrap();
+        assert!(
+            matches!(store.startup(), ReceiverStartup::UnusableCredential(status) if status == expected)
+        );
+    }
 }
 
 #[test]

@@ -16,11 +16,14 @@ before releasing the runtime. The host waits for accepted cleanup intents.
 Registered reception and pending enrollment start before Slint initialization.
 Core checks pending enrollment and committed registration for both visible and
 tray startup. A pending operation takes precedence over committed registration.
-With no pending operation, Windows starts the existing Delivery adapter for a
-saved registration or shows Welcome on a visible launch when storage is empty.
+With no pending operation, Core passes the usable saved credential to the
+Delivery adapter. It reports missing, rejected or revoked credentials so
+Windows can offer explicit recovery or replacement. A visible launch with
+empty storage opens Welcome.
 Unreadable storage, or an enrollment that disappears before resume can load it,
 produces a retryable result without starting a Service session or changing
-either registration record. Retry checks storage again and resumes the saved
+either registration record. The same rule applies when the pre-redemption
+check rereads either record. Retry checks storage again and resumes the saved
 operation when available. First use, QR refresh after a terminal pairing
 result, replacement and recovery are explicit actions.
 During a backend outage the native tray loop updates readiness, discards

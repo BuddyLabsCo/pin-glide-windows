@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use receiver_core::registration::{
-    ReceiverStartup, RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
+    RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
 };
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
@@ -38,21 +38,17 @@ pub(crate) fn start_receiver() -> bool {
     let Ok(store) = current_registration() else {
         return false;
     };
-    let (start, recovering) = match store.startup() {
-        ReceiverStartup::Registered => (PairingStart::Registered, false),
-        ReceiverStartup::PendingEnrollment {
-            recovering_receiver,
-        } => (PairingStart::ResumePending, recovering_receiver),
-        ReceiverStartup::Unavailable => (PairingStart::StartupUnavailable, false),
-        ReceiverStartup::Unregistered => return false,
+    let Some((start, recovering)) = PairingStart::for_startup(store.startup()) else {
+        return false;
     };
+    let show_enrollment = !matches!(start, PairingStart::SavedReceiver(_));
     let mut operation = crate::application::start_operation(start);
     if let Some(operation) = &mut operation {
         operation.recovering_receiver = recovering;
     }
     replace_registered(operation);
     update_delivery_status();
-    !matches!(start, PairingStart::Registered)
+    show_enrollment
 }
 
 type StartPairing = Rc<dyn Fn(fn(), PairingStart) -> PairingOperation>;

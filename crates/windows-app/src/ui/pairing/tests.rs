@@ -317,20 +317,15 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
         let explicit = tempfile::tempdir().unwrap();
         let (listener, service) = crate::fixture::listen();
         let path = crate::registration_fixture::issued(explicit.path(), &listener);
-        let pairing = super::create_view(
-            false,
-            std::rc::Rc::new(move |notify, start| {
-                let service = service.clone();
-                PairingOperation::start_with_registration(
-                    move || Some(service),
-                    notify,
-                    path.clone(),
-                    start,
-                )
-            }),
-            true,
-            super::PairingStart::ResumePending,
-        )
+        let pairing = ui::open_pairing(false, move |notify, start| {
+            let service = service.clone();
+            PairingOperation::start_with_registration(
+                move || Some(service),
+                notify,
+                path.clone(),
+                start,
+            )
+        })
         .unwrap();
         let tls = crate::fixture::acceptor();
         let _delivery = accept_delivery(accept(&tls, &listener));

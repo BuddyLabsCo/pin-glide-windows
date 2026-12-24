@@ -3,14 +3,14 @@ use std::{
     io::{BufReader, ErrorKind},
     os::windows::fs::OpenOptionsExt,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     time::{Duration, SystemTime},
 };
 
-use receiver_core::{Command, Core, PairingStatus, Storage, registration::ReceiverStartup};
+use receiver_core::{Command, Core, Event, PairingStatus, registration::ReceiverStartup};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 use windows_app::service::{
@@ -18,6 +18,9 @@ use windows_app::service::{
 };
 
 use super::{dpapi, fixture::*, support::wait_for};
+
+#[path = "../../../receiver-core/tests/support/storage.rs"]
+mod test_storage;
 
 fn previous_registration() -> String {
     json!({
@@ -30,18 +33,18 @@ fn previous_registration() -> String {
     .to_string()
 }
 
+fn block_reads(path: &std::path::Path) -> fs::File {
+    fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
 #[test]
 fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
     let directory = tempfile::tempdir().unwrap();
-    let storage = Storage {
-        directory: directory.path().into(),
-        protect: |bytes| Ok(bytes.iter().map(|byte| !byte).collect()),
-        unprotect: |bytes| {
-            Ok(zeroize::Zeroizing::new(
-                bytes.iter().map(|byte| !byte).collect(),
-            ))
-        },
-    };
+    let storage = test_storage::storage(&directory);
     let protect = |bytes: &[u8]| (storage.protect)(bytes).unwrap();
     let path = directory.path().join("registration.json");
     let prior = json!({
@@ -67,19 +70,41 @@ fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
     .to_string();
     let pending = path.with_extension("pending.json");
     fs::write(&pending, &staged).unwrap();
-    let core = Arc::new(Core::start(storage, true, || {}).unwrap());
-    assert_eq!(
+    let running = Arc::new(OnceLock::<Weak<Core>>::new());
+    let lock_next_save = Arc::new(AtomicBool::new(false));
+    let locked_pending = Arc::new(Mutex::new(None));
+    let core = Arc::new(
+        Core::start(storage, true, {
+            let running = running.clone();
+            let lock_next_save = lock_next_save.clone();
+            let locked_pending = locked_pending.clone();
+            let pending = pending.clone();
+            move || {
+                let Some(core) = running.get().and_then(Weak::upgrade) else {
+                    return;
+                };
+                while let Some(event) = core.next_event() {
+                    // The worker publishes Checking before its pre-redemption save.
+                    if matches!(event, Event::Refresh)
+                        && core.snapshot().pairing == Some(PairingStatus::Registering)
+                        && lock_next_save.swap(false, Ordering::SeqCst)
+                    {
+                        *locked_pending.lock().unwrap() = Some(block_reads(&pending));
+                    }
+                }
+            }
+        })
+        .unwrap(),
+    );
+    assert!(running.set(Arc::downgrade(&core)).is_ok());
+    while core.next_event().is_some() {}
+    assert!(matches!(
         core.registration().startup(),
         ReceiverStartup::PendingEnrollment {
             recovering_receiver: false
         }
-    );
+    ));
 
-    let blocked = fs::OpenOptions::new()
-        .write(true)
-        .share_mode(0)
-        .open(&pending)
-        .unwrap();
     let resume = || {
         let service = service.clone();
         PairingOperation::start_on(
@@ -110,10 +135,17 @@ fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
         failed.shutdown();
         no_connection();
     };
-    assert_retryable();
-    drop(blocked);
-    assert_eq!(fs::read(&path).unwrap(), prior.as_bytes());
-    assert_eq!(fs::read(&pending).unwrap(), staged.as_bytes());
+    for locked in [&path, &pending] {
+        let blocked = block_reads(locked);
+        assert!(matches!(
+            core.registration().startup(),
+            ReceiverStartup::Unavailable
+        ));
+        assert_retryable();
+        drop(blocked);
+        assert_eq!(fs::read(&path).unwrap(), prior.as_bytes());
+        assert_eq!(fs::read(&pending).unwrap(), staged.as_bytes());
+    }
 
     let parked = pending.with_extension("parked");
     assert!(matches!(
@@ -125,6 +157,18 @@ fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
     assert!(!pending.exists());
     assert_eq!(fs::read(&path).unwrap(), prior.as_bytes());
     fs::rename(&parked, &pending).unwrap();
+
+    lock_next_save.store(true, Ordering::SeqCst);
+    assert_retryable();
+    drop(
+        locked_pending
+            .lock()
+            .unwrap()
+            .take()
+            .expect("pre-redemption lock was not acquired"),
+    );
+    assert_eq!(fs::read(&path).unwrap(), prior.as_bytes());
+    assert_eq!(fs::read(&pending).unwrap(), staged.as_bytes());
 
     let retry = resume();
     let tls = acceptor();
@@ -147,6 +191,49 @@ fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
     );
     assert!(!pending.exists());
     retry.shutdown();
+    assert_peer_left(&mut delivery);
+}
+
+#[test]
+fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = test_storage::storage(&directory);
+    let protect = storage.protect;
+    let core = Arc::new(Core::start(storage, true, || {}).unwrap());
+    let path = core.registration().path();
+    let saved = json!({
+        "version": 4, "receiver_id": "receiver-1", "active_pairings": {
+            "pairing-1": {"sender_id": "sender-1", "protected_key": protect(&[8; 32]).unwrap(), "name": "Phone"}
+        },
+        "protected_receiver_token": protect(RECEIVER_TOKEN.as_bytes()).unwrap()
+    }).to_string();
+    fs::write(path, &saved).unwrap();
+    let ReceiverStartup::Registered(credential) = core.registration().startup() else {
+        panic!("Core did not load the saved credential");
+    };
+    let blocked = block_reads(path);
+    let (listener, service) = listen();
+    listener.set_nonblocking(true).unwrap();
+    let operation = PairingOperation::start_on(
+        &core,
+        || Some(0),
+        move || Some(service),
+        PairingStart::SavedReceiver(Ok(credential)),
+    );
+    wait_for(
+        || operation.delivery_status() == DeliveryStatus::Disconnected,
+        "the saved Receiver did not wait for readable registration",
+    );
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
+    drop(blocked);
+
+    let mut delivery = accept_delivery(accept(&acceptor(), &listener));
+    wait_for(
+        || operation.delivery_status() == DeliveryStatus::Ready,
+        "the saved Receiver did not reconnect after reading became possible",
+    );
+    assert_eq!(fs::read(path).unwrap(), saved.as_bytes());
+    operation.shutdown();
     assert_peer_left(&mut delivery);
 }
 

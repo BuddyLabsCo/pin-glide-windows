@@ -53,7 +53,7 @@ impl Core {
         &self,
     ) -> Result<(PairingAttempt, Enrollment), PairingOutcome> {
         let attempt = self.resume_registration().ok_or(PairingOutcome::Canceled)?;
-        match self.registration().enrollment() {
+        match self.registration().resumable_enrollment() {
             Ok(Some(pending)) => Ok((attempt, pending)),
             _ => Err(attempt.finish_registration(PairingOutcome::EnrollmentUnavailable)),
         }
