@@ -81,7 +81,7 @@ export function dependencyIssues(metadata) {
       } else if (pkg.name === "receiver-core") {
         if (dependency.source?.startsWith("registry+") &&
             (coreDependencies.has(dependency.name) || (dependency.kind === "dev" && dependency.name === "quircs"))) continue;
-      } else if (dependency.source && !isGenerated) {
+      } else if (dependency.source && !(pkg.name === "windows-app" && isGenerated)) {
         continue;
       }
       issues.push(`${pkg.name}: forbidden dependency ${dependency.name}`);

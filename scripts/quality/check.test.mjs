@@ -60,9 +60,10 @@ function dependencyFixture() {
   })));
   const app = makePackage("windows-app", "crates/windows-app", [coreEdge]);
   const generated = generatedPackages.map(([name, directory]) => makePackage(name, directory, []));
+  const http = generated.find(({ name }) => name === "pin-glide-http");
   const packages = [core, app, ...generated];
   const metadata = { workspace_members: packages.map(({ id }) => id), workspace_root: workspace, packages };
-  return { core, app, generated, metadata };
+  return { core, app, coreEdge, http, metadata };
 }
 
 test("dependency policy accepts Windows to Core and both approved Core to generated paths", () => {
@@ -103,8 +104,16 @@ for (const [name, directory] of generatedPackages) {
   }
 }
 
+test("dependency policy accepts registry and Git dependencies between generated packages", () => {
+  for (const source of ["registry+fixture", "git+https://example.invalid/client"]) {
+    const { http, metadata } = dependencyFixture();
+    http.dependencies.push({ name: "pin-glide-wss", source });
+    assert.deepEqual(dependencyIssues(metadata), [], source);
+  }
+});
+
 test("dependency policy preserves Core restrictions and rejects reverse workspace edges", () => {
-  const { core, app, generated, metadata } = dependencyFixture();
+  const { core, coreEdge, http, metadata } = dependencyFixture();
   const slintEdge = {
     name: "slint",
     source: "registry+fixture",
@@ -119,7 +128,7 @@ test("dependency policy preserves Core restrictions and rejects reverse workspac
     { name: "quircs", source: "registry+fixture" },
     { name: "windows-app", path: resolve(metadata.workspace_root, "crates/windows-app") },
   );
-  generated[0].dependencies.push(app.dependencies[0]);
+  http.dependencies.push(coreEdge);
   assert.deepEqual(dependencyIssues(metadata), [
     "receiver-core: forbidden dependency slint",
     "receiver-core: forbidden dependency windows-sys",
