@@ -40,10 +40,13 @@ pub struct Original {
     pub body: String,
 }
 
+#[derive(Clone)]
 pub struct ReceivedSms {
     pub original: Original,
     pub sender_name: String,
     pub source: PopupSource,
+    pub display_epoch: Option<u64>,
+    pub otp: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,9 +144,11 @@ impl Original {
             closed: Arc::new(watch::Sender::new(None)),
         };
         ReceivedSms {
+            display_epoch: self.arrival.unlocked_epoch,
             original: self,
             sender_name,
             source,
+            otp: String::new(),
         }
     }
 }
@@ -185,6 +190,7 @@ pub struct Inbox {
     removed: HashSet<String>,
     revoked: bool,
     authority_changes: Option<watch::Sender<()>>,
+    pub(crate) unlock_popup: Option<ReceivedSms>,
 }
 
 #[derive(Deserialize)]
@@ -219,7 +225,7 @@ impl Inbox {
         )
     }
 
-    pub fn record_code(&mut self, original: &Original, code: &str) {
+    pub fn record_code(&mut self, original: &Original, code: &str) -> bool {
         let order = (original.source_time, original.arrival.order);
         if !code.is_empty()
             && self.accepts(&original.pairing_id)
@@ -227,7 +233,9 @@ impl Inbox {
         {
             self.latest_order = Some(order);
             self.latest = Some((original.pairing_id.clone(), Zeroizing::new(code.to_owned())));
+            return true;
         }
+        false
     }
 
     pub fn latest(&self) -> Option<&str> {
@@ -250,6 +258,13 @@ impl Inbox {
 
     pub fn remove_pairing(&mut self, pairing_id: String) {
         if self
+            .unlock_popup
+            .as_ref()
+            .is_some_and(|sms| sms.original.pairing_id == pairing_id)
+        {
+            self.unlock_popup = None;
+        }
+        if self
             .latest
             .as_ref()
             .is_some_and(|(id, _)| id == &pairing_id)
@@ -263,6 +278,7 @@ impl Inbox {
     }
 
     pub fn revoke(&mut self) {
+        self.unlock_popup = None;
         self.latest = None;
         self.latest_order = None;
         self.removed.clear();

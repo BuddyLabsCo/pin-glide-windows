@@ -17,9 +17,11 @@ use crate::{
 
 mod delivery_status;
 mod extraction;
+mod session;
 pub use delivery_status::{DeliveryObserver, DeliveryStatus, LatestOtp};
 #[cfg(any(test, feature = "test-support"))]
 pub use extraction::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
+pub(crate) use session::LockedDelivery;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingStatus {
@@ -47,6 +49,7 @@ struct State {
     snapshot: Snapshot,
     pending: VecDeque<Event>,
     popups: HashMap<u64, Weak<watch::Sender<Option<PopupClose>>>>,
+    session: session::Session,
     #[cfg(feature = "test-support")]
     popup_closes: HashMap<u64, usize>,
 }
@@ -116,12 +119,11 @@ impl Commands {
                 return Ok(());
             }
             Command::SessionLocked => {
-                for (_, target) in state.popups.drain() {
-                    if let Some(closed) = target.upgrade() {
-                        closed.send_replace(Some(PopupClose::Locked));
-                    }
-                }
-                state.pending.retain(Event::is_current);
+                self.apply_session(state, None);
+                return Ok(());
+            }
+            Command::SessionUnlocked { epoch } => {
+                self.apply_session(state, Some(epoch));
                 return Ok(());
             }
             Command::PopupClosed { order, reason } => {
@@ -360,6 +362,7 @@ impl Core {
                 snapshot,
                 pending: VecDeque::from([Event::State(snapshot)]),
                 popups: HashMap::new(),
+                session: session::Session::default(),
                 #[cfg(feature = "test-support")]
                 popup_closes: HashMap::new(),
             }),
@@ -391,7 +394,12 @@ impl Core {
     }
 
     pub fn set_extraction_enabled(&self, enabled: bool) -> io::Result<()> {
-        self.settings.set_enabled(enabled)
+        let result = self.settings.set_enabled(enabled);
+        if !enabled {
+            self.commands
+                .release_unlock_popup(self.commands.state.lock().unwrap());
+        }
+        result
     }
 
     pub fn set_model_source(&self, source: ModelSource) -> io::Result<()> {

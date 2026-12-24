@@ -114,7 +114,7 @@ impl Tray {
         let tray = Self { window };
         TRAY_WINDOW.set(window);
         SESSION.with_borrow_mut(|session| *session = Some(SessionNotifications::new(window)));
-        register_session(window);
+        update_session_monitor(window);
         register_icon(window)?;
         Ok(tray)
     }
@@ -287,18 +287,18 @@ fn set_tooltip(data: &mut NOTIFYICONDATAW, chinese: bool) {
     data.szTip[..tip.len()].copy_from_slice(&tip);
 }
 
-fn register_session(window: HWND) {
-    let registered = SESSION.with_borrow_mut(|session| {
+fn update_session_monitor(window: HWND) {
+    let ready = SESSION.with_borrow_mut(|session| {
         session
             .as_mut()
-            .is_some_and(SessionNotifications::register_session)
+            .is_some_and(SessionNotifications::register_and_reconcile)
     });
     #[expect(
         clippy::undocumented_unsafe_blocks,
         reason = "the retry timer belongs to the live tray HWND"
     )]
     unsafe {
-        if registered {
+        if ready {
             KillTimer(window, SESSION_RETRY);
         } else {
             SetTimer(window, SESSION_RETRY, 1000, None);
@@ -338,10 +338,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_HOTKEY => {
             if shortcut::triggered(wparam, lparam) {
-                let _outcome = super::unlocked_epoch().and_then(|epoch| {
-                    let code = crate::application::current_core()?.latest_otp()?;
-                    Some(super::clipboard::write_latest_otp(window, &code, epoch))
-                });
+                let _outcome = super::clipboard::copy_latest_otp(window);
                 #[cfg(debug_assertions)]
                 if let Some(directory) = crate::test_environment::directory() {
                     let _ = std::fs::write(
@@ -370,7 +367,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_TIMER if wparam == SESSION_RETRY => {
-            register_session(window);
+            update_session_monitor(window);
             0
         }
         WM_WTSSESSION_CHANGE if matches!(wparam as u32, WTS_SESSION_LOCK | WTS_SESSION_UNLOCK) => {

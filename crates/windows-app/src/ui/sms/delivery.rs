@@ -12,53 +12,64 @@ use super::{
     LayoutMotion, Popup, PopupClose, PopupSource, STACK, WorkArea, clear, dismiss, expiry, now,
 };
 
+#[derive(Clone, Copy)]
+struct PopupDisplay {
+    order: u64,
+    epoch: Option<u64>,
+}
+
 pub(crate) fn receive(message: ReceivedSms) {
     let _ = slint::invoke_from_event_loop(move || show_original(message));
 }
 
 pub(crate) fn show_original(message: ReceivedSms) {
-    let arrival = message.original.arrival;
+    let identity = PopupDisplay {
+        order: message.original.arrival.order,
+        epoch: message.display_epoch,
+    };
+    let order = identity.order;
     let source = message.source.clone();
-    STACK.with_borrow_mut(|stack| stack.displaying.insert(arrival.order, None));
+    STACK.with_borrow_mut(|stack| stack.displaying.insert(order, None));
     let display = async move {
         let result = show_sms_for_session(
-            message.original.into(),
+            Sms {
+                body: message.original.body,
+                otp: message.otp,
+            },
             message.sender_name,
             platform::chinese(),
-            arrival,
+            identity,
             Some(message.source),
         )
         .await;
-        let buffered =
-            STACK.with_borrow_mut(|stack| stack.displaying.remove(&arrival.order).flatten());
+        let buffered = STACK.with_borrow_mut(|stack| stack.displaying.remove(&order).flatten());
         let shown = result.as_ref().is_ok_and(Option::is_some);
         #[cfg(test)]
-        super::tests::DISPLAYS.with_borrow_mut(|results| results.insert(arrival.order, shown));
+        super::tests::DISPLAYS.with_borrow_mut(|results| results.insert(order, shown));
         if shown {
             if let Some(update) = buffered {
                 show_update(update);
             }
         } else if source.is_active() {
-            report_undisplayed(arrival);
+            report_undisplayed(identity);
         }
         result
     };
     if slint::spawn_local(display).is_err() {
-        STACK.with_borrow_mut(|stack| stack.displaying.remove(&arrival.order));
-        report_undisplayed(arrival);
+        STACK.with_borrow_mut(|stack| stack.displaying.remove(&order));
+        report_undisplayed(identity);
     }
 }
 
-fn report_undisplayed(arrival: Arrival) {
+fn report_undisplayed(identity: PopupDisplay) {
     if let Some(core) = crate::application::current_core() {
-        let reason = if !platform::without_ui() && platform::popup_epoch() != arrival.unlocked_epoch
-        {
+        let reason = if !platform::without_ui() && platform::popup_epoch() != identity.epoch {
             PopupClose::Locked
         } else {
             PopupClose::Evicted
         };
         let _ = core.commands.submit(receiver_core::Command::PopupClosed {
-            order: arrival.order,
+            order: identity.order,
             reason,
         });
     }
@@ -188,20 +199,30 @@ pub async fn show_sms(
     chinese: bool,
 ) -> Result<Option<SmsWindow>, PlatformError> {
     let arrival = Arrival::capture(platform::popup_epoch());
-    show_sms_for_session(sms, sender_name, chinese, arrival, None).await
+    show_sms_for_session(
+        sms,
+        sender_name,
+        chinese,
+        PopupDisplay {
+            order: arrival.order,
+            epoch: arrival.unlocked_epoch,
+        },
+        None,
+    )
+    .await
 }
 
 async fn show_sms_for_session(
     sms: Sms,
     sender_name: String,
     chinese: bool,
-    arrival: Arrival,
+    identity: PopupDisplay,
     source: Option<PopupSource>,
 ) -> Result<Option<SmsWindow>, PlatformError> {
-    let Some(epoch) = arrival.unlocked_epoch else {
+    let Some(epoch) = identity.epoch else {
         return Ok(None);
     };
-    let id = arrival.order;
+    let id = identity.order;
     let eligible = || eligible(epoch, source.as_ref());
     if !eligible() {
         return Ok(None);

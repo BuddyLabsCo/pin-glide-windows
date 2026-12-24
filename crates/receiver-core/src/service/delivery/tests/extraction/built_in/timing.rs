@@ -143,6 +143,77 @@ fn late_waiters_inherit_the_first_deadline_and_inference_gets_a_full_budget() {
 }
 
 #[test]
+fn locked_messages_share_acquisition_and_show_only_the_newest_code_on_unlock() {
+    let (_directory, core) = delivery_fixture::extraction_core();
+    let (inbox, mut calls) = setup_extraction(&core);
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    let (listener, origin) = tls::listen("localhost");
+    let mut service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (joined, second_waiting) = oneshot::channel();
+    let joined = Mutex::new(Some(joined));
+    service.model_acquisition_joined = Some(Arc::new(move || {
+        joined.lock().unwrap().take().unwrap().send(()).unwrap();
+    }));
+    let (release, released) = blocking::channel();
+    let server = thread::spawn(move || {
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+        released.recv_timeout(WRITE_LIMIT).unwrap();
+        respond(stream.get_mut(), "200 OK", &bundle("2099-01-01T00:00:00Z"));
+        listener
+    });
+    core.run(with_model_service(
+        &core,
+        &inbox,
+        Some(&service),
+        async |peer, _| {
+            core.commands.submit(Command::SessionLocked).unwrap();
+            let (first, second) = ("First AB07", "Second 0192");
+            send_delivery(peer, 1, first, false, false).await;
+            send_delivery(peer, 2, second, false, true).await;
+            timeout(WRITE_LIMIT, second_waiting).await.unwrap().unwrap();
+            release.send(()).unwrap();
+            let mut replies = collect_replies(&mut calls, [first, second]).await;
+
+            core.commands
+                .submit(Command::SessionUnlocked { epoch: 2 })
+                .unwrap();
+            replies
+                .remove(second)
+                .unwrap()
+                .send(Ok(Some("0192".into())))
+                .unwrap();
+            timeout(WRITE_LIMIT, async {
+                while core.latest_otp().as_ref().map(crate::LatestOtp::code) != Some("0192") {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(core.next_event().is_none());
+
+            replies
+                .remove(first)
+                .unwrap()
+                .send(Ok(Some("AB07".into())))
+                .unwrap();
+            let Event::Original(message) = next_sms_event(&core).await else {
+                panic!("expected the qualifying locked original");
+            };
+            assert_eq!(message.original.body, second);
+            assert_eq!(message.display_epoch, Some(2));
+            assert_eq!(message.otp, "0192");
+            assert!(core.next_event().is_none());
+            assert!(calls.try_recv().is_err());
+        },
+    ));
+    assert_idle(&server.join().unwrap());
+}
+
+#[test]
 fn stalled_protection_expires_before_publication_and_the_next_message_fetches_again() {
     let (directory, store) = delivery_fixture::extraction_store();
     let mut storage = store.storage().clone();

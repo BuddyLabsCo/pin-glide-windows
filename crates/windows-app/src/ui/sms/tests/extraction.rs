@@ -202,10 +202,7 @@ async fn display_after_delay(
     let before_display = Instant::now();
     application::dispatch();
     until(Duration::from_secs(2), visible).await;
-    (
-        TimedPopup::displayed(window(id), id, before_display),
-        source,
-    )
+    (TimedPopup::displayed(window(id), before_display), source)
 }
 
 async fn assert_expired(source: &PopupSource, popup: &TimedPopup, seconds: u64) {

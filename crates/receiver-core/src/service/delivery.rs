@@ -15,8 +15,9 @@ use super::{Service, SubscriptionError, websocket::Socket};
 use crate::{
     DeliveryStatus,
     delivery::{Arrival, usable_correlation},
+    process::{Commands, LockedDelivery},
     registration::{CredentialRejection, ReceiverCredential},
-    settings::{ExtractionSettings, SettingsStore},
+    settings::ExtractionSettings,
 };
 
 mod processing;
@@ -45,6 +46,7 @@ pub(super) struct IncomingDelivery {
     arrival: Arrival,
     hold_capacity: Option<OwnedSemaphorePermit>,
     extraction: Option<ExtractionSettings>,
+    locked: Option<LockedDelivery>,
 }
 
 pub struct QueuedDelivery {
@@ -73,7 +75,7 @@ pub struct DeliveryQueue {
     hold_capacity: Arc<Semaphore>,
     readiness: OnceLock<Readiness>,
     cancellation: OnceLock<DeliveryCancellation>,
-    settings: Option<Arc<SettingsStore>>,
+    commands: Option<Arc<Commands>>,
     reconciliation_jobs: Mutex<JoinSet<()>>,
     replay_cleanup: Arc<AtomicBool>,
 }
@@ -123,7 +125,7 @@ impl DeliveryQueue {
                 hold_capacity: Arc::new(Semaphore::new(MAX_HELD_DELIVERIES)),
                 readiness: OnceLock::new(),
                 cancellation: OnceLock::new(),
-                settings: None,
+                commands: None,
                 reconciliation_jobs: Mutex::new(JoinSet::new()),
                 replay_cleanup: Arc::default(),
             },
@@ -218,7 +220,7 @@ impl Default for DeliveryWorker {
 impl DeliveryWorker {
     fn start<F: Future<Output = ()> + 'static>(
         &self,
-        settings: Option<Arc<SettingsStore>>,
+        commands: Option<Arc<Commands>>,
         process: impl FnOnce(Deliveries, DeliveryCancellation) -> F + Send + 'static,
     ) -> &DeliveryQueue {
         let mut task = self.task.lock().unwrap();
@@ -227,7 +229,7 @@ impl DeliveryWorker {
             "one authentication worker per delivery operation"
         );
         let (mut queue, deliveries) = DeliveryQueue::channel();
-        queue.settings = settings;
+        queue.commands = commands;
         assert!(queue.cancellation.set(self.cancelled.clone()).is_ok());
         assert!(self.queue.set(queue).is_ok());
         let cancelled = self.cancelled.clone();

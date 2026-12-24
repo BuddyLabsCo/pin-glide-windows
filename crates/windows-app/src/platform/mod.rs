@@ -8,13 +8,17 @@ pub(crate) mod shortcut;
 mod tray;
 
 pub(crate) use clipboard::write_unicode_clipboard;
+#[cfg(test)]
+pub(crate) use clipboard::{CAPTURED_WRITES, copy_latest_otp};
 pub(crate) use clipboard::{ClipboardError, read_unicode_clipboard};
 pub use instance::{ActivationListener, Instance};
+#[cfg(test)]
+pub(crate) use popup::SESSION_QUERY_OVERRIDE;
 pub(crate) use popup::{
     fade_popup, new_popup, order_popup, popup_attributes, popup_bounds, popup_work_area,
     position_popup, prepare_popup, prepare_popup_exit, round_popup,
 };
-pub(crate) use session::{popup_epoch, unlocked_epoch};
+pub(crate) use session::{popup_epoch, synchronize_session, unlocked_epoch};
 pub(crate) use shell_metadata::configure_taskbar;
 pub use tray::Tray;
 pub(crate) use tray::{capture_shortcut, replace_shortcut, wake_fallback, without_ui};
