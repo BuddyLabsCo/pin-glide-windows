@@ -16,17 +16,16 @@ fn report(
         let result = scope.spawn(|| {
             let mut outcome = None;
             runtime::run(async {
-                outcome = Some(match claim.confirm(std::future::pending::<()>()).await {
-                    Ok(handoff) => {
-                        assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
-                        PairingOutcome::KeyConfirmed(if handoff.session.adding_sender() {
-                            SessionState::Completed
-                        } else {
-                            SessionState::CredentialReady
-                        })
-                    }
-                    Err(result) => result,
-                });
+                outcome = Some(
+                    match claim.confirm(std::future::pending::<()>(), |_| {}).await {
+                        Ok(Some(_)) => {
+                            assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
+                            PairingOutcome::KeyConfirmed(SessionState::CredentialReady)
+                        }
+                        Ok(None) => PairingOutcome::KeyConfirmed(SessionState::Completed),
+                        Err(result) => result,
+                    },
+                );
             });
             outcome.unwrap()
         });
@@ -227,7 +226,10 @@ fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
             let result = scope.spawn(|| {
                 runtime::run(async {
                     assert_eq!(
-                        claim.confirm(std::future::pending::<()>()).await.err(),
+                        claim
+                            .confirm(std::future::pending::<()>(), |_| {})
+                            .await
+                            .err(),
                         Some(PairingOutcome::Failed)
                     );
                 });
@@ -388,7 +390,10 @@ fn early_credential_ready_still_requires_a_valid_receiver_report() {
         let worker = scope.spawn(|| {
             runtime::run(async {
                 assert_eq!(
-                    claim.confirm(std::future::pending::<()>()).await.err(),
+                    claim
+                        .confirm(std::future::pending::<()>(), |_| {})
+                        .await
+                        .err(),
                     Some(PairingOutcome::Failed)
                 );
             });

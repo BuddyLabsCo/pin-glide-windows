@@ -20,7 +20,10 @@ fn replacing_an_in_flight_report_discards_the_staged_key() {
         let old = scope.spawn(|| {
             runtime::run(async {
                 assert_eq!(
-                    claim.confirm(std::future::pending::<()>()).await.err(),
+                    claim
+                        .confirm(std::future::pending::<()>(), |_| {})
+                        .await
+                        .err(),
                     Some(PairingOutcome::Canceled)
                 );
             });
@@ -59,7 +62,10 @@ fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
         let old = scope.spawn(|| {
             runtime::run(async {
                 assert_eq!(
-                    claim.confirm(std::future::pending::<()>()).await.err(),
+                    claim
+                        .confirm(std::future::pending::<()>(), |_| {})
+                        .await
+                        .err(),
                     Some(PairingOutcome::Canceled)
                 );
             });
@@ -284,7 +290,10 @@ fn a_claim_cannot_finish_after_expiry() {
     } = peer.claim(&core, &expiry.format(&Rfc3339).unwrap());
     runtime::run(async {
         assert_eq!(
-            claim.confirm(std::future::pending::<()>()).await.err(),
+            claim
+                .confirm(std::future::pending::<()>(), |_| {})
+                .await
+                .err(),
             Some(PairingOutcome::Expired)
         );
     });

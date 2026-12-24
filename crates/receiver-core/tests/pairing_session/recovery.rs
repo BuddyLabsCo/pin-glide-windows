@@ -37,7 +37,7 @@ fn recovery_reports_usable_local_keys_and_waits_for_both_participants() {
                         )
                         .await
                         .unwrap();
-                    result = Some(claim.confirm(std::future::pending::<()>()).await);
+                    result = Some(claim.confirm(std::future::pending::<()>(), |_| {}).await);
                 });
                 result.unwrap()
             });
@@ -104,8 +104,8 @@ fn recovery_reports_usable_local_keys_and_waits_for_both_participants() {
                 session["state"] = json!("credential_ready");
                 send_state(&mut events, &session);
             }
-            let handoff = worker.join().unwrap().unwrap();
-            assert_eq!(handoff.session.receiver_id, "receiver-1");
+            let (session, _) = worker.join().unwrap().unwrap().unwrap();
+            assert_eq!(session.receiver_id, "receiver-1");
             assert!(
                 !core
                     .registration()
@@ -142,7 +142,10 @@ fn recovery_rejects_a_reserved_pairing_id_on_both_channels() {
                         )
                         .await
                     {
-                        Ok(claim) => claim.confirm(std::future::pending::<()>()).await.err(),
+                        Ok(claim) => claim
+                            .confirm(std::future::pending::<()>(), |_| {})
+                            .await
+                            .err(),
                         Err(outcome) => Some(outcome),
                     };
                 });

@@ -115,10 +115,6 @@ impl Drop for PairingAttempt {
 }
 
 impl PairingAttempt {
-    pub fn fail_registration(&self) -> PairingOutcome {
-        self.finish_registration(PairingOutcome::Failed)
-    }
-
     pub fn finish_registration(&self, outcome: PairingOutcome) -> PairingOutcome {
         match self
             .observer
@@ -168,25 +164,27 @@ impl PairingAttempt {
 
     pub fn promote<T>(&self, commit: impl FnOnce() -> io::Result<T>) -> Result<T, PairingOutcome> {
         // Cancellation and replacement take the same lock. Release it before waking the host.
-        self.promote_with(commit, |_| {})
+        self.promote_with(PairingStatus::Registering, commit, |_| {})
     }
 
-    pub(super) fn promote_with<T>(
+    pub(crate) fn promote_with<T>(
         &self,
+        phase: PairingStatus,
         commit: impl FnOnce() -> io::Result<T>,
         report_committed: impl FnOnce(&T),
     ) -> Result<T, PairingOutcome> {
-        let (committed, wake) = self.promote_deferred(commit, report_committed)?;
+        let (committed, wake) = self.promote_deferred(phase, commit, report_committed)?;
         self.notify_commit(wake);
         Ok(committed)
     }
 
     pub(super) fn promote_deferred<T>(
         &self,
+        phase: PairingStatus,
         commit: impl FnOnce() -> io::Result<T>,
         report_committed: impl FnOnce(&T),
     ) -> Result<(T, bool), PairingOutcome> {
-        let mut state = self.current_for(PairingStatus::Registering)?;
+        let mut state = self.current_for(phase)?;
         let committed = commit().map_err(|_| PairingOutcome::Failed)?;
         report_committed(&committed);
         state.enrollment = None;

@@ -4,7 +4,7 @@ use reqwest::StatusCode;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::{
-    ClaimedPairing, CompletionError, PairingHandoff, SessionState,
+    ClaimedPairing, CompletionError, PairingAttempt, PairingSession, SessionState,
     pairing_events::{PairingEvent, PairingEvents},
     pairing_snapshot::{Claim, Snapshot},
     session::outcome,
@@ -16,16 +16,29 @@ use crate::{
 };
 
 impl ClaimedPairing {
-    /// Confirm the live claim and stage its protected key before handing it to enrollment.
+    /// Confirm the live claim. Complete Add Sender here and return a session only for enrollment.
     pub async fn confirm(
         mut self,
         mut stopping: impl Future + Unpin,
-    ) -> Result<PairingHandoff, PairingOutcome> {
+        added: impl FnOnce(&str),
+    ) -> Result<Option<(PairingSession, PairingAttempt)>, PairingOutcome> {
         let pending_add = self
             .session
             .adding_sender()
             .then(|| AddSenderGuard::new(&self.store, &self.session.session_id));
-        let (outcome, cancel) = tokio::select! {
+        let (outcome, cancel) = self
+            .await_reports(&mut stopping, pending_add.as_ref())
+            .await;
+        self.finish_confirmation(outcome, cancel, pending_add, added)
+            .await
+    }
+
+    async fn await_reports(
+        &mut self,
+        mut stopping: impl Future + Unpin,
+        pending_add: Option<&AddSenderGuard>,
+    ) -> (PairingOutcome, bool) {
+        tokio::select! {
             biased;
             _ = &mut stopping => (PairingOutcome::Canceled, true),
             reason = self.interrupted() => (reason, reason == PairingOutcome::Canceled),
@@ -36,7 +49,7 @@ impl ClaimedPairing {
                     _ = &mut stopping => (PairingOutcome::Canceled, true),
                     _ = self.cancelled() => (PairingOutcome::Canceled, true),
                     () = async {
-                        match &pending_add {
+                        match pending_add {
                             Some(add) => add.retired().await,
                             None => std::future::pending().await,
                         }
@@ -44,19 +57,60 @@ impl ClaimedPairing {
                     outcome = self.report_confirmation(retained) => (outcome, false),
                 },
             },
-        };
-        let store = self.store.clone();
-        let (handoff, result) = self.finish(outcome, pending_add);
-        if matches!(result, PairingOutcome::KeyConfirmed(_)) {
-            return Ok(handoff);
         }
-        let session = &handoff.session;
-        if session.adding_sender() {
+    }
+
+    async fn finish_confirmation(
+        mut self,
+        outcome: PairingOutcome,
+        cancel: bool,
+        pending_add: Option<AddSenderGuard>,
+        added: impl FnOnce(&str),
+    ) -> Result<Option<(PairingSession, PairingAttempt)>, PairingOutcome> {
+        self.session.cancel_on_drop = None;
+        let session = &self.session;
+        let store = &self.store;
+        let result = match outcome {
+            PairingOutcome::KeyConfirmed(_) if Instant::now() >= self.deadline => {
+                PairingOutcome::Expired
+            }
+            PairingOutcome::KeyConfirmed(state) if state != session.milestone() => {
+                PairingOutcome::Failed
+            }
+            PairingOutcome::KeyConfirmed(_) if pending_add.is_some() => {
+                match self.attempt.promote_with(
+                    PairingStatus::Confirming,
+                    || {
+                        store
+                            .finish_add_sender(&session.session_id, &session.receiver_id, true)?
+                            .ok_or(std::io::ErrorKind::InvalidData.into())
+                    },
+                    |id| added(id),
+                ) {
+                    Ok(_) => return Ok(None),
+                    Err(result) => result,
+                }
+            }
+            PairingOutcome::KeyConfirmed(_) => {
+                if self
+                    .attempt
+                    .observer
+                    .publish(PairingStatus::Registering, None)
+                    == Some(PairingStatus::Registering)
+                {
+                    return Ok(Some((self.session, self.attempt)));
+                }
+                PairingOutcome::Canceled
+            }
+            result => result,
+        };
+        if pending_add.is_some() {
             let _ = store.finish_add_sender(&session.session_id, &session.receiver_id, false);
         } else if !session.recovering_receiver() {
             let _ = store.discard_enrollment_key(&session.session_id);
         }
-        drop(handoff.pending_add);
+        drop(pending_add);
+        let result = self.attempt.finish_registration(result);
         if cancel
             || (result == PairingOutcome::Canceled && result != outcome)
             || matches!(

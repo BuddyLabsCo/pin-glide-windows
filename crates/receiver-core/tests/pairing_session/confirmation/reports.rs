@@ -164,7 +164,10 @@ fn verify_add_sender_retirement(remote_removal: bool) {
         let worker = scope.spawn(|| {
             runtime::run(async {
                 assert_eq!(
-                    claim.confirm(std::future::pending::<()>()).await.err(),
+                    claim
+                        .confirm(std::future::pending::<()>(), |_| {})
+                        .await
+                        .err(),
                     Some(PairingOutcome::Canceled)
                 );
             });

@@ -9,7 +9,7 @@ use super::{
 use crate::{
     process::reception::ReceptionAdmission,
     registration::ReceiverStartup,
-    service::{ClaimedPairing, PairingHandoff, PairingTarget, delivery::Reception},
+    service::{PairingTarget, delivery::Reception},
 };
 
 pub(super) async fn run(
@@ -291,27 +291,10 @@ async fn drive_pairing(
     if let Ok(pairing) = attempt
         .claim(store, service, target, &mut stopping, publish)
         .await
+        && let Ok(Some((session, attempt))) = pairing
+            .confirm(&mut stopping, |id| updates.committed(Some(id)))
+            .await
     {
-        finish_pairing(service, pairing, updates, work, stopping).await;
-    }
-}
-
-async fn finish_pairing(
-    service: &Service,
-    pairing: ClaimedPairing,
-    updates: &ProgressUpdates,
-    work: &PairingWork,
-    mut stopping: impl Future<Output = ()> + Unpin,
-) {
-    let Ok(PairingHandoff {
-        session,
-        attempt,
-        pending_add,
-    }) = pairing.confirm(&mut stopping).await
-    else {
-        return;
-    };
-    if !session.adding_sender() {
         finish_enrollment(
             service,
             work,
@@ -321,25 +304,5 @@ async fn finish_pairing(
             EnrollmentStart::Confirmed(&session),
         )
         .await;
-        return;
-    }
-    let store = &work.reception.registration;
-    let result = attempt.promote_with(
-        || {
-            store
-                .finish_add_sender(&session.session_id, &session.receiver_id, true)?
-                .ok_or(std::io::ErrorKind::InvalidData.into())
-        },
-        |pairing_id| updates.committed(Some(pairing_id)),
-    );
-    if result.is_ok() {
-        drop(pending_add);
-        return;
-    }
-    let _ = store.finish_add_sender(&session.session_id, &session.receiver_id, false);
-    let outcome = attempt.fail_registration();
-    drop(pending_add);
-    if outcome == PairingOutcome::Failed {
-        session.cancel().await;
     }
 }
