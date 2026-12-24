@@ -157,6 +157,7 @@ impl ConnectionLoop {
         queue: &DeliveryQueue,
     ) {
         let connection = {
+            let (_lifetime, current) = watch::channel(());
             let open = self.open(
                 false,
                 || credential.connect(service),
@@ -167,15 +168,14 @@ impl ConnectionLoop {
             let mut open = std::pin::pin!(open);
             tokio::select! {
                 biased;
-                snapshot = reconcile(service, credential, true) => {
+                snapshot = reconcile(service, credential, true, queue, host, current) => {
                     match snapshot {
                         Reconciliation::CredentialRejected => {
                             host.delivery_status(DeliveryStatus::Credential);
                             host.registration_changed();
                             return;
                         }
-                        Reconciliation::PairingsChanged => host.registration_changed(),
-                        Reconciliation::Unchanged => {}
+                        Reconciliation::Complete => {}
                     }
                     open.await
                 }

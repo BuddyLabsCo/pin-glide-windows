@@ -85,12 +85,15 @@ where
     async fn drive(&mut self, state: &mut impl Power) -> DeliveryStatus {
         let authenticate = &self.queue.send;
         let reconciliation = self.reconciliation;
+        let (lifetime, current) = tokio::sync::watch::channel(());
+        let mut lifetime = Some(lifetime);
+        let (queue, host) = (self.queue, self.updates);
         let mut reconciled = false;
         let mut snapshot = std::pin::pin!(async move {
             if let Some((service, credential)) = reconciliation {
-                reconcile(service, credential, false).await
+                reconcile(service, credential, false, queue, host, current).await
             } else {
-                Reconciliation::Unchanged
+                Reconciliation::Complete
             }
         });
         let mut readiness = self.queue.readiness.get().cloned();
@@ -157,7 +160,7 @@ where
                 event = timeout_at(deadline, self.next_event(capacity.is_some())) => event,
                 result = &mut snapshot, if !reconciled => {
                     reconciled = true;
-                    if !matches!(result, Reconciliation::Unchanged) {
+                    if matches!(result, Reconciliation::CredentialRejected) {
                         if self.probe.is_none() {
                             self.updates.delivery_status(self.queue.connected_status());
                         }
@@ -167,7 +170,12 @@ where
                 }
             };
             let result = match event {
-                Ok(SocketEvent::Incoming(frame)) => self.handle_frame(frame).await,
+                Ok(SocketEvent::Incoming(frame)) => {
+                    if matches!(&frame, Some(Ok(Message::Close(_)))) {
+                        lifetime.take();
+                    }
+                    self.handle_frame(frame).await
+                }
                 Ok(SocketEvent::Outgoing(result, incoming)) => {
                     if let Some(mut incoming) = incoming {
                         let (queue, capacity) = capacity.take().expect("Receipt requires capacity");

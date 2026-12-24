@@ -7,12 +7,14 @@ use super::{Cleanup, Registration, RegistrationStore};
 #[derive(PartialEq, Eq)]
 pub(crate) struct ModelAuthority(pub(super) Vec<u8>, pub(super) Vec<u8>);
 
+#[derive(Clone)]
 pub struct ReceiverCredential {
     receiver_id: String,
     pub(crate) token: Zeroizing<String>,
     saved: Option<SavedCredential>,
 }
 
+#[derive(Clone)]
 struct SavedCredential {
     store: RegistrationStore,
     protected: Vec<u8>,

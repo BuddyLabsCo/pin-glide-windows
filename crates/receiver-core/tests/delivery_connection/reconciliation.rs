@@ -2,6 +2,11 @@ use super::*;
 use receiver_core::registration::{PairingReference, PairingSenders, RegistrationStatus};
 use tokio::sync::oneshot;
 
+#[path = "../support/pairing_snapshot.rs"]
+mod pairing_snapshot;
+#[path = "reconciliation/regressions.rs"]
+mod regressions;
+
 const SURVIVOR: &str = r#"{"items":[{"pairingId":"fixture-pairing","senderId":"fixture-sender"}]}"#;
 const BOTH: &str = r#"{"items":[{"pairingId":"fixture-pairing","senderId":"fixture-sender"},{"pairingId":"removed-pairing","senderId":"removed-sender"}]}"#;
 const EMPTY: &str = r#"{"items":[]}"#;
@@ -96,17 +101,10 @@ fn respond(
 }
 
 fn query(listener: &std::net::TcpListener, tls: &native_tls::TlsAcceptor) -> impl Write + use<> {
-    let mut stream = BufReader::new(tls.accept(tls::accept_loopback(listener)).unwrap());
-    let (request, headers, body_sent) = socket::read_request_parts(&mut stream);
-    assert_eq!(request, "GET /v2/receiver/pairings HTTP/1.1\r\n");
-    assert!(headers.iter().any(|header| {
-        header.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization")
-                && value.trim() == format!("Bearer {FIXTURE_TOKEN}")
-        })
-    }));
-    assert!(body_sent.is_empty());
-    stream.into_inner()
+    pairing_snapshot::read_query(
+        tls.accept(tls::accept_loopback(listener)).unwrap(),
+        FIXTURE_TOKEN,
+    )
 }
 
 fn reply(mut stream: impl Write, status: &str, body: &str) -> std::io::Result<()> {

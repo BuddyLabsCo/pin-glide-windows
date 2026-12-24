@@ -1,4 +1,4 @@
-use std::{fs, io::BufReader, os::windows::fs::OpenOptionsExt, time::Instant};
+use std::{fs, io::BufReader, os::windows::fs::OpenOptionsExt, rc::Rc, time::Instant};
 
 use receiver_core::{PairingStatus, pairing::PairingOutcome};
 
@@ -12,44 +12,60 @@ fn authoritative_empty_pairings_leave_main_registered_and_the_tray_not_ready() {
         register(directory, "Former Sender");
         let (listener, service) = listen();
         let instance = platform::Instance::claim(true).unwrap().unwrap();
-        let (refreshed, refresh) = mpsc::channel();
+        let (visible, ready) = mpsc::channel();
         let server = thread::spawn(move || {
             let tls = acceptor();
-            let snapshot = json!({"items":[]});
-            let mut delivery = accept_delivery(respond_before_delivery(&tls, &listener, &snapshot));
-            write_response(
-                &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
-                "200 OK",
-                &snapshot,
-            );
-            refreshed.send(()).unwrap();
+            let initial = json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]});
+            let mut delivery = accept_delivery(respond_before_delivery(&tls, &listener, &initial));
+            let mut refresh = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
+            ready.recv_timeout(Duration::from_secs(8)).unwrap();
+            write_response(&mut refresh, "200 OK", &json!({"items":[]}));
             assert_peer_left(&mut delivery);
         });
+        let timer = slint::Timer::default();
+        let observed = Rc::new(std::cell::Cell::new(false));
         run_with_connection(
             instance,
             true,
             || {
-                let core = current_core().unwrap();
-                wait_for(
-                    || core.registration().snapshot().unwrap().pairings.is_empty(),
-                    "the authoritative empty snapshot never cleared the Sender",
-                );
-                refresh.recv_timeout(Duration::from_secs(5)).unwrap();
                 crate::startup_tests::select_test_backend()?;
-                slint::invoke_from_event_loop(|| {
-                    let main = ui::visible_main().unwrap();
-                    assert_eq!(main.get_sender_devices().row_count(), 0);
-                    assert!(!main.get_receiver_credential_missing());
-                    assert_ne!(platform::delivery_status(), DeliveryStatus::Ready);
-                    slint::quit_event_loop().unwrap();
-                })
-                .unwrap();
+                let observed = observed.clone();
+                let visible = visible.clone();
+                let started = std::cell::Cell::new(false);
+                let deadline = Instant::now() + Duration::from_secs(8);
+                timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(10),
+                    move || {
+                        if let Some(main) = ui::visible_main() {
+                            let rows = main.get_sender_devices().row_count();
+                            match (platform::delivery_status(), rows) {
+                                (DeliveryStatus::Ready, 1) if !started.replace(true) => {
+                                    visible.send(()).unwrap();
+                                }
+                                (DeliveryStatus::Unregistered, 0) if started.get() => {
+                                    assert!(!main.get_receiver_credential_missing());
+                                    observed.set(true);
+                                }
+                                _ => {}
+                            }
+                        }
+                        if observed.get() || Instant::now() >= deadline {
+                            slint::quit_event_loop().unwrap();
+                        }
+                    },
+                );
                 Ok(())
             },
             platform::Instance::listen,
             move || Some(service),
         )
         .unwrap();
+        timer.stop();
+        assert!(
+            observed.get(),
+            "Main and tray never reflected the empty snapshot"
+        );
         server.join().unwrap();
     });
 }

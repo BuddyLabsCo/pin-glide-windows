@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use super::{CreateError, PairingSession, Service, client_builder};
 
 #[path = "../../tests/support/socket.rs"]
-mod socket;
+pub(super) mod socket;
 #[path = "../../tests/support/tls.rs"]
-mod tls;
+pub(super) mod tls;
 use tls::TEST_CA;
 use tls::{accept_loopback, acceptor, listen};
 

@@ -25,6 +25,8 @@ use windows_app::service::Service;
 #[path = "../../../receiver-core/tests/support/request_stream.rs"]
 mod request_stream;
 use request_stream::RequestStream;
+#[path = "../../../receiver-core/tests/support/pairing_snapshot.rs"]
+mod pairing_snapshot;
 #[path = "../../../receiver-core/tests/support/socket.rs"]
 pub(crate) mod socket;
 use socket::accept_socket;
@@ -177,19 +179,10 @@ pub fn accept_pairing_snapshot(
     listener: &TcpListener,
     credential: &str,
 ) -> impl Write + use<> {
-    check_pairing_snapshot(
+    pairing_snapshot::read_query(
         accept_request(acceptor, listener, Duration::from_secs(5)),
         credential,
     )
-}
-
-fn check_pairing_snapshot(connection: Connection, credential: &str) -> Connection {
-    let mut stream = BufReader::new(connection);
-    let (request, headers, body) = read_request_parts(&mut stream);
-    assert_eq!(request, "GET /v2/receiver/pairings HTTP/1.1\r\n");
-    assert_bearer(&headers, credential);
-    assert!(body.is_empty());
-    stream.into_inner()
 }
 
 pub fn respond_before_delivery(
@@ -199,7 +192,7 @@ pub fn respond_before_delivery(
 ) -> Connection {
     let first = accept_request(tls, listener, Duration::from_secs(5));
     if first.is_pairing_snapshot() {
-        let mut http = check_pairing_snapshot(first, RECEIVER_TOKEN);
+        let mut http = pairing_snapshot::read_query(first, RECEIVER_TOKEN);
         write_response(&mut http, "200 OK", snapshot);
         accept_request(tls, listener, Duration::from_secs(5))
     } else {

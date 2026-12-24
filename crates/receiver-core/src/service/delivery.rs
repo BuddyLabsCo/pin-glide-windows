@@ -6,8 +6,8 @@ use std::{
 use pin_glide_wss::Receipt;
 use serde::Deserialize;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
-    task::JoinHandle,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    task::{JoinHandle, JoinSet},
 };
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
@@ -74,6 +74,7 @@ pub struct DeliveryQueue {
     readiness: OnceLock<Readiness>,
     cancellation: OnceLock<DeliveryCancellation>,
     settings: Option<Arc<SettingsStore>>,
+    reconciliation_jobs: Mutex<JoinSet<()>>,
 }
 
 #[derive(Clone)]
@@ -122,6 +123,7 @@ impl DeliveryQueue {
                 readiness: OnceLock::new(),
                 cancellation: OnceLock::new(),
                 settings: None,
+                reconciliation_jobs: Mutex::new(JoinSet::new()),
             },
             Deliveries(receive),
         )
@@ -157,12 +159,30 @@ impl DeliveryQueue {
             std::future::pending::<()>().await;
         }
     }
+
+    async fn reconciliation_job<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (send, receive) = oneshot::channel();
+        {
+            let mut jobs = self.reconciliation_jobs.lock().unwrap();
+            while jobs.try_join_next().is_some() {}
+            jobs.spawn_blocking(move || {
+                if !send.is_closed() {
+                    let _ = send.send(work());
+                }
+            });
+        }
+        receive.await.ok()
+    }
 }
 
 pub struct DeliveryWorker {
     queue: OnceLock<DeliveryQueue>,
     task: Mutex<Option<JoinHandle<()>>>,
     cancelled: DeliveryCancellation,
+    reconciliation_jobs: JoinSet<()>,
 }
 
 #[derive(Clone)]
@@ -188,6 +208,7 @@ impl Default for DeliveryWorker {
             queue: OnceLock::new(),
             task: Mutex::new(None),
             cancelled: DeliveryCancellation(watch::channel(false).0),
+            reconciliation_jobs: JoinSet::new(),
         }
     }
 }
@@ -224,7 +245,9 @@ impl DeliveryWorker {
     }
 
     pub async fn finish(&mut self, cancel: impl Future<Output = ()>) {
-        self.queue.take();
+        if let Some(queue) = self.queue.take() {
+            self.reconciliation_jobs = queue.reconciliation_jobs.into_inner().unwrap();
+        }
         if let Some(task) = self.task.get_mut().unwrap().as_mut() {
             // A denied reconnect may still have accepted deliveries to drain.
             tokio::select! {
@@ -236,6 +259,7 @@ impl DeliveryWorker {
             }
             self.task.get_mut().unwrap().take();
         }
+        self.reconciliation_jobs.shutdown().await;
     }
 }
 

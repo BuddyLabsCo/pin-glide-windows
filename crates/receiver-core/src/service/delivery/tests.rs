@@ -17,6 +17,7 @@ mod fixtures;
 mod policy_close;
 mod processing;
 mod readiness;
+mod reconciliation;
 
 #[tokio::test]
 async fn delivery_worker_joins_after_cancellation_with_an_open_queue() {

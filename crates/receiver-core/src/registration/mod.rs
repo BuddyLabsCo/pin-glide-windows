@@ -24,6 +24,7 @@ pub(crate) use diagnostics::ExtractionFailure;
 mod changes;
 mod cleanup;
 pub use cleanup::Cleanup;
+pub(crate) use cleanup::SnapshotUpdate;
 mod credential;
 pub use credential::ReceiverCredential;
 pub(crate) use credential::{CredentialRejection, ModelAuthority};
@@ -347,15 +348,20 @@ impl RegistrationStore {
     {
         let _writer = registration_writer()?;
         let mut next = self.read()?;
+        self.normalize_for_write(&mut next)?;
+        let value = change(&mut next)?;
+        replace_json(&self.path, &next)?;
+        after_commit(&next, &value);
+        Ok(value)
+    }
+
+    fn normalize_for_write(&self, next: &mut Registration) -> io::Result<()> {
         if next.enrollment.is_some() && next.checked_enrollment(&self.path)?.is_none() {
             next.enrollment = None;
             next.provisional_pairing = None;
         }
-        let value = change(&mut next)?;
         next.version = CURRENT_VERSION;
-        replace_json(&self.path, &next)?;
-        after_commit(&next, &value);
-        Ok(value)
+        Ok(())
     }
 
     fn read(&self) -> io::Result<Registration> {
