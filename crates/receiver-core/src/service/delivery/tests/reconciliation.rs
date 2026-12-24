@@ -5,7 +5,7 @@ use crate::{
     Core,
     registration::RegistrationStore,
     registration_fixture::{TOKEN, store_with},
-    service::tests::{socket, tls},
+    service::tests::tls,
 };
 use processing::StateHost;
 use tokio::sync::oneshot;
@@ -163,7 +163,7 @@ fn assert_only_survivor(store: &RegistrationStore) {
 #[cfg(windows)]
 #[test]
 fn an_immediate_upgrade_serves_delivery_while_a_startup_journal_delays_the_first_query() {
-    use crate::registration::Cleanup;
+    use crate::{registration::Cleanup, service::tests::socket};
     use std::{fs, io, os::windows::fs::OpenOptionsExt};
 
     let directory = tempfile::tempdir().unwrap();
