@@ -22,10 +22,10 @@ fn update(source: &PopupSource, state: ExtractionState) -> std::io::Result<()> {
     application::current_core()
         .unwrap()
         .commands
-        .submit(Command::PopupUpdate(PopupUpdate {
-            source: source.clone(),
+        .submit(Command::PopupUpdate(PopupUpdate::new(
+            source.clone(),
             state,
-        }))
+        )))
 }
 
 pub(super) async fn check_live_extraction(

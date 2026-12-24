@@ -23,7 +23,7 @@ impl Event {
     pub(super) fn is_current(&self) -> bool {
         match self {
             Self::Original(message) => message.source.is_active(),
-            Self::PopupUpdate(update) => update.source.is_active(),
+            Self::PopupUpdate(update) => update.is_current(),
             Self::State(_) | Self::Refresh => true,
         }
     }

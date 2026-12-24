@@ -10,6 +10,8 @@ use gallery::{Sample, samples};
 
 #[cfg(debug_assertions)]
 mod extraction;
+#[cfg(debug_assertions)]
+mod extraction_lifetime;
 #[path = "../../../tests/support/sms.rs"]
 mod gallery;
 #[cfg(debug_assertions)]

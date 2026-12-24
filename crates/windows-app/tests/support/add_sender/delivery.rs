@@ -383,10 +383,10 @@ fn after_promotion(
     if reconnect == Reconnect::Denied {
         let (old, spare) = original_sources.unwrap();
         let update = |source| {
-            Command::PopupUpdate(PopupUpdate {
+            Command::PopupUpdate(PopupUpdate::new(
                 source,
-                state: ExtractionState::Finished(Some("123456".into())),
-            })
+                ExtractionState::Finished(Some("123456".into())),
+            ))
         };
         assert_eq!(
             core.commands.submit(update(old)).unwrap_err().kind(),

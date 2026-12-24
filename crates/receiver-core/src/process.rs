@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     io,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
 use qrcode::QrCode;
@@ -16,7 +16,10 @@ use crate::{
 };
 
 mod delivery_status;
+mod extraction;
 pub use delivery_status::DeliveryObserver;
+#[cfg(any(test, feature = "test-support"))]
+pub use extraction::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingStatus {
@@ -58,7 +61,7 @@ struct State {
     qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
-    popups: HashMap<u64, Weak<OnceLock<PopupClose>>>,
+    popups: HashMap<u64, Weak<watch::Sender<Option<PopupClose>>>>,
     #[cfg(feature = "test-support")]
     popup_closes: HashMap<u64, usize>,
 }
@@ -94,7 +97,7 @@ pub struct PairingObserver {
 pub struct Core {
     runtime: tokio::runtime::Runtime,
     registration: RegistrationStore,
-    pub(crate) settings: SettingsStore,
+    pub(crate) settings: Arc<SettingsStore>,
     pub commands: Arc<Commands>,
 }
 
@@ -102,6 +105,8 @@ pub struct Commands {
     stopping: watch::Sender<bool>,
     state: Mutex<State>,
     wake: Box<dyn Fn() + Send + Sync>,
+    pub(crate) settings: Arc<SettingsStore>,
+    provider: Mutex<Option<Arc<dyn extraction::ExtractionProvider>>>,
 }
 
 impl Commands {
@@ -127,7 +132,7 @@ impl Commands {
             Command::SessionLocked => {
                 for (_, target) in state.popups.drain() {
                     if let Some(closed) = target.upgrade() {
-                        let _ = closed.set(PopupClose::Locked);
+                        closed.send_replace(Some(PopupClose::Locked));
                     }
                 }
                 state.pending.retain(Event::is_current);
@@ -143,7 +148,7 @@ impl Commands {
                     .remove(&order)
                     .and_then(|target| target.upgrade())
                 {
-                    let _ = target.set(reason);
+                    target.send_replace(Some(reason));
                 }
                 state.pending.retain(Event::is_current);
                 return Ok(());
@@ -157,26 +162,10 @@ impl Commands {
                 return Ok(());
             }
             Command::Received(message) => {
-                if !message.source.is_active() {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                if message.original.arrival.unlocked_epoch.is_none() {
-                    return Ok(());
-                }
-                let order = message.original.arrival.order;
-                if message.source.order() != order {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
-                if state.popups.contains_key(&order) {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-                state
-                    .popups
-                    .insert(order, Arc::downgrade(&message.source.closed));
-                Event::Original(message)
+                return self.enqueue_original(state, message, None).map(|_| ());
             }
             Command::PopupUpdate(update) => {
-                if !update.source.is_active()
+                if !update.is_current()
                     || !state
                         .popups
                         .get(&update.source.order())
@@ -375,6 +364,9 @@ impl Core {
             delivery,
             pairing: None,
         };
+        let settings = Arc::new(SettingsStore::open(
+            registration.storage().directory.join("core-settings.json"),
+        ));
         let commands = Arc::new(Commands {
             stopping: watch::channel(false).0,
             state: Mutex::new(State {
@@ -388,11 +380,11 @@ impl Core {
                 popup_closes: HashMap::new(),
             }),
             wake: Box::new(wake),
+            settings: settings.clone(),
+            provider: Mutex::default(),
         });
         registration.resume_cleanup();
         (commands.wake)();
-        let settings =
-            SettingsStore::open(registration.storage().directory.join("core-settings.json"));
         Ok(Self {
             runtime,
             registration,
@@ -421,7 +413,7 @@ impl Core {
         self.settings.set_source(source)
     }
 
-    pub fn extraction_cancellations(&self) -> watch::Receiver<()> {
+    pub fn extraction_cancellations(&self) -> watch::Receiver<u64> {
         self.settings.cancellations()
     }
 

@@ -5,13 +5,14 @@ use std::{
 
 use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness};
 use crate::{
-    Command, Commands, DeliveryStatus,
-    delivery::{Arrival, Envelope, Inbox, ReceivedSms},
+    Commands, DeliveryStatus,
+    delivery::{Envelope, Inbox, ReceivedSms},
     registration::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add},
+    settings::SettingsStore,
 };
 use pin_glide_wss::{Delivery, DeviceRevoked, PairingRemoved};
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinSet};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,20 +41,6 @@ pub fn hold_pending_delivery(
 pub enum OriginalTarget {
     Events(Arc<Commands>),
     Host(Arc<dyn Fn(ReceivedSms) + Send + Sync>),
-}
-
-impl OriginalTarget {
-    fn publish(&self, message: ReceivedSms) {
-        if message.original.arrival.unlocked_epoch.is_none() || !message.source.is_active() {
-            return;
-        }
-        match self {
-            Self::Events(commands) => {
-                let _ = commands.submit(Command::Received(message));
-            }
-            Self::Host(notify) => notify(message),
-        }
-    }
 }
 
 impl DeliveryWorker {
@@ -121,12 +108,23 @@ impl DeliveryWorker {
     ) -> &DeliveryQueue {
         let worker_store = store.clone();
         let worker_receiver = receiver_id.to_owned();
+        let settings = match &target {
+            OriginalTarget::Events(commands) => Some(commands.settings.clone()),
+            OriginalTarget::Host(_) => None,
+        };
         self.start_ordered(
             store,
             receiver_id,
-            move |arrival, sender, envelope, cancelled| {
-                let (original, sender_name) =
-                    worker_store.receive(&worker_receiver, sender, arrival, envelope, &inbox)?;
+            settings,
+            move |mut queued, sender, envelope, cancelled, tasks| {
+                let arrival = queued.arrival();
+                let (original, sender_name, authority) = worker_store.receive_authenticated(
+                    &worker_receiver,
+                    sender,
+                    arrival,
+                    envelope,
+                    &inbox,
+                )?;
                 if cancelled.is_cancelled() {
                     return Ok(());
                 }
@@ -137,7 +135,21 @@ impl DeliveryWorker {
                         .record_code(&original, code);
                 }
                 if !cancelled.is_cancelled() {
-                    target.publish(original.from_sender(sender_name, &inbox));
+                    let message = original.from_sender(sender_name, &inbox);
+                    match &target {
+                        OriginalTarget::Events(commands) => commands.receive_authenticated(
+                            message,
+                            &inbox,
+                            &worker_store,
+                            (&worker_receiver, sender, authority),
+                            (queued.incoming.extraction.take(), cancelled, tasks),
+                        ),
+                        OriginalTarget::Host(notify) => {
+                            if arrival.unlocked_epoch.is_some() && message.source.is_active() {
+                                notify(message);
+                            }
+                        }
+                    }
                 }
                 Ok(())
             },
@@ -148,11 +160,13 @@ impl DeliveryWorker {
         &self,
         store: &RegistrationStore,
         receiver_id: &str,
+        settings: Option<Arc<SettingsStore>>,
         process: impl Fn(
-            Arrival,
+            QueuedDelivery,
             &str,
             Envelope<'_>,
             &DeliveryCancellation,
+            &mut JoinSet<()>,
         ) -> Result<(), DeliveryRejection>
         + Send
         + 'static,
@@ -168,7 +182,7 @@ impl DeliveryWorker {
             requests: requests.clone(),
             status,
         };
-        let queue = self.start(move |mut receive, cancelled| async move {
+        let queue = self.start(settings, move |mut receive, cancelled| async move {
             // Keep the request channel open while draining accepted work after disconnect.
             let _requests = requests;
             let refresh = |changes: &mut watch::Receiver<u64>,
@@ -182,12 +196,14 @@ impl DeliveryWorker {
                 ));
             };
             let mut held = VecDeque::new();
+            let mut tasks = JoinSet::new();
             // A denied reconnect closes input, but a pending Sender can still be promoted.
             let mut drained = false;
             while !drained || !held.is_empty() {
                 let queued = tokio::select! {
                     biased;
                     _ = cancelled.cancelled() => break,
+                    _ = tasks.join_next(), if !tasks.is_empty() => continue,
                     _ = changes.changed(), if !drained => {
                         refresh(&mut changes, &mut requested);
                         None
@@ -209,7 +225,7 @@ impl DeliveryWorker {
                         }
                         let result = delivery.and_then(|delivery| {
                             process(
-                                queued.arrival(),
+                                queued,
                                 &delivery.sender_id,
                                 Envelope {
                                     pairing_id: &delivery.pairing_id,
@@ -218,6 +234,7 @@ impl DeliveryWorker {
                                     ciphertext: &delivery.ciphertext,
                                 },
                                 &cancelled,
+                                &mut tasks,
                             )
                         });
                         if cancelled.is_cancelled() {
@@ -264,6 +281,7 @@ impl DeliveryWorker {
                     Err(_) => process_one(queued, Err(DeliveryRejection::InvalidEnvelope)),
                 }
             }
+            while tasks.join_next().await.is_some() {}
         });
         assert!(queue.readiness.set(readiness).is_ok());
         queue
