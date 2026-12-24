@@ -16,7 +16,6 @@ mod built_in;
 mod races;
 
 type Peer = WebSocketStream<DuplexStream>;
-
 async fn with_delivery(
     core: &Core,
     inbox: &Arc<Mutex<Inbox>>,
@@ -25,13 +24,15 @@ async fn with_delivery(
     with_model_service(core, inbox, None, verify).await;
 }
 
-async fn with_model_service(
+use built_in::with_model_service;
+
+async fn model_delivery_worker(
     core: &Core,
     inbox: &Arc<Mutex<Inbox>>,
     service: Option<&crate::service::Service>,
     verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
-) {
-    let mut worker = DeliveryWorker::default();
+) -> DeliveryWorker {
+    let worker = DeliveryWorker::default();
     let credential = core.registration().receiver_credential().unwrap();
     let queue = worker.start_authenticated(
         core.registration(),
@@ -60,7 +61,7 @@ async fn with_model_service(
     .await
     .unwrap();
     drop(transport);
-    timeout(WRITE_LIMIT, worker.finish(async {})).await.unwrap();
+    worker
 }
 
 async fn next_sms_event(core: &Core) -> Event {

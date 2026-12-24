@@ -1,5 +1,5 @@
 use std::{
-    io::{self, BufReader, Read},
+    io::BufReader,
     path::Path,
     sync::{Arc, mpsc},
 };
@@ -87,15 +87,7 @@ fn with_desktop_delivery(
                 model_credentials::assert_request(&mut stream, fixture::RECEIVER_TOKEN);
                 if hold_response {
                     requested.send(()).unwrap();
-                    let result = stream.read(&mut [0]);
-                    assert!(
-                        matches!(result, Ok(0))
-                            || matches!(result,
-                                Err(error) if matches!(error.kind(),
-                                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted)
-                            ),
-                        "expected the held HTTP request to disconnect"
-                    );
+                    model_credentials::assert_disconnected(&mut stream);
                     closed.send(()).unwrap();
                 } else {
                     model_credentials::respond(
@@ -296,24 +288,13 @@ async fn pending(
     text: &'static str,
 ) -> (SmsWindow, oneshot::Sender<Result<Option<String>, ()>>) {
     send.send(text).unwrap();
-    let Call::BuiltIn {
-        original,
-        base_url,
-        model,
-        key,
-        reply,
-    } = expect_call(calls, "inference").await
-    else {
-        panic!("expected Built-in inference with Service credentials")
-    };
-    assert_eq!(original, text);
-    assert_eq!(
-        (base_url.as_str(), model.as_str(), key.as_str()),
+    let reply = expect_call(calls, "inference").await.expect_built_in(
+        text,
         (
             model_credentials::BASE_URL,
             model_credentials::MODEL,
-            model_credentials::KEY
-        )
+            model_credentials::KEY,
+        ),
     );
     (pending_popup(text).await, reply)
 }

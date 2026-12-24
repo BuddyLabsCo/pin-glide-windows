@@ -174,15 +174,19 @@ impl Commands {
             let mut canceled = work.settings.canceled.clone();
             let mut closed = work.source.closed.subscribe();
             let mut credential_revision = None;
-            let result = tokio::select! {
+            let (result, authorized) = tokio::select! {
                 biased;
-                _ = canceled.changed() => Ok(None),
-                () = work.delivery_cancelled.cancelled() => Ok(None),
+                _ = canceled.changed() => (Ok(None), false),
+                () = work.delivery_cancelled.cancelled() => (Ok(None), false),
                 _ = closed.wait_for(|reason| reason.is_some_and(PopupClose::cancels_extraction)) => return,
-                () = work.authority_lost(registration_changes, inbox_changes) => Ok(None),
-                result = work.extract(provider.as_deref(), &mut credential_revision) => result,
+                () = work.authority_lost(registration_changes, inbox_changes) => (Ok(None), false),
+                resolved = async {
+                    let result = work.extract(provider.as_deref(), &mut credential_revision).await;
+                    let authorized = !matches!(result, Ok(Some(_))) || work.has_registration().await;
+                    (result, authorized)
+                } => resolved,
             };
-            commands.finish_extraction(work, result, credential_revision);
+            commands.finish_extraction(work, result, credential_revision, authorized);
         });
     }
 
@@ -191,8 +195,8 @@ impl Commands {
         work: Work,
         result: Result<Option<String>, Failure>,
         credential_revision: Option<u64>,
+        authorized: bool,
     ) {
-        let authorized = matches!(result, Ok(None)) || work.has_registration();
         let mut state = self.state.lock().unwrap();
         let closed = work.source.closed();
         if *self.stopping.borrow() || closed.is_some_and(PopupClose::cancels_extraction) {
@@ -244,23 +248,40 @@ impl Commands {
 }
 
 impl Work {
-    fn has_registration(&self) -> bool {
-        self.store
-            .model_authority(
-                &self.receiver_id,
-                &self.original.pairing_id,
-                &self.sender_id,
-            )
-            .as_ref()
-            == Some(&self.authority)
+    async fn has_registration(&self) -> bool {
+        let Some(access) = &self.built_in else {
+            return self
+                .store
+                .model_authority(
+                    &self.receiver_id,
+                    &self.original.pairing_id,
+                    &self.sender_id,
+                )
+                .as_ref()
+                == Some(&self.authority);
+        };
+        let mut changes = self.store.watch_changes();
+        loop {
+            changes.borrow_and_update();
+            let store = self.store.clone();
+            let receiver = self.receiver_id.clone();
+            let pairing = self.original.pairing_id.clone();
+            let sender = self.sender_id.clone();
+            let Ok(authority) = access
+                .run_blocking(move || store.model_authority(&receiver, &pairing, &sender))
+                .await
+            else {
+                return false;
+            };
+            if !changes.has_changed().unwrap_or(false) {
+                return authority.as_ref() == Some(&self.authority);
+            }
+        }
     }
 
-    fn authorized(&self) -> bool {
-        self.source.is_paired() && self.has_registration()
-    }
-
-    fn can_continue(&self) -> bool {
-        self.authorized()
+    async fn can_continue(&self) -> bool {
+        self.has_registration().await
+            && self.source.is_paired()
             && !self
                 .source
                 .closed()
@@ -274,10 +295,13 @@ impl Work {
         mut registration: watch::Receiver<u64>,
         mut inbox: watch::Receiver<()>,
     ) {
-        while self.authorized() {
+        loop {
             tokio::select! {
                 _ = registration.changed() => {},
                 _ = inbox.changed() => {},
+            }
+            if !self.source.is_paired() || !self.has_registration().await {
+                return;
             }
         }
     }
@@ -293,18 +317,18 @@ impl Work {
                 self.extract_built_in(access, provider, credential_revision)
                     .await
             }
-            (ExtractionModel::BuiltIn, None, Some(provider)) if self.can_continue() => {
+            (ExtractionModel::BuiltIn, None, Some(provider)) if self.can_continue().await => {
                 let infer = timeout(STAGE_LIMIT, provider.acquire())
                     .await
                     .map_err(|_| Failure::AcquisitionTimedOut)?
                     .map_err(|()| Failure::AcquisitionFailed)?;
-                if !self.can_continue() {
+                if !self.can_continue().await {
                     return Ok(None);
                 }
                 infer_before_deadline(infer(body)).await
             }
             (ExtractionModel::Custom(model, protected_key), _, Some(provider))
-                if self.can_continue() =>
+                if self.can_continue().await =>
             {
                 let key = (self.store.storage().unprotect)(protected_key)
                     .map_err(|_| Failure::InferenceFailed)?;
@@ -312,7 +336,7 @@ impl Work {
                     .ok()
                     .filter(|key| !key.trim().is_empty())
                     .ok_or(Failure::InferenceFailed)?;
-                if !self.can_continue() {
+                if !self.can_continue().await {
                     return Ok(None);
                 }
                 infer_before_deadline(provider.infer_custom(model, key, body)).await
@@ -331,17 +355,26 @@ impl Work {
         let entry = if let Some(entry) = entry {
             entry
         } else {
-            if !self.can_continue() || !access.is_current(revision) {
-                return Ok(None);
-            }
             let deadline = Instant::now() + STAGE_LIMIT;
-            let entry = timeout_at(deadline, access.acquire(self.store.storage().protect))
-                .await
-                .map_err(|_| Failure::AcquisitionTimedOut)?
-                .map_err(|()| Failure::AcquisitionFailed)?;
-            if !self.can_continue() {
+            let entry = timeout_at(deadline, async {
+                if !self.can_continue().await || !access.is_current(revision) {
+                    return Ok(None);
+                }
+                let entry = access
+                    .acquire(self.store.storage().protect)
+                    .await
+                    .map_err(|()| Failure::AcquisitionFailed)?;
+                if entry.is_some() && self.can_continue().await {
+                    Ok(entry)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await
+            .map_err(|_| Failure::AcquisitionTimedOut)??;
+            let Some(entry) = entry else {
                 return Ok(None);
-            }
+            };
             let inbox = self.inbox.lock().unwrap();
             let consent = self.settings.canceled.borrow();
             if !inbox.accepts(&self.original.pairing_id)
@@ -369,7 +402,7 @@ impl Work {
             .ok()
             .and_then(|key| std::str::from_utf8(key).ok())
             .filter(|key| !key.trim().is_empty());
-        if !self.can_continue() || !access.usable_for_request(revision) {
+        if !self.can_continue().await || !access.usable_for_request(revision) {
             return Ok(None);
         }
         let Some(key) = key else {

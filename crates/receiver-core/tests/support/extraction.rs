@@ -23,6 +23,30 @@ pub enum Call {
     ),
 }
 
+impl Call {
+    pub fn expect_built_in(
+        self,
+        body: &str,
+        configuration: (&str, &str, &str),
+    ) -> oneshot::Sender<Result<Option<String>, ()>> {
+        let Self::BuiltIn {
+            original,
+            base_url,
+            model,
+            key,
+            reply,
+        } = self
+        else {
+            panic!("expected inference with acquired Built-in credentials");
+        };
+        assert_eq!(original, body);
+        assert_eq!(
+            (base_url.as_str(), model.as_str(), key.as_str()),
+            configuration
+        );
+        reply
+    }
+}
 struct Provider(mpsc::UnboundedSender<Call>);
 
 pub fn control(core: &Core) -> mpsc::UnboundedReceiver<Call> {

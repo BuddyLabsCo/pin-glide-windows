@@ -6,7 +6,11 @@ use std::{
 use pin_glide_http::models::{ModelConfiguration, ModelCredential, ModelProviderKey};
 use reqwest::{StatusCode, Url};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
-use tokio::{task::JoinSet, time::Instant};
+use tokio::{
+    sync::oneshot,
+    task::{AbortHandle, JoinSet},
+    time::Instant,
+};
 use zeroize::Zeroizing;
 
 use super::Service;
@@ -20,6 +24,15 @@ pub(crate) struct BuiltInAccess {
     service: Service,
     receiver: ReceiverCredential,
     cache: Mutex<Cache>,
+    blocking_jobs: Mutex<JoinSet<()>>,
+}
+
+struct AbortQueued(AbortHandle);
+
+impl Drop for AbortQueued {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Default)]
@@ -41,6 +54,7 @@ impl BuiltInAccess {
             service: service.clone(),
             receiver: receiver.clone(),
             cache: Mutex::default(),
+            blocking_jobs: Mutex::default(),
         }
     }
 
@@ -111,13 +125,37 @@ impl BuiltInAccess {
     pub(crate) async fn acquire(
         &self,
         protect: fn(&[u8]) -> io::Result<Vec<u8>>,
-    ) -> Result<Arc<Credential>, ()> {
-        let bundle = self.service.model_credential(&self.receiver).await?;
+    ) -> Result<Option<Arc<Credential>>, ()> {
+        let Some(mut bundle) = self.service.model_credential(&self.receiver).await? else {
+            return Ok(None);
+        };
+        let api_key = Zeroizing::new(std::mem::take(&mut bundle.credential.api_key));
         let now = self.now();
-        // Dropping acquisition aborts queued protection. Running host calls can only finish locally.
-        let mut protection = JoinSet::new();
-        protection.spawn_blocking(move || Credential::protect(bundle, protect, now).map(Arc::new));
-        protection.join_next().await.ok_or(())?.map_err(|_| ())?
+        self.run_blocking(move || {
+            Credential::protect(bundle, api_key, protect, now).map(|entry| Some(Arc::new(entry)))
+        })
+        .await?
+    }
+
+    pub(crate) async fn run_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, ()> {
+        let (send, receive) = oneshot::channel();
+        // The caller can cancel queued work while Delivery retains running jobs through shutdown.
+        let _abort = {
+            let mut jobs = self.blocking_jobs.lock().unwrap();
+            while jobs.try_join_next().is_some() {}
+            AbortQueued(jobs.spawn_blocking(move || {
+                let _ = send.send(work());
+            }))
+        };
+        receive.await.map_err(|_| ())
+    }
+
+    pub(crate) async fn join_blocking(&self) {
+        let mut jobs = std::mem::take(&mut *self.blocking_jobs.lock().unwrap());
+        jobs.shutdown().await;
     }
 }
 
@@ -131,14 +169,11 @@ impl Cache {
 impl Credential {
     fn protect(
         bundle: ModelCredential,
+        api_key: Zeroizing<String>,
         protect: fn(&[u8]) -> io::Result<Vec<u8>>,
         now: OffsetDateTime,
     ) -> Result<Self, ()> {
-        let ModelProviderKey {
-            api_key,
-            expires_at,
-        } = *bundle.credential;
-        let api_key = Zeroizing::new(api_key);
+        let ModelProviderKey { expires_at, .. } = *bundle.credential;
         let ModelConfiguration {
             base_url,
             model,
@@ -206,7 +241,10 @@ fn approved_base_url(value: &str) -> Option<String> {
 }
 
 impl Service {
-    async fn model_credential(&self, receiver: &ReceiverCredential) -> Result<ModelCredential, ()> {
+    async fn model_credential(
+        &self,
+        receiver: &ReceiverCredential,
+    ) -> Result<Option<ModelCredential>, ()> {
         let endpoint = format!("{}/v2/model/credentials", self.origin());
         let mut response = self
             .config
@@ -220,7 +258,7 @@ impl Service {
             StatusCode::OK => {}
             StatusCode::UNAUTHORIZED => {
                 receiver.reject();
-                return Err(());
+                return Ok(None);
             }
             _ => return Err(()),
         }
@@ -231,6 +269,33 @@ impl Service {
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| ())
+        serde_json::from_slice(&body).map(Some).map_err(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_protected_credential_cannot_publish_at_the_acquisition_deadline() {
+        let receiver = ReceiverCredential::new("receiver", "fixture-receiver").unwrap();
+        let service = Service::new("https://localhost").unwrap();
+        let access = BuiltInAccess::new(&service, &receiver);
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        let (revision, cached) = access.cached();
+        assert!(cached.is_none());
+        let entry = Arc::new(Credential {
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            model: "fixture-model".into(),
+            protected_key: Zeroizing::new(vec![1]),
+            expires_at: access.now() + Duration::minutes(10),
+        });
+        tokio::time::advance(std::time::Duration::from_secs(3)).await;
+        assert!(matches!(
+            access.publish(revision, entry, deadline),
+            Err(ExtractionFailure::AcquisitionTimedOut)
+        ));
+        assert!(access.cached().1.is_none());
     }
 }

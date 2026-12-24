@@ -1,5 +1,5 @@
 use std::{
-    io::{self, BufReader, Read},
+    io::{self, BufReader},
     sync::atomic::{AtomicU8, AtomicUsize, Ordering},
     thread,
 };
@@ -17,36 +17,34 @@ use crate::{
 };
 #[path = "../../../../../tests/support/model_credentials.rs"]
 mod model_credentials;
-use model_credentials::{BASE_URL, KEY, MODEL, bundle, respond};
+use model_credentials::{
+    BASE_URL, KEY, MODEL, bundle,
+    core::{REGIONAL, regional_bundle},
+    respond,
+};
 
 mod timing;
 
 const RECEIVER_TOKEN: &str = "fixture-receiver-secret";
-const REGIONAL_BASE_URL: &str = "https://test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
-const REGIONAL_MODEL: &str = "regional-model";
-const REGIONAL_KEY: &str = "other-temporary-key";
+
+pub(super) async fn with_model_service(
+    core: &Core,
+    inbox: &Arc<Mutex<Inbox>>,
+    service: Option<&Service>,
+    verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
+) {
+    let mut worker = model_delivery_worker(core, inbox, service, verify).await;
+    timeout(WRITE_LIMIT, worker.finish(async {})).await.unwrap();
+}
 
 async fn infer(
     calls: &mut mpsc::UnboundedReceiver<Call>,
     expected_body: &str,
     expected_configuration: (&str, &str, &str),
 ) -> oneshot::Sender<Result<Option<String>, ()>> {
-    let Call::BuiltIn {
-        original,
-        base_url,
-        model,
-        key,
-        reply,
-    } = call(calls).await
-    else {
-        panic!("expected inference with acquired Built-in credentials");
-    };
-    assert_eq!(original, expected_body);
-    assert_eq!(
-        (base_url.as_str(), model.as_str(), key.as_str()),
-        expected_configuration
-    );
-    reply
+    call(calls)
+        .await
+        .expect_built_in(expected_body, expected_configuration)
 }
 
 fn clock(second: u8) -> OffsetDateTime {
@@ -79,12 +77,11 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
         let mut stream = BufReader::new(stream);
         model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
         assert_eq!(SECOND.load(Ordering::Relaxed), 30);
-        let mut refreshed = bundle("2026-12-24T10:20:00Z");
-        refreshed["configuration"]["baseUrl"] =
-            json!("https://test.cn-beijing.maas.aliyuncs.com:443/compatible-mode/v1/");
-        refreshed["configuration"]["model"] = json!(REGIONAL_MODEL);
-        refreshed["credential"]["apiKey"] = json!(REGIONAL_KEY);
-        respond(stream.get_mut(), "200 OK", &refreshed);
+        respond(
+            stream.get_mut(),
+            "200 OK",
+            &regional_bundle("2026-12-24T10:20:00Z"),
+        );
         listener
     });
     core.run(with_model_service(
@@ -140,14 +137,10 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             SECOND.store(30, Ordering::Relaxed);
             let refreshed = original(&core, peer, 6, "Refreshed AB07", false, true).await;
             update(&core, &refreshed, ExtractionState::Pending).await;
-            infer(
-                &mut calls,
-                "Refreshed AB07",
-                (REGIONAL_BASE_URL, REGIONAL_MODEL, REGIONAL_KEY),
-            )
-            .await
-            .send(Ok(Some("AB07".into())))
-            .unwrap();
+            infer(&mut calls, "Refreshed AB07", REGIONAL)
+                .await
+                .send(Ok(Some("AB07".into())))
+                .unwrap();
             update(
                 &core,
                 &refreshed,
@@ -316,14 +309,7 @@ fn delayed_acquisition(revoke: bool) {
         let mut stream = BufReader::new(stream);
         model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
         requested.send(std::time::Instant::now()).unwrap();
-        let result = stream.read(&mut [0u8]);
-        assert!(
-            matches!(result, Ok(0))
-                || matches!(result, Err(error) if matches!(
-                    error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
-                )),
-            "expected the pending HTTP request to close"
-        );
+        model_credentials::assert_disconnected(&mut stream);
         disconnected.send(()).unwrap();
         listener
     });
@@ -347,19 +333,16 @@ fn delayed_acquisition(revoke: bool) {
                     ),
                     Err(DeliveryStatus::Revoked)
                 ));
-            } else {
-                update(&core, &source, ExtractionState::Finished(None)).await;
-                assert!(
-                    (Duration::from_secs(2)..Duration::from_secs(4)).contains(&started.elapsed())
-                );
-            }
-            if revoke {
                 timeout(Duration::from_secs(1), connection_closed)
                     .await
                     .unwrap()
                     .unwrap();
                 assert!(started.elapsed() < Duration::from_secs(3));
             } else {
+                update(&core, &source, ExtractionState::Finished(None)).await;
+                assert!(
+                    (Duration::from_secs(2)..Duration::from_secs(4)).contains(&started.elapsed())
+                );
                 connection_closed.await.unwrap();
             }
             assert!(calls.try_recv().is_err());
@@ -372,14 +355,7 @@ fn delayed_acquisition(revoke: bool) {
     assert_private(core, &directory);
 }
 
-const PRIVATE_MARKERS: [&str; 6] = [
-    KEY,
-    MODEL,
-    RECEIVER_TOKEN,
-    REGIONAL_KEY,
-    REGIONAL_MODEL,
-    BASE_URL,
-];
+const PRIVATE_MARKERS: [&str; 6] = [KEY, MODEL, RECEIVER_TOKEN, REGIONAL.2, REGIONAL.1, BASE_URL];
 
 fn assert_snapshot_private(core: &Core) {
     assert_public_text(&format!(

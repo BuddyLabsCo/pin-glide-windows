@@ -4,26 +4,95 @@ use super::*;
 
 #[test]
 fn stalled_protection_expires_before_publication_and_the_next_message_fetches_again() {
-    type Gate = (oneshot::Sender<()>, blocking::Receiver<()>);
-    static PROTECTION: Mutex<Option<Gate>> = Mutex::new(None);
     let (directory, store) = delivery_fixture::extraction_store();
     let mut storage = store.storage().clone();
-    let (started, adapter_started) = oneshot::channel();
-    let (release, unblocked) = blocking::channel();
-    *PROTECTION.lock().unwrap() = Some((started, unblocked));
-    storage.protect = |bytes| {
-        let gate = PROTECTION.lock().unwrap().take();
-        if let Some((started, unblocked)) = gate {
-            started.send(()).unwrap();
-            unblocked.recv_timeout(WRITE_LIMIT).unwrap();
-        }
-        assert_eq!(bytes, KEY.as_bytes());
-        Ok(bytes.iter().map(|byte| !byte).collect())
-    };
+    let (adapter_started, release) = model_credentials::core::gate_next();
+    storage.protect = model_credentials::core::protect;
     let core = Core::start_with_registration(RegistrationStore::from_storage(storage), true, || {})
         .unwrap();
     let mut calls = provider::control(&core);
     core.set_extraction_enabled(true).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let server = thread::spawn(move || {
+        let acceptor = tls::acceptor();
+        for _ in 0..2 {
+            let stream = acceptor.accept(tls::accept_loopback(&listener)).unwrap();
+            let mut stream = BufReader::new(stream);
+            model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+            respond(stream.get_mut(), "200 OK", &bundle("2099-01-01T00:00:00Z"));
+        }
+        listener
+    });
+    core.run(async {
+        let mut worker = model_delivery_worker(
+            &core,
+            &Default::default(),
+            Some(&service),
+            async |peer, _| {
+                let started = std::time::Instant::now();
+                let first = original(&core, peer, 1, "Stalled AB07", false, false).await;
+                update(&core, &first, ExtractionState::Pending).await;
+                adapter_started.await.unwrap();
+                timeout(
+                    Duration::from_secs(4),
+                    update(&core, &first, ExtractionState::Finished(None)),
+                )
+                .await
+                .unwrap();
+                assert!(started.elapsed() < Duration::from_secs(4));
+                assert!(calls.try_recv().is_err());
+                let second = original(&core, peer, 2, "Fresh AB07", false, false).await;
+                update(&core, &second, ExtractionState::Pending).await;
+                infer(&mut calls, "Fresh AB07", (BASE_URL, MODEL, KEY))
+                    .await
+                    .send(Ok(Some("AB07".into())))
+                    .unwrap();
+                update(
+                    &core,
+                    &second,
+                    ExtractionState::Finished(Some("AB07".into())),
+                )
+                .await;
+                assert!(calls.try_recv().is_err());
+            },
+        )
+        .await;
+        let finish = worker.finish(async {});
+        tokio::pin!(finish);
+        assert!(
+            timeout(Duration::from_millis(100), &mut finish)
+                .await
+                .is_err(),
+            "worker returned with an unfinished protection call"
+        );
+        release.send(()).unwrap();
+        timeout(WRITE_LIMIT, finish).await.unwrap();
+    });
+    let listener = server.join().unwrap();
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert!(
+        std::fs::read_to_string(directory.path().join("diagnostics.log"))
+            .unwrap()
+            .contains("ModelAcquisitionTimedOut")
+    );
+    assert_private(core, &directory);
+}
+
+#[test]
+fn blocked_post_protection_authority_read_clears_progress_before_it_returns() {
+    let (directory, mut store) = delivery_fixture::extraction_store();
+    let mut storage = store.storage().clone();
+    storage.protect = model_credentials::core::protect_then_gate_authority;
+    store = RegistrationStore::from_storage(storage);
+    let (entered, blocked) = oneshot::channel();
+    let (release, resume) = blocking::channel();
+    store.before_model_authority = Some(model_credentials::core::gate_post_protection_authority(
+        entered, resume,
+    ));
+    let core = Core::start_with_registration(store, true, || {}).unwrap();
+    core.set_extraction_enabled(true).unwrap();
+    let mut calls = provider::control(&core);
     let (listener, origin) = tls::listen("localhost");
     let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
     let server = thread::spawn(move || {
@@ -42,18 +111,17 @@ fn stalled_protection_expires_before_publication_and_the_next_message_fetches_ag
         Some(&service),
         async |peer, _| {
             let started = std::time::Instant::now();
-            let first = original(&core, peer, 1, "Stalled AB07", false, false).await;
+            let first = original(&core, peer, 1, "Checking AB07", false, false).await;
             update(&core, &first, ExtractionState::Pending).await;
-            adapter_started.await.unwrap();
-            timeout(
-                Duration::from_secs(4),
-                update(&core, &first, ExtractionState::Finished(None)),
-            )
-            .await
-            .unwrap();
+            timeout(Duration::from_secs(2), blocked)
+                .await
+                .unwrap()
+                .unwrap();
+            update(&core, &first, ExtractionState::Finished(None)).await;
             assert!(started.elapsed() < Duration::from_secs(4));
             assert!(calls.try_recv().is_err());
             release.send(()).unwrap();
+
             let second = original(&core, peer, 2, "Fresh AB07", false, false).await;
             update(&core, &second, ExtractionState::Pending).await;
             infer(&mut calls, "Fresh AB07", (BASE_URL, MODEL, KEY))
@@ -66,11 +134,10 @@ fn stalled_protection_expires_before_publication_and_the_next_message_fetches_ag
                 ExtractionState::Finished(Some("AB07".into())),
             )
             .await;
-            assert!(calls.try_recv().is_err());
         },
     ));
     let listener = server.join().unwrap();
-    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_idle_sync(&listener);
     assert!(
         std::fs::read_to_string(directory.path().join("diagnostics.log"))
             .unwrap()
@@ -169,5 +236,9 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
 
 async fn assert_idle(listener: &std::net::TcpListener) {
     tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_idle_sync(listener);
+}
+
+fn assert_idle_sync(listener: &std::net::TcpListener) {
     assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
 }

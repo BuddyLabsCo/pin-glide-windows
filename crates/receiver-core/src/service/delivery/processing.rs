@@ -335,6 +335,9 @@ impl DeliveryWorker {
                 }
             }
             while tasks.join_next().await.is_some() {}
+            if let Some(access) = &built_in {
+                access.join_blocking().await;
+            }
         });
         assert!(queue.readiness.set(readiness).is_ok());
         queue
