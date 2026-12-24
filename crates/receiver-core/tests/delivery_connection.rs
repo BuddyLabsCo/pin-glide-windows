@@ -29,6 +29,8 @@ mod lifecycle;
 mod platform;
 #[path = "delivery_connection/readiness.rs"]
 mod readiness;
+#[path = "delivery_connection/reconciliation.rs"]
+mod reconciliation;
 #[path = "support/socket.rs"]
 mod socket;
 #[path = "support/tls.rs"]

@@ -11,12 +11,15 @@ use tokio_tungstenite::tungstenite::{
 
 use super::{
     ConnectionLoss, DeliveryHost, DeliveryQueue, DeliveryStatus, EventHeader, HEARTBEAT_LIMIT,
-    IncomingDelivery, MAX_PENDING_DELIVERIES, Power, QueuedDelivery, WRITE_LIMIT, receipt,
+    IncomingDelivery, MAX_PENDING_DELIVERIES, Power, QueuedDelivery, ReceiverCredential, Service,
+    WRITE_LIMIT, receipt,
+    reconciliation::{Reconciliation, reconcile},
 };
 
 pub(super) struct Transport<'a, Socket> {
     socket: Socket,
     pub(super) credential: Option<crate::registration::CredentialRejection>,
+    pub(super) reconciliation: Option<(&'a Service, &'a ReceiverCredential)>,
     updates: &'a dyn DeliveryHost,
     queue: &'a DeliveryQueue,
     outbound: VecDeque<(Message, Option<IncomingDelivery>)>,
@@ -44,6 +47,7 @@ where
         Self {
             socket,
             credential: None,
+            reconciliation: None,
             updates,
             queue,
             outbound: VecDeque::new(),
@@ -80,6 +84,18 @@ where
 
     async fn drive(&mut self, state: &mut impl Power) -> DeliveryStatus {
         let authenticate = &self.queue.send;
+        let reconciliation = self.reconciliation;
+        let (lifetime, current) = tokio::sync::watch::channel(());
+        let mut lifetime = Some(lifetime);
+        let (queue, host) = (self.queue, self.updates);
+        let mut reconciled = false;
+        let mut snapshot = std::pin::pin!(async move {
+            if let Some((service, credential)) = reconciliation {
+                reconcile(service, credential, queue, host, current).await
+            } else {
+                Reconciliation::Complete
+            }
+        });
         let mut readiness = self.queue.readiness.get().cloned();
         self.updates.delivery_status(self.queue.refresh_readiness());
         let mut resumes = state.current().1;
@@ -142,9 +158,24 @@ where
                     continue;
                 }
                 event = timeout_at(deadline, self.next_event(capacity.is_some())) => event,
+                result = &mut snapshot, if !reconciled => {
+                    reconciled = true;
+                    if matches!(result, Reconciliation::CredentialRejected) {
+                        if self.probe.is_none() {
+                            self.updates.delivery_status(self.queue.connected_status());
+                        }
+                        self.updates.registration_changed();
+                    }
+                    continue;
+                }
             };
             let result = match event {
-                Ok(SocketEvent::Incoming(frame)) => self.handle_frame(frame).await,
+                Ok(SocketEvent::Incoming(frame)) => {
+                    if matches!(&frame, Some(Ok(Message::Close(_)))) {
+                        lifetime.take();
+                    }
+                    self.handle_frame(frame).await
+                }
                 Ok(SocketEvent::Outgoing(result, incoming)) => {
                     if let Some(mut incoming) = incoming {
                         let (queue, capacity) = capacity.take().expect("Receipt requires capacity");

@@ -142,10 +142,9 @@ async fn receive_registered(
     updates: &ProgressUpdates,
     credential: ReceiverCredential,
 ) {
-    let mut receiver = Reconnect::new(service, credential, updates);
-    if let Ok(connection) = receiver.open(false).await {
-        receiver.receive(store, connection).await;
-    }
+    Reconnect::new(service, credential, updates)
+        .receive_registered(store)
+        .await;
 }
 
 async fn drive_pairing(

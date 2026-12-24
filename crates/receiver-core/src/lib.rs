@@ -7,6 +7,9 @@ pub mod delivery;
 pub mod pairing;
 mod process;
 pub mod registration;
+#[cfg(test)]
+#[path = "../tests/support/registration_store.rs"]
+mod registration_fixture;
 pub mod service;
 mod settings;
 pub mod storage;

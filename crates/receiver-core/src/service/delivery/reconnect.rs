@@ -1,11 +1,14 @@
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until, timeout},
 };
 
-use super::{DeliveryConnection, DeliveryHost, DeliveryQueue, Power};
+use super::{
+    DeliveryConnection, DeliveryHost, DeliveryQueue, Power, ReceiverCredential, Service,
+    reconciliation::{Reconciliation, reconcile},
+};
 use crate::{DeliveryStatus, service::SubscriptionError};
 
 const BACKOFF: [u64; 6] = [1, 2, 4, 8, 16, 30];
@@ -137,13 +140,85 @@ impl ConnectionLoop {
 
     pub async fn receive<F: Future<Output = Result<DeliveryConnection, SubscriptionError>>>(
         &mut self,
-        mut connection: DeliveryConnection,
+        connection: DeliveryConnection,
         host: &impl DeliveryHost,
         queue: &DeliveryQueue,
         connect: impl Fn() -> F,
     ) {
+        self.receive_loop(connection, host, queue, connect, None)
+            .await;
+    }
+
+    pub async fn receive_registered(
+        &mut self,
+        service: &Service,
+        credential: &ReceiverCredential,
+        host: &impl DeliveryHost,
+        queue: &DeliveryQueue,
+    ) {
+        queue.replay_cleanup.store(true, Ordering::Release);
+        let connection = {
+            let (_lifetime, current) = watch::channel(());
+            let open = self.open(
+                false,
+                || credential.connect(service),
+                |status| {
+                    host.delivery_status(status);
+                },
+            );
+            let mut open = std::pin::pin!(open);
+            tokio::select! {
+                biased;
+                snapshot = reconcile(service, credential, queue, host, current) => {
+                    match snapshot {
+                        Reconciliation::CredentialRejected => {
+                            host.delivery_status(DeliveryStatus::Credential);
+                            host.registration_changed();
+                            return;
+                        }
+                        Reconciliation::Complete => {}
+                    }
+                    open.await
+                }
+                connection = &mut open => connection,
+            }
+        };
+        if let Ok(connection) = connection {
+            self.receive_authenticated(service, credential, connection, host, queue)
+                .await;
+        }
+    }
+
+    pub async fn receive_authenticated(
+        &mut self,
+        service: &Service,
+        credential: &ReceiverCredential,
+        connection: DeliveryConnection,
+        host: &impl DeliveryHost,
+        queue: &DeliveryQueue,
+    ) {
+        self.receive_loop(
+            connection,
+            host,
+            queue,
+            || credential.connect(service),
+            Some((service, credential)),
+        )
+        .await;
+    }
+
+    async fn receive_loop<F: Future<Output = Result<DeliveryConnection, SubscriptionError>>>(
+        &mut self,
+        mut connection: DeliveryConnection,
+        host: &impl DeliveryHost,
+        queue: &DeliveryQueue,
+        connect: impl Fn() -> F,
+        reconciliation: Option<(&Service, &ReceiverCredential)>,
+    ) {
         loop {
-            let loss = connection.run(host, &mut self.state, queue).await;
+            let loss = connection
+                .run_reconciling(host, &mut self.state, queue, reconciliation)
+                .await;
             host.delivery_status(loss.status);
             if matches!(
                 loss.status,
@@ -170,11 +245,7 @@ impl ConnectionLoop {
     }
 
     async fn delay(&mut self, previous: Connectivity) {
-        let base = BACKOFF[self.backoff];
-        self.backoff = (self.backoff + 1).min(BACKOFF.len() - 1);
-        let mut jitter = [128];
-        let _ = getrandom::fill(&mut jitter);
-        let wait = Duration::from_millis(base * (800 + u64::from(jitter[0]) * 400 / 255));
+        let wait = backoff_delay(&mut self.backoff);
         tokio::select! {
             _ = sleep_until(Instant::now() + wait) => {}
             _ = self.state.0.wait_for(|state| {
@@ -183,6 +254,14 @@ impl ConnectionLoop {
             }) => {}
         }
     }
+}
+
+pub(super) fn backoff_delay(attempt: &mut usize) -> Duration {
+    let base = BACKOFF[*attempt];
+    *attempt = (*attempt + 1).min(BACKOFF.len() - 1);
+    let mut jitter = [128];
+    let _ = getrandom::fill(&mut jitter);
+    Duration::from_millis(base * (800 + u64::from(jitter[0]) * 400 / 255))
 }
 
 fn upgrade_failure(error: &SubscriptionError, enrolling: bool) -> (DeliveryStatus, bool) {

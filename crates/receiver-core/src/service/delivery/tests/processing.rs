@@ -193,11 +193,11 @@ fn delivery_controls_reject_mismatched_identities_without_cancelling_or_removing
     assert_eq!(std::fs::read_to_string(store.path()).unwrap(), saved);
 }
 
-struct ControlHost<'a> {
-    core: &'a crate::Core,
-    worker: &'a DeliveryWorker,
-    senders: Arc<crate::registration::PairingSenders>,
-    inbox: Arc<Mutex<crate::delivery::Inbox>>,
+pub(super) struct ControlHost<'a> {
+    pub(super) core: &'a crate::Core,
+    pub(super) worker: &'a DeliveryWorker,
+    pub(super) senders: Arc<crate::registration::PairingSenders>,
+    pub(super) inbox: Arc<Mutex<crate::delivery::Inbox>>,
 }
 
 #[test]

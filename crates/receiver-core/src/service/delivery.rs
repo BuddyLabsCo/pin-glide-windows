@@ -1,13 +1,13 @@
 use std::{
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
     time::Duration,
 };
 
 use pin_glide_wss::Receipt;
 use serde::Deserialize;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
-    task::JoinHandle,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    task::{JoinHandle, JoinSet},
 };
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod processing;
+mod reconciliation;
 mod reconnect;
 #[cfg(test)]
 mod tests;
@@ -73,6 +74,8 @@ pub struct DeliveryQueue {
     readiness: OnceLock<Readiness>,
     cancellation: OnceLock<DeliveryCancellation>,
     settings: Option<Arc<SettingsStore>>,
+    reconciliation_jobs: Mutex<JoinSet<()>>,
+    replay_cleanup: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -121,6 +124,8 @@ impl DeliveryQueue {
                 readiness: OnceLock::new(),
                 cancellation: OnceLock::new(),
                 settings: None,
+                reconciliation_jobs: Mutex::new(JoinSet::new()),
+                replay_cleanup: Arc::default(),
             },
             Deliveries(receive),
         )
@@ -156,12 +161,30 @@ impl DeliveryQueue {
             std::future::pending::<()>().await;
         }
     }
+
+    async fn reconciliation_job<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (send, receive) = oneshot::channel();
+        {
+            let mut jobs = self.reconciliation_jobs.lock().unwrap();
+            while jobs.try_join_next().is_some() {}
+            jobs.spawn_blocking(move || {
+                if !send.is_closed() {
+                    let _ = send.send(work());
+                }
+            });
+        }
+        receive.await.ok()
+    }
 }
 
 pub struct DeliveryWorker {
     queue: OnceLock<DeliveryQueue>,
     task: Mutex<Option<JoinHandle<()>>>,
     cancelled: DeliveryCancellation,
+    reconciliation_jobs: JoinSet<()>,
 }
 
 #[derive(Clone)]
@@ -187,6 +210,7 @@ impl Default for DeliveryWorker {
             queue: OnceLock::new(),
             task: Mutex::new(None),
             cancelled: DeliveryCancellation(watch::channel(false).0),
+            reconciliation_jobs: JoinSet::new(),
         }
     }
 }
@@ -223,7 +247,9 @@ impl DeliveryWorker {
     }
 
     pub async fn finish(&mut self, cancel: impl Future<Output = ()>) {
-        self.queue.take();
+        if let Some(queue) = self.queue.take() {
+            self.reconciliation_jobs = queue.reconciliation_jobs.into_inner().unwrap();
+        }
         if let Some(task) = self.task.get_mut().unwrap().as_mut() {
             // A denied reconnect may still have accepted deliveries to drain.
             tokio::select! {
@@ -235,6 +261,7 @@ impl DeliveryWorker {
             }
             self.task.get_mut().unwrap().take();
         }
+        self.reconciliation_jobs.shutdown().await;
     }
 }
 
@@ -261,6 +288,7 @@ impl crate::Core {
 pub trait DeliveryHost {
     fn unlocked_epoch(&self) -> Option<u64>;
     fn delivery_status(&self, status: DeliveryStatus);
+    fn registration_changed(&self) {}
     fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus>;
     fn hold(&self, text: &str, sender_id: Option<&str>) -> bool;
 }
@@ -326,8 +354,19 @@ impl DeliveryConnection {
         power: &mut impl Power,
         queue: &DeliveryQueue,
     ) -> ConnectionLoss {
+        self.run_reconciling(host, power, queue, None).await
+    }
+
+    async fn run_reconciling(
+        self,
+        host: &impl DeliveryHost,
+        power: &mut impl Power,
+        queue: &DeliveryQueue,
+        reconciliation: Option<(&Service, &ReceiverCredential)>,
+    ) -> ConnectionLoss {
         let mut transport = Transport::new(self.socket, host, queue);
         transport.credential = self.credential;
+        transport.reconciliation = reconciliation;
         transport.run(power).await
     }
 }

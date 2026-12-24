@@ -14,8 +14,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Registration, RegistrationStore, registration_writer, remove_file_if_present, replace_json,
+    ProtectedPairing, ReceiverCredential, Registration, RegistrationStore, pending_add,
+    registration_writer, remove_file_if_present, replace_json,
 };
+use crate::storage::stage_json;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +34,12 @@ pub enum Cleanup {
         receiver_id: String,
         protected_token: Vec<u8>,
     },
+}
+
+pub(crate) enum SnapshotUpdate {
+    Applied,
+    Superseded,
+    Deferred,
 }
 
 #[derive(Default)]
@@ -126,17 +134,183 @@ impl RegistrationStore {
     pub fn record_cleanup(&self, event: Cleanup) {
         let mut queues = pending();
         let queue = queues.entry(self.path.clone()).or_default();
-        if !queue.events.contains(&event) {
-            queue.events.push(event);
-            self.cleanup_changed();
-            self.changed();
-        }
+        self.enqueue_cleanup(queue, &[event]);
         if queue.owners == 0 {
             // Delivery can accept a final control frame while the host is joining it.
             drop(queues);
             self.flush_cleanup_on_shutdown();
         } else {
             self.wake_cleanup(queue);
+        }
+    }
+
+    fn enqueue_cleanup(&self, queue: &mut Queue, events: &[Cleanup]) {
+        if merge(&mut queue.events, events) {
+            self.cleanup_changed();
+            self.changed();
+        }
+    }
+
+    pub(crate) fn replay_cleanup(&self) -> io::Result<()> {
+        if self.known_cleanup()?.is_empty() {
+            return Ok(());
+        }
+        self.flush_cleanup()
+    }
+
+    pub(crate) fn reconcile_pairings(
+        &self,
+        credential: &ReceiverCredential,
+        revision: u64,
+        remote: BTreeMap<String, String>,
+        current: impl Fn() -> bool,
+        notify: impl Fn(),
+    ) -> io::Result<SnapshotUpdate> {
+        let writer = registration_writer()?;
+        if !current() {
+            return Ok(SnapshotUpdate::Superseded);
+        }
+        let mut next = self.read()?;
+        if self.revision() != revision || !credential.authorizes(&next) {
+            return Ok(SnapshotUpdate::Superseded);
+        }
+
+        let receiver = credential.receiver_id();
+        let removed: Vec<_> = next
+            .active_pairings
+            .iter()
+            .filter(|(id, pairing)| remote.get(*id) != Some(&pairing.sender_id))
+            .map(|(id, pairing)| Cleanup::PairingRemoved {
+                receiver_id: receiver.to_owned(),
+                pairing_id: id.clone(),
+                sender_id: pairing.sender_id.clone(),
+            })
+            .collect();
+        let mut queues = pending();
+        if self.revision() != revision || !current() {
+            return Ok(SnapshotUpdate::Superseded);
+        }
+        if !removed.is_empty() {
+            let queue = queues.entry(self.path.clone()).or_default();
+            self.enqueue_cleanup(queue, &removed);
+            if queue.owners != 0 {
+                self.wake_cleanup(queue);
+            }
+        }
+        let revision = self.revision();
+        drop(queues);
+        if !removed.is_empty() {
+            for event in &removed {
+                event.apply(&mut next);
+            }
+            self.refresh_pairing_watch(
+                &next,
+                receiver,
+                removed.iter().filter_map(|event| match event {
+                    Cleanup::PairingRemoved { pairing_id, .. } => Some(pairing_id.as_str()),
+                    _ => None,
+                }),
+            );
+            notify();
+        }
+        drop(writer);
+        if !removed.is_empty() {
+            self.flush_unowned_cleanup();
+        }
+        self.save_repairs(remote, receiver, revision, current, notify)
+    }
+
+    fn save_repairs(
+        &self,
+        mut remote: BTreeMap<String, String>,
+        receiver: &str,
+        revision: u64,
+        current: impl Fn() -> bool,
+        notify: impl Fn(),
+    ) -> io::Result<SnapshotUpdate> {
+        let _writer = registration_writer()?;
+        if self.revision() != revision || !current() {
+            return Ok(SnapshotUpdate::Superseded);
+        }
+        let mut next = self.read()?;
+        remote.retain(|id, sender| {
+            next.active_pairings
+                .get(id)
+                .is_none_or(|pairing| &pairing.sender_id != sender)
+        });
+        if remote.is_empty() {
+            return Ok(SnapshotUpdate::Applied);
+        }
+        self.normalize_for_write(&mut next)?;
+        let mut outcome = SnapshotUpdate::Applied;
+        if let Some(pairing) = &next.provisional_pairing
+            && remote.contains_key(&pairing.pairing_id)
+        {
+            if next.enrollment.is_some()
+                || pending_add::current_pending_add(self)
+                    .is_some_and(|pending| pending.owns(pairing))
+            {
+                remote.remove(&pairing.pairing_id);
+                outcome = SnapshotUpdate::Deferred;
+            } else {
+                next.provisional_pairing = None;
+            }
+        }
+        if remote.is_empty() {
+            return Ok(outcome);
+        }
+        let accepted = self.accepted_cleanup();
+        if !accepted.is_empty() {
+            self.persist_cleanup_intent(&accepted)?;
+        }
+        for (id, sender_id) in remote {
+            let name = next.first_available_name();
+            next.active_pairings.insert(
+                id,
+                ProtectedPairing {
+                    sender_id,
+                    protected_key: Vec::new(),
+                    name: Some(name),
+                },
+            );
+        }
+        let stage = stage_json(&self.path, &next)?;
+        {
+            let _queues = pending();
+            if self.revision() != revision || !current() {
+                return Ok(SnapshotUpdate::Superseded);
+            }
+            // Later live cleanup intents overlay the replacement until they are persisted.
+        }
+        #[cfg(test)]
+        if let Some(pause) = &self.before_repair_persist {
+            pause();
+        }
+        stage.persist(&self.path).map_err(|error| error.error)?;
+        for event in self.accepted_cleanup() {
+            event.apply(&mut next);
+        }
+        self.refresh_pairing_watch(&next, receiver, None);
+        let superseded = {
+            let _queues = pending();
+            let superseded = self.revision() != revision;
+            self.changed();
+            superseded
+        };
+        notify();
+        Ok(if superseded {
+            SnapshotUpdate::Superseded
+        } else {
+            outcome
+        })
+    }
+
+    fn flush_unowned_cleanup(&self) {
+        if pending()
+            .get(&self.path)
+            .is_some_and(|queue| queue.owners == 0)
+        {
+            self.flush_cleanup_on_shutdown();
         }
     }
 
@@ -284,7 +458,7 @@ impl RegistrationStore {
             changed |= event.apply(&mut registration);
         }
         if changed {
-            registration.version = super::CURRENT_VERSION;
+            self.normalize_for_write(&mut registration)?;
             replace_json(&self.path, &registration)?;
         }
         if Self::read_file(&self.enrollment_path())?.enrollment_invalidated_by(&durable) {
@@ -319,34 +493,5 @@ fn merge(durable: &mut Vec<Cleanup>, entries: &[Cleanup]) -> bool {
     durable.len() != before
 }
 
-#[test]
-fn startup_handles_a_final_revocation_during_the_journal_check() {
-    use std::fs;
-
-    let directory = tempfile::tempdir().unwrap();
-    let store = RegistrationStore::from_storage(crate::Storage {
-        directory: directory.path().to_owned(),
-        protect: |_| unreachable!(),
-        unprotect: |_| unreachable!(),
-    });
-    fs::write(
-        store.path(),
-        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{}}"#,
-    ).unwrap();
-
-    store.attach_cleanup_owner(|| {
-        let saved = store.cleanup_path().exists();
-        // The previous delivery worker accepts its final frame after this filesystem read.
-        store.record_cleanup(Cleanup::Revoked {
-            receiver_id: "receiver".into(),
-        });
-        saved
-    });
-    store.stop_cleanup();
-
-    let saved: serde_json::Value =
-        serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
-    assert_eq!(saved["receiver_revoked"], true);
-    assert!(saved["protected_receiver_token"].is_null());
-    assert!(!store.cleanup_path().exists());
-}
+#[cfg(test)]
+mod tests;

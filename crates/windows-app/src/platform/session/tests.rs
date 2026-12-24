@@ -197,14 +197,11 @@ fn tray_reports_simulated_resume_recovery_while_logically_locked() {
         signal_tray(tray.window(), WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
         assert!(first.read().unwrap().is_ping());
         // Leave the probe unanswered; the test never performs a real power transition.
-        let mut second = accept_delivery(
-            acceptor()
-                .accept(tls::accept_loopback_with_timeout(
-                    &listener,
-                    Duration::from_secs(8),
-                ))
-                .unwrap(),
-        );
+        let mut second = accept_delivery(accept_with_timeout(
+            &acceptor(),
+            &listener,
+            Duration::from_secs(8),
+        ));
         wait_for_status(DeliveryStatus::Ready);
         assert!(logical_epoch().is_none());
         assert!(tooltip_updated(

@@ -66,6 +66,10 @@ impl RegistrationStore {
         self.changes.revision.subscribe()
     }
 
+    pub(super) fn revision(&self) -> u64 {
+        *self.changes.revision.borrow()
+    }
+
     pub(super) fn changed(&self) {
         self.changes
             .revision

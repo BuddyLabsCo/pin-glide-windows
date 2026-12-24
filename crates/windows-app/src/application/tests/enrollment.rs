@@ -1,8 +1,113 @@
-use std::{fs, io::BufReader, os::windows::fs::OpenOptionsExt, time::Instant};
+use std::{fs, io::BufReader, os::windows::fs::OpenOptionsExt, rc::Rc, time::Instant};
 
 use receiver_core::{PairingStatus, pairing::PairingOutcome};
 
 use super::*;
+
+#[test]
+fn authoritative_empty_pairings_leave_main_registered_and_the_tray_not_ready() {
+    main_reflects_snapshot(false);
+}
+
+#[test]
+fn main_removes_one_of_two_senders_while_the_tray_stays_ready() {
+    main_reflects_snapshot(true);
+}
+
+fn main_reflects_snapshot(keep_sender: bool) {
+    use slint::Model;
+
+    in_test_process(|directory| {
+        let path = register(directory, "First Sender");
+        let first = json!({"pairingId":"pairing-1","senderId":"sender-1"});
+        let mut items = vec![first.clone()];
+        if keep_sender {
+            let mut saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            saved["active_pairings"]["pairing-2"] = json!({
+                "sender_id":"sender-2", "name":"Second Sender",
+                "protected_key":saved["active_pairings"]["pairing-1"]["protected_key"]
+            });
+            fs::write(&path, saved.to_string()).unwrap();
+            items.push(json!({"pairingId":"pairing-2","senderId":"sender-2"}));
+        }
+        let before = items.len();
+        let after = usize::from(keep_sender);
+        let end_status = if keep_sender {
+            DeliveryStatus::Ready
+        } else {
+            DeliveryStatus::Unregistered
+        };
+        let initial = json!({"items":items});
+        let final_snapshot = json!({"items":if keep_sender { vec![first] } else { vec![] }});
+        let (listener, service) = listen();
+        let instance = platform::Instance::claim(true).unwrap().unwrap();
+        let (visible, ready) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let tls = acceptor();
+            let mut delivery = accept_delivery(respond_before_delivery(&tls, &listener, &initial));
+            let mut refresh = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
+            ready.recv_timeout(Duration::from_secs(8)).unwrap();
+            write_response(&mut refresh, "200 OK", &final_snapshot);
+            assert_peer_left(&mut delivery);
+        });
+        let timer = slint::Timer::default();
+        let observed = Rc::new(std::cell::Cell::new(false));
+        run_with_connection(
+            instance,
+            true,
+            || {
+                crate::startup_tests::select_test_backend()?;
+                let observed = observed.clone();
+                let visible = visible.clone();
+                let started = std::cell::Cell::new(false);
+                let deadline = Instant::now() + Duration::from_secs(8);
+                timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(10),
+                    move || {
+                        if let Some(main) = ui::visible_main() {
+                            let rows = main.get_sender_devices().row_count();
+                            match (platform::delivery_status(), rows) {
+                                (DeliveryStatus::Ready, count)
+                                    if count == before && !started.replace(true) =>
+                                {
+                                    visible.send(()).unwrap();
+                                }
+                                (status, count)
+                                    if status == end_status && count == after && started.get() =>
+                                {
+                                    assert!(!main.get_receiver_credential_missing());
+                                    if keep_sender {
+                                        assert_eq!(
+                                            main.get_sender_devices().row_data(0).unwrap().name,
+                                            "First Sender"
+                                        );
+                                    }
+                                    observed.set(true);
+                                }
+                                _ => {}
+                            }
+                        }
+                        if observed.get() || Instant::now() >= deadline {
+                            slint::quit_event_loop().unwrap();
+                        }
+                    },
+                );
+                Ok(())
+            },
+            platform::Instance::listen,
+            move || Some(service),
+        )
+        .unwrap();
+        timer.stop();
+        assert!(
+            observed.get(),
+            "Main and tray never reflected the final snapshot"
+        );
+        server.join().unwrap();
+    });
+}
 
 #[test]
 fn delayed_backend_attaches_the_rejected_receiver_to_main() {

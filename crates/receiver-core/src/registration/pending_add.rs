@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 use tokio::sync::watch;
 
-use super::{PairingReference, RegistrationStore};
+use super::{PairingReference, ProvisionalPairing, RegistrationStore};
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct PendingAdd {
@@ -97,6 +97,16 @@ pub(crate) fn remove_pending_add(
 }
 
 impl PendingAdd {
+    pub(super) fn owns(&self, pairing: &ProvisionalPairing) -> bool {
+        !self.removed
+            && self.session_id == pairing.session_id
+            && self.matches(
+                &pairing.receiver_id,
+                &pairing.sender_id,
+                &pairing.pairing_id,
+            )
+    }
+
     pub(crate) fn matches(&self, receiver_id: &str, sender_id: &str, pairing_id: &str) -> bool {
         self.receiver_id == receiver_id
             && self.sender_id == sender_id

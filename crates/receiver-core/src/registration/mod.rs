@@ -24,6 +24,7 @@ pub(crate) use diagnostics::ExtractionFailure;
 mod changes;
 mod cleanup;
 pub use cleanup::Cleanup;
+pub(crate) use cleanup::SnapshotUpdate;
 mod credential;
 pub use credential::ReceiverCredential;
 pub(crate) use credential::{CredentialRejection, ModelAuthority};
@@ -47,6 +48,10 @@ pub struct RegistrationStore {
     pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     pub(crate) before_model_authority: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) before_reconcile: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) before_repair_persist: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     pub(crate) extraction_diagnostic: Option<tokio::sync::mpsc::UnboundedSender<bool>>,
 }
@@ -154,6 +159,10 @@ impl RegistrationStore {
             before_parse: None,
             #[cfg(test)]
             before_model_authority: None,
+            #[cfg(test)]
+            before_reconcile: None,
+            #[cfg(test)]
+            before_repair_persist: None,
             #[cfg(test)]
             extraction_diagnostic: None,
             path,
@@ -323,9 +332,9 @@ impl RegistrationStore {
                 if let Some(receiver_id) = &committed.receiver_id {
                     self.refresh_pairing_watch(committed, receiver_id, Some(pairing_id));
                 }
+                self.changed();
             },
         )?;
-        self.changed();
         Ok(())
     }
 
@@ -347,15 +356,20 @@ impl RegistrationStore {
     {
         let _writer = registration_writer()?;
         let mut next = self.read()?;
+        self.normalize_for_write(&mut next)?;
+        let value = change(&mut next)?;
+        replace_json(&self.path, &next)?;
+        after_commit(&next, &value);
+        Ok(value)
+    }
+
+    fn normalize_for_write(&self, next: &mut Registration) -> io::Result<()> {
         if next.enrollment.is_some() && next.checked_enrollment(&self.path)?.is_none() {
             next.enrollment = None;
             next.provisional_pairing = None;
         }
-        let value = change(&mut next)?;
         next.version = CURRENT_VERSION;
-        replace_json(&self.path, &next)?;
-        after_commit(&next, &value);
-        Ok(value)
+        Ok(())
     }
 
     fn read(&self) -> io::Result<Registration> {

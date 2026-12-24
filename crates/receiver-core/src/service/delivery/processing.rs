@@ -62,32 +62,35 @@ impl DeliveryWorker {
                     return Err(DeliveryStatus::Protocol);
                 }
                 let senders = senders.ok_or(DeliveryStatus::Disconnected)?;
-                match senders.matches(&event.pairing_id, &event.sender_id) {
-                    Ok(Some(true)) => {}
+                let known = match senders.matches(&event.pairing_id, &event.sender_id) {
+                    Ok(Some(true)) => true,
                     Ok(Some(false)) => return Err(DeliveryStatus::Protocol),
-                    Ok(None)
-                        if pending_add::current_pending_add(store).is_some_and(|entry| {
-                            entry.matches(receiver_id, &event.sender_id, &event.pairing_id)
-                        }) => {}
-                    Ok(None) => return Ok(false),
+                    Ok(None) => pending_add::current_pending_add(store).is_some_and(|entry| {
+                        entry.matches(receiver_id, &event.sender_id, &event.pairing_id)
+                    }),
                     Err(_) => return Err(DeliveryStatus::Disconnected),
+                };
+                if known {
+                    inbox
+                        .lock()
+                        .map_err(|_| DeliveryStatus::Disconnected)?
+                        .remove_pairing(event.pairing_id.clone());
                 }
-                inbox
-                    .lock()
-                    .map_err(|_| DeliveryStatus::Disconnected)?
-                    .remove_pairing(event.pairing_id.clone());
+                // A snapshot may be staging this exact association before it becomes visible.
                 store.record_cleanup(Cleanup::PairingRemoved {
                     receiver_id: receiver_id.to_owned(),
                     pairing_id: event.pairing_id.clone(),
                     sender_id: event.sender_id.clone(),
                 });
-                pending_add::remove_pending_add(
-                    store,
-                    receiver_id,
-                    &event.sender_id,
-                    &event.pairing_id,
-                );
-                Ok(true)
+                if known {
+                    pending_add::remove_pending_add(
+                        store,
+                        receiver_id,
+                        &event.sender_id,
+                        &event.pairing_id,
+                    );
+                }
+                Ok(known)
             }
             "device_revoked" => {
                 let event: DeviceRevoked =

@@ -41,7 +41,7 @@ async fn expect_readiness(
     }
 }
 
-fn fixture_frame() -> Message {
+pub(super) fn fixture_frame() -> Message {
     let nonce = [5; 12];
     let ciphertext = Aes256Gcm::new((&[7; 32]).into())
         .encrypt(
