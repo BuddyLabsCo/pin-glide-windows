@@ -40,6 +40,8 @@ pub struct Service {
     config: Configuration,
     #[cfg(test)]
     pub(crate) model_clock: fn() -> OffsetDateTime,
+    #[cfg(test)]
+    pub(crate) model_acquisition_joined: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub struct PairingSession {
@@ -126,6 +128,8 @@ impl Service {
         Ok(Self {
             #[cfg(test)]
             model_clock: OffsetDateTime::now_utc,
+            #[cfg(test)]
+            model_acquisition_joined: None,
             config: Configuration {
                 base_path: origin.origin().ascii_serialization(),
                 client: builder

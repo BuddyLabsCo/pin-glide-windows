@@ -34,6 +34,8 @@ mod provider;
 use fixture::socket;
 use provider::Call;
 
+mod deadlines;
+
 fn with_desktop_delivery(
     hold_response: bool,
     verify: impl FnOnce(
@@ -121,12 +123,13 @@ fn with_desktop_delivery(
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn authenticated_extraction_follows_the_live_popup_lifetime() {
-    with_desktop_delivery(false, |_, _, service, send, _, _| {
+    with_desktop_delivery(false, |directory, _, service, send, _, _| {
         let _process = application::Process::start(Some(service)).unwrap();
         let core = application::current_core().unwrap();
         core.set_extraction_enabled(true).unwrap();
         let mut calls = provider::control(&core);
         let operation = application::start_operation(PairingStart::Registered).unwrap();
+        let settings_path = directory.join("settings.json");
         slint::spawn_local(async move {
             let (completed, reply) = pending(&send, &mut calls, "First AB07").await;
             reply.send(Ok(Some("AB07".into()))).unwrap();
@@ -172,6 +175,7 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
                 .unwrap();
             core.set_extraction_enabled(true).unwrap();
             check_growth_cancellation(&send, &mut calls).await;
+            deadlines::check_extraction_deadlines(&settings_path, &send, &mut calls).await;
             drop(send);
             slint::quit_event_loop().unwrap();
         })

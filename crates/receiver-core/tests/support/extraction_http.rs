@@ -1,7 +1,9 @@
 use std::{io, time::Duration};
 
 use receiver_core::{Core, ModelSource};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub(super) use super::reply_cases::reply;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -58,21 +60,9 @@ pub(super) async fn request(listener: &TcpListener, key: &str) -> (TcpStream, Va
     .expect("expected one direct request to the configured Custom provider")
 }
 
-pub(super) fn reply(content: &str) -> String {
-    json!({
-        "choices": [{"finish_reason": "stop", "message": {"content": content}}]
-    })
-    .to_string()
-}
-
-pub(super) fn response(status: &str, body: &str) -> String {
-    let size = body.len();
-    format!("HTTP/1.1 {status}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{body}")
-}
-
 pub(super) async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     stream
-        .write_all(response(status, body).as_bytes())
+        .write_all(super::reply_cases::response(status, body).as_bytes())
         .await
         .unwrap();
 }
@@ -89,14 +79,6 @@ pub(super) async fn send_allowing_disconnect(stream: &mut TcpStream, response: &
             "{error}"
         );
     }
-}
-
-pub(super) fn chunked_response(first: &str, last: &str) -> String {
-    format!(
-        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{last}\r\n0\r\n\r\n",
-        first.len(),
-        last.len(),
-    )
 }
 
 pub(super) async fn assert_no_request(listener: &TcpListener) {

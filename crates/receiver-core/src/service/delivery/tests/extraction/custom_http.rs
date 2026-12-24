@@ -92,36 +92,7 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
         let listener = configure(&core, "").await;
         seed_latest_code(&core, peer, &listener, &inbox).await;
 
-        let choice = json!({
-            "finish_reason": "stop",
-            "message": {"content": r#"{"otp":"AB07"}"#}
-        });
-        let invalid = [
-            reply(r#"{"otp":""}"#),
-            reply(r#"{"otp":"  "}"#),
-            reply(r#"{"otp":"ab07"}"#),
-            reply(r#"{"otp":"AB0"}"#),
-            reply(r#"{"otp":"AB07ABCDE"}"#),
-            reply(r#"{"otp":"AB-07"}"#),
-            reply(r#"{"otp":"汉AB07"}"#),
-            reply(r#"{"otp":["AB07"]}"#),
-            reply(r#"{"otp":"AB07","extra":true}"#),
-            reply(r#"{"otp":"AB07","otp":"AB07"}"#),
-            reply(r#"{"otp":"AB07"} {"otp":"AB07"}"#),
-            reply(r#"{"otp":"AB07""#),
-            reply(r#"{"other":"AB07"}"#),
-            reply(r#"["AB07"]"#),
-            reply("Sure, {\"otp\":\"AB07\"}"),
-            reply("```json\n{\"otp\":\"AB07\"}\n```"),
-            r#"{"choices":[]}"#.into(),
-            json!({"choices": [choice, choice]}).to_string(),
-            r#"{"choices":[{"finish_reason":"length","message":{"content":"{\"otp\":\"AB07\"}"}}]}"#.into(),
-            r#"{"choices":[{"finish_reason":"stop","message":{"refusal":false,"content":"{\"otp\":\"AB07\"}"}}]}"#.into(),
-            r#"{"choices":[{"finish_reason":"stop","message":{"content":{"otp":"AB07"}}}]}"#.into(),
-            r#"{"choices":[{"finish_reason":"length","finish_reason":"stop","message":{"content":"{\"otp\":\"AB07\"}"}}]}"#.into(),
-            r#"{"choices":[{"finish_reason":"stop","message":["{\"otp\":\"AB07\"}",null]}]}"#.into(),
-            r#"{"choices":[{"finish_reason":"stop","message":{"content":"{\"otp\":\"AB07\"}"}}]"#.into(),
-        ];
+        let invalid = reply_cases::invalid_replies();
         for (index, body) in invalid.iter().enumerate() {
             let id = 2 + u8::try_from(index).unwrap();
             let sms = "Example AB07, AB0, AB07ABCDE, AB-07, 汉AB07, and reference 0192";
@@ -148,7 +119,7 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
 
 #[test]
 fn custom_logs_malformed_numeric_otp_and_accepts_null_without_a_failure() {
-    for (content, malformed) in [(r#"{"otp":null}"#, false), (r#"{"otp":1234}"#, true)] {
+    for (content, malformed) in reply_cases::NULL_AND_NUMERIC {
         let (directory, core) = delivery_fixture::extraction_core();
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         core.run(with_delivery(&core, &inbox, async |peer, _| {
@@ -178,19 +149,22 @@ fn custom_rejects_responses_over_sixty_four_kibibytes() {
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         let listener = configure(&core, "").await;
-        let valid = r#"{"choices":[{"finish_reason":"stop","message":{"refusal":null,"content":" \n{\"otp\":\" ABCD \"}\t"}}]}"#;
-        let limit = 64 * 1024;
-        let exactly = format!("{valid}{}", " ".repeat(limit - valid.len()));
+        let exactly = reply_cases::boundary_reply();
         let (source, mut stream) =
             pending_custom(&core, peer, &listener, 1, "Example ABCD or 0192").await;
         respond(&mut stream, "200 OK", &exactly).await;
-        update(&core, &source, ExtractionState::Finished(Some("ABCD".into()))).await;
+        update(
+            &core,
+            &source,
+            ExtractionState::Finished(Some("ABCD".into())),
+        )
+        .await;
         assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
 
         let alternate = exactly.replace("ABCD", "AB07");
         for (id, response) in [
-            (2, response("200 OK", &format!("{alternate} "))),
-            (3, chunked_response(&alternate, " ")),
+            (2, reply_cases::response("200 OK", &format!("{alternate} "))),
+            (3, reply_cases::chunked_response(&alternate, " ")),
         ] {
             let (source, mut stream) =
                 pending_custom(&core, peer, &listener, id, "Example AB07 or 0192").await;
@@ -202,9 +176,15 @@ fn custom_rejects_responses_over_sixty_four_kibibytes() {
         let started = std::time::Instant::now();
         let (source, mut stream) =
             pending_custom(&core, peer, &listener, 4, "Example ABCD or 0192").await;
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n").await.unwrap();
+        stream
+            .write_all(reply_cases::OVERSIZED_HEADERS.as_bytes())
+            .await
+            .unwrap();
         assert_disconnected(&mut stream).await;
-        assert!(started.elapsed() < Duration::from_secs(3), "oversized Content-Length must be rejected before the inference deadline");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "oversized Content-Length must be rejected before the inference deadline"
+        );
         update(&core, &source, ExtractionState::Finished(None)).await;
         assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
         assert!(core.next_event().is_none());

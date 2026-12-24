@@ -1,6 +1,6 @@
 use std::{fmt, marker::PhantomData, sync::OnceLock};
 
-use reqwest::Client;
+use reqwest::{Client, StatusCode, Url};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, MapAccess, Visitor, value::MapAccessDeserializer},
@@ -21,20 +21,82 @@ const PROMPT: &str = concat!(
 pub(crate) struct ModelClient(OnceLock<reqwest::Result<Client>>);
 
 impl ModelClient {
+    pub(crate) async fn infer_built_in(
+        &self,
+        base_url: &Url,
+        model: &str,
+        api_key: &str,
+        original: &str,
+    ) -> Result<Option<String>, BuiltInFailure> {
+        let mut request = chat_request(model, original);
+        request["enable_thinking"] = json!(false);
+        request["response_format"] = json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": "otp_extraction",
+                "strict": true,
+                "schema": {
+                    "type": "object",
+                    "properties": {"otp": {"type": ["string", "null"]}},
+                    "required": ["otp"],
+                    "additionalProperties": false
+                }
+            }
+        });
+        let response = self
+            .send_chat(base_url.clone(), api_key, &request)
+            .await
+            .map_err(|()| BuiltInFailure::Request)?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => return Err(BuiltInFailure::RejectedKey),
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN => {
+                let body = read_response(response)
+                    .await
+                    .map_err(|()| BuiltInFailure::Request)?;
+                let error: Value =
+                    serde_json::from_slice(&body).map_err(|_| BuiltInFailure::Request)?;
+                let expired = [error.get("code"), error.pointer("/error/code")]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|code| {
+                        matches!(
+                            code,
+                            "ApiKeyExpired" | "ExpiredApiKey" | "api_key_expired" | "TokenExpired"
+                        )
+                    });
+                return Err(if expired {
+                    BuiltInFailure::RejectedKey
+                } else {
+                    BuiltInFailure::Request
+                });
+            }
+            _ => {}
+        }
+        validate_response(response, original)
+            .await
+            .map_err(|()| BuiltInFailure::Request)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_client(
+        &self,
+        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) {
+        assert!(
+            self.0
+                .set(configure(client_builder().no_proxy()).build())
+                .is_ok()
+        );
+    }
+
     pub(crate) async fn infer_custom(
         &self,
         model: &CustomModel,
         api_key: &str,
         original: &str,
     ) -> Result<Option<String>, ()> {
-        let client = self
-            .0
-            .get_or_init(|| client_builder().no_proxy().build())
-            .as_ref()
-            .map_err(|_| ())?;
-        let mut endpoint = CustomModel::endpoint(&model.base_url).ok_or(())?;
-        let path = format!("{}/chat/completions", endpoint.path().trim_end_matches('/'));
-        endpoint.set_path(&path);
+        let endpoint = CustomModel::endpoint(&model.base_url).ok_or(())?;
         let mut request = chat_request(&model.model_name, original);
         if let Some(effort) = model
             .reasoning_effort
@@ -43,15 +105,36 @@ impl ModelClient {
         {
             request["reasoning_effort"] = json!(effort);
         }
-        let response = client
-            .post(endpoint)
-            .bearer_auth(api_key)
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| ())?;
+        let response = self.send_chat(endpoint, api_key, &request).await?;
         validate_response(response, original).await
     }
+
+    async fn send_chat(
+        &self,
+        mut endpoint: Url,
+        api_key: &str,
+        request: &Value,
+    ) -> Result<reqwest::Response, ()> {
+        let client = self
+            .0
+            .get_or_init(|| client_builder().no_proxy().build())
+            .as_ref()
+            .map_err(|_| ())?;
+        let path = format!("{}/chat/completions", endpoint.path().trim_end_matches('/'));
+        endpoint.set_path(&path);
+        client
+            .post(endpoint)
+            .bearer_auth(api_key)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| ())
+    }
+}
+
+pub(crate) enum BuiltInFailure {
+    Request,
+    RejectedKey,
 }
 
 fn chat_request(model: &str, original: &str) -> Value {
@@ -79,14 +162,10 @@ fn fenced(original: &str) -> String {
     format!("{fence}text\n{original}\n{fence}")
 }
 
-async fn validate_response(
-    mut response: reqwest::Response,
-    original: &str,
-) -> Result<Option<String>, ()> {
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|size| size > RESPONSE_LIMIT as u64)
+async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>, ()> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > RESPONSE_LIMIT as u64)
     {
         return Err(());
     }
@@ -97,6 +176,17 @@ async fn validate_response(
         }
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+async fn validate_response(
+    response: reqwest::Response,
+    original: &str,
+) -> Result<Option<String>, ()> {
+    if !response.status().is_success() {
+        return Err(());
+    }
+    let body = read_response(response).await?;
     let text = std::str::from_utf8(&body).map_err(|_| ())?;
     let Object(Reply {
         choices: [Object(choice)],

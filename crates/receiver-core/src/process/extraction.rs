@@ -1,7 +1,6 @@
 use std::{
     io,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
 };
 
 use futures_util::future::BoxFuture;
@@ -16,11 +15,13 @@ use crate::{
     CustomModel,
     delivery::{ExtractionState, Inbox, PopupClose, PopupUpdate, ReceivedSms},
     registration::{ExtractionFailure as Failure, ModelAuthority, RegistrationStore},
-    service::{built_in::BuiltInAccess, delivery::DeliveryCancellation, model::ModelClient},
+    service::{
+        built_in::{Access, BuiltInAccess, Credential, STAGE_LIMIT},
+        delivery::DeliveryCancellation,
+        model::{BuiltInFailure, ModelClient},
+    },
     settings::{ExtractionModel, ExtractionSettings},
 };
-
-const STAGE_LIMIT: Duration = Duration::from_secs(3);
 
 pub type Inference<'a> = BoxFuture<'a, Result<Option<String>, ()>>;
 pub type BuiltInInference<'a> = Box<dyn FnOnce(&'a str) -> Inference<'a> + Send + 'a>;
@@ -49,6 +50,16 @@ impl crate::Core {
     #[doc(hidden)]
     pub fn set_test_extraction_provider(&self, provider: Arc<dyn ExtractionProvider>) {
         *self.commands.provider.lock().unwrap() = Some(provider);
+    }
+}
+
+#[cfg(test)]
+impl crate::Core {
+    pub(crate) fn set_test_model_client(
+        &self,
+        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) {
+        self.commands.model_client.set_test_client(configure);
     }
 }
 
@@ -218,7 +229,7 @@ impl Commands {
                 .built_in
                 .as_ref()
                 .zip(credential_revision)
-                .is_none_or(|(access, revision)| access.is_current(revision))
+                .is_none_or(|(access, revision)| access.is_current_revision(revision))
         {
             result
         } else {
@@ -327,7 +338,7 @@ impl Work {
         let body = &self.message.original.body;
         match (self.settings.model.as_ref(), &self.built_in, provider) {
             (ExtractionModel::BuiltIn, Some(access), provider) => {
-                self.extract_built_in(access, provider, credential_revision)
+                self.extract_built_in(access, provider, model_client, credential_revision)
                     .await
             }
             (ExtractionModel::BuiltIn, None, Some(provider)) if self.can_continue().await => {
@@ -363,54 +374,12 @@ impl Work {
 
     async fn extract_built_in(
         &self,
-        access: &BuiltInAccess,
+        access: &Arc<BuiltInAccess>,
         provider: Option<&dyn ExtractionProvider>,
+        model_client: &ModelClient,
         credential_revision: &mut Option<u64>,
     ) -> Result<Option<String>, Failure> {
-        let (mut revision, entry) = access.cached();
-        let entry = if let Some(entry) = entry {
-            entry
-        } else {
-            let deadline = Instant::now() + STAGE_LIMIT;
-            let entry = timeout_at(deadline, async {
-                if !self.can_continue().await || !access.is_current(revision) {
-                    return Ok(None);
-                }
-                let entry = access
-                    .acquire(self.store.storage().protect)
-                    .await
-                    .map_err(|()| Failure::AcquisitionFailed)?;
-                if entry.is_some() && self.can_continue().await {
-                    Ok(entry)
-                } else {
-                    Ok(None)
-                }
-            })
-            .await
-            .map_err(|_| Failure::AcquisitionTimedOut)??;
-            let Some(entry) = entry else {
-                return Ok(None);
-            };
-            let inbox = self.inbox.lock().unwrap();
-            let consent = self.settings.canceled.borrow();
-            if !inbox.accepts(&self.message.original.pairing_id)
-                || *consent != self.settings.revision
-                || self.delivery_cancelled.is_cancelled()
-                || self
-                    .message
-                    .source
-                    .closed()
-                    .is_some_and(PopupClose::cancels_extraction)
-            {
-                return Ok(None);
-            }
-            let Some(published) = access.publish(revision, entry.clone(), deadline)? else {
-                return Ok(None);
-            };
-            revision = published;
-            entry
-        };
-        let Some(provider) = provider else {
+        let Some((revision, entry)) = self.built_in_credential(access).await? else {
             return Ok(None);
         };
         let key = (self.store.storage().unprotect)(&entry.protected_key);
@@ -427,22 +396,97 @@ impl Work {
             return Err(Failure::InferenceFailed);
         };
         *credential_revision = Some(revision);
-        infer_before_deadline(provider.infer_built_in(
+        let original = &self.message.original.body;
+        if let Some(provider) = provider {
+            return infer_before_deadline(provider.infer_built_in(
+                entry.base_url.as_str(),
+                &entry.model,
+                key,
+                original,
+            ))
+            .await;
+        }
+        let result = inference_stage(model_client.infer_built_in(
             &entry.base_url,
             &entry.model,
             key,
-            &self.message.original.body,
+            original,
         ))
-        .await
+        .await?;
+        if matches!(result, Err(BuiltInFailure::RejectedKey)) {
+            access.invalidate(revision);
+            *credential_revision = None;
+        }
+        result.map_err(|_| Failure::InferenceFailed)
+    }
+
+    async fn built_in_credential(
+        &self,
+        access: &Arc<BuiltInAccess>,
+    ) -> Result<Option<(u64, Arc<Credential>)>, Failure> {
+        let (revision, entry) = access.access(self.settings.revision, self.store.storage().protect);
+        match entry {
+            Access::Cached(entry) => Ok(Some((revision, entry))),
+            Access::Acquiring(deadline, start, pending) => {
+                let entry = timeout_at(deadline, async {
+                    // A peer's failure must end this message even during a blocking authority read.
+                    let failure = async {
+                        match pending.clone().await {
+                            Ok(Some(_)) => std::future::pending().await,
+                            result => result,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        result = failure => result,
+                        result = async {
+                            if !self.can_continue().await || !access.is_current_revision(revision) {
+                                return Ok(None);
+                            }
+                            start.send_if_modified(|started| !std::mem::replace(started, true));
+                            let entry = pending.clone().await?;
+                            Ok(if self.can_continue().await { entry } else { None })
+                        } => result,
+                    }
+                })
+                .await
+                .map_err(|_| Failure::AcquisitionTimedOut)??;
+                let Some(entry) = entry else {
+                    return Ok(None);
+                };
+                let inbox = self.inbox.lock().unwrap();
+                let consent = self.settings.canceled.borrow();
+                if !inbox.accepts(&self.message.original.pairing_id)
+                    || *consent != self.settings.revision
+                    || self.delivery_cancelled.is_cancelled()
+                    || self
+                        .message
+                        .source
+                        .closed()
+                        .is_some_and(PopupClose::cancels_extraction)
+                {
+                    return Ok(None);
+                }
+                Ok(access
+                    .publish(revision, &entry, deadline)?
+                    .map(|revision| (revision, entry)))
+            }
+        }
     }
 }
 
 async fn infer_before_deadline(
     infer: impl Future<Output = Result<Option<String>, ()>>,
 ) -> Result<Option<String>, Failure> {
+    inference_stage(infer)
+        .await?
+        .map_err(|()| Failure::InferenceFailed)
+}
+
+async fn inference_stage<T>(infer: impl Future<Output = T>) -> Result<T, Failure> {
     let deadline = Instant::now() + STAGE_LIMIT;
     match timeout_at(deadline, infer).await {
-        Ok(result) if Instant::now() < deadline => result.map_err(|()| Failure::InferenceFailed),
+        Ok(result) if Instant::now() < deadline => Ok(result),
         _ => Err(Failure::InferenceTimedOut),
     }
 }

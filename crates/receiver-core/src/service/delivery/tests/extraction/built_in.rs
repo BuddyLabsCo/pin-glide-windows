@@ -23,9 +23,14 @@ use model_credentials::{
     respond,
 };
 
+mod provider_http;
 mod timing;
 
 const RECEIVER_TOKEN: &str = "fixture-receiver-secret";
+
+fn assert_idle(listener: &std::net::TcpListener) {
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+}
 
 pub(super) async fn with_model_service(
     core: &Core,
@@ -45,6 +50,36 @@ async fn infer(
     call(calls)
         .await
         .expect_built_in(expected_body, expected_configuration)
+}
+
+async fn collect_replies<const N: usize>(
+    calls: &mut mpsc::UnboundedReceiver<Call>,
+    bodies: [&'static str; N],
+) -> std::collections::HashMap<&'static str, oneshot::Sender<Result<Option<String>, ()>>> {
+    let mut replies = std::collections::HashMap::new();
+    let deadline = std::time::Instant::now() + WRITE_LIMIT;
+    for _ in bodies {
+        let call = loop {
+            if let Ok(call) = calls.try_recv() {
+                break call;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing inference");
+            tokio::task::yield_now().await;
+        };
+        let Call::BuiltIn { original, .. } = &call else {
+            panic!("expected Built-in inference");
+        };
+        let body = bodies
+            .into_iter()
+            .find(|body| *body == original)
+            .expect("unexpected SMS");
+        let reply = call.expect_built_in(body, (BASE_URL, MODEL, KEY));
+        assert!(
+            replies.insert(body, reply).is_none(),
+            "duplicate inference for {body}"
+        );
+    }
+    replies
 }
 
 fn clock(second: u8) -> OffsetDateTime {
@@ -100,9 +135,24 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             let first = original(&core, peer, 3, "First AB07", false, false).await;
             update(&core, &first, ExtractionState::Pending).await;
             request.await.unwrap();
+            let concurrent = original(&core, peer, 7, "Concurrent 0192", false, true).await;
+            update(&core, &concurrent, ExtractionState::Pending).await;
             reply.send(()).unwrap();
-            infer(&mut calls, "First AB07", (BASE_URL, MODEL, KEY))
-                .await
+            let mut replies = collect_replies(&mut calls, ["First AB07", "Concurrent 0192"]).await;
+            replies
+                .remove("Concurrent 0192")
+                .unwrap()
+                .send(Ok(Some("0192".into())))
+                .unwrap();
+            update(
+                &core,
+                &concurrent,
+                ExtractionState::Finished(Some("0192".into())),
+            )
+            .await;
+            replies
+                .remove("First AB07")
+                .unwrap()
                 .send(Ok(Some("AB07".into())))
                 .unwrap();
             update(

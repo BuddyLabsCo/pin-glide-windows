@@ -2,6 +2,217 @@ use std::sync::mpsc as blocking;
 
 use super::*;
 
+#[tokio::test]
+async fn a_failed_request_is_retired_while_a_waiter_still_holds_it() {
+    use crate::service::built_in::{Access, BuiltInAccess};
+
+    let (_directory, store) = delivery_fixture::extraction_store();
+    let receiver = store.receiver_credential().unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let server = thread::spawn(move || {
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+        respond(stream.get_mut(), "500 Internal Server Error", &json!({}));
+        listener
+    });
+    let access = Arc::new(BuiltInAccess::new(&service, &receiver));
+    let protect = store.storage().protect;
+    let (first_revision, Access::Acquiring(_, start, first)) = access.access(0, protect) else {
+        panic!("expected the initial acquisition");
+    };
+    let (joined_revision, Access::Acquiring(_, _, retained)) = access.access(0, protect) else {
+        panic!("expected to join the initial acquisition");
+    };
+    assert_eq!(joined_revision, first_revision);
+    start.send_replace(true);
+    assert!(matches!(
+        first.await,
+        Err(crate::registration::ExtractionFailure::AcquisitionFailed)
+    ));
+
+    let (next_revision, Access::Acquiring(_, _, next)) = access.access(0, protect) else {
+        panic!("expected a pending acquisition after the failure");
+    };
+    assert_ne!(next_revision, first_revision);
+    assert!(next.peek().is_none());
+    assert!(matches!(
+        retained.peek(),
+        Some(Err(
+            crate::registration::ExtractionFailure::AcquisitionFailed
+        ))
+    ));
+    assert_idle(&server.join().unwrap());
+}
+
+#[test]
+fn late_waiters_inherit_the_first_deadline_and_inference_gets_a_full_budget() {
+    for succeeds in [false, true] {
+        let (_directory, core) = delivery_fixture::extraction_core();
+        let mut calls = provider::control(&core);
+        core.set_extraction_enabled(true).unwrap();
+        let (listener, origin) = tls::listen("localhost");
+        let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+        let (requested, seen) = oneshot::channel();
+        let (release, released) = blocking::channel();
+        let server = thread::spawn(move || {
+            let stream = tls::acceptor()
+                .accept(tls::accept_loopback(&listener))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+            requested.send(()).unwrap();
+            if succeeds {
+                released.recv_timeout(WRITE_LIMIT).unwrap();
+                respond(stream.get_mut(), "200 OK", &bundle("2099-01-01T00:00:00Z"));
+            } else {
+                model_credentials::assert_disconnected(&mut stream);
+            }
+            listener
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(with_model_service(
+            &core,
+            &Default::default(),
+            Some(&service),
+            async |peer, _| {
+                // Keep paused time from auto-advancing while the external HTTPS peer is held.
+                tokio::time::pause();
+                let clock_guard = tokio::spawn(async {
+                    loop {
+                        tokio::task::yield_now().await;
+                    }
+                });
+                let start = Instant::now();
+                let first = original(&core, peer, 1, "First AB07", false, false).await;
+                update(&core, &first, ExtractionState::Pending).await;
+                let second = original(&core, peer, 2, "Second 0192", false, true).await;
+                update(&core, &second, ExtractionState::Pending).await;
+                seen.await.unwrap();
+                tokio::time::advance(Duration::from_millis(2800)).await;
+                let late = original(&core, peer, 3, "Late 0421", false, false).await;
+                update(&core, &late, ExtractionState::Pending).await;
+                if succeeds {
+                    release.send(()).unwrap();
+                    let mut replies =
+                        collect_replies(&mut calls, ["First AB07", "Second 0192", "Late 0421"])
+                            .await;
+                    tokio::time::advance(Duration::from_millis(2900)).await;
+                    assert_eq!(start.elapsed(), Duration::from_millis(5700));
+                    for (source, body, otp) in [
+                        (&late, "Late 0421", "0421"),
+                        (&second, "Second 0192", "0192"),
+                        (&first, "First AB07", "AB07"),
+                    ] {
+                        replies
+                            .remove(body)
+                            .unwrap()
+                            .send(Ok(Some(otp.into())))
+                            .unwrap();
+                        update(&core, source, ExtractionState::Finished(Some(otp.into()))).await;
+                    }
+                } else {
+                    tokio::time::advance(Duration::from_millis(201)).await;
+                    let mut pending = std::collections::BTreeSet::from([
+                        first.order(),
+                        second.order(),
+                        late.order(),
+                    ]);
+                    for _ in 0..3 {
+                        let Event::PopupUpdate(update) = next_sms_event(&core).await else {
+                            panic!("expected acquisition timeout");
+                        };
+                        assert!(pending.remove(&update.source.order()));
+                        assert!(update.state == ExtractionState::Finished(None));
+                    }
+                    assert_eq!(start.elapsed(), Duration::from_millis(3001));
+                }
+                assert!(calls.try_recv().is_err());
+                clock_guard.abort();
+                tokio::time::resume();
+            },
+        ));
+        assert_idle(&server.join().unwrap());
+    }
+}
+
+#[test]
+fn locked_messages_share_acquisition_and_show_only_the_newest_code_on_unlock() {
+    let (_directory, core) = delivery_fixture::extraction_core();
+    let (inbox, mut calls) = setup_extraction(&core);
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    let (listener, origin) = tls::listen("localhost");
+    let mut service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (joined, second_waiting) = oneshot::channel();
+    let joined = Mutex::new(Some(joined));
+    service.model_acquisition_joined = Some(Arc::new(move || {
+        joined.lock().unwrap().take().unwrap().send(()).unwrap();
+    }));
+    let (release, released) = blocking::channel();
+    let server = thread::spawn(move || {
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+        released.recv_timeout(WRITE_LIMIT).unwrap();
+        respond(stream.get_mut(), "200 OK", &bundle("2099-01-01T00:00:00Z"));
+        listener
+    });
+    core.run(with_model_service(
+        &core,
+        &inbox,
+        Some(&service),
+        async |peer, _| {
+            core.commands.submit(Command::SessionLocked).unwrap();
+            let (first, second) = ("First AB07", "Second 0192");
+            send_delivery(peer, 1, first, false, false).await;
+            send_delivery(peer, 2, second, false, true).await;
+            timeout(WRITE_LIMIT, second_waiting).await.unwrap().unwrap();
+            release.send(()).unwrap();
+            let mut replies = collect_replies(&mut calls, [first, second]).await;
+
+            core.commands
+                .submit(Command::SessionUnlocked { epoch: 2 })
+                .unwrap();
+            replies
+                .remove(second)
+                .unwrap()
+                .send(Ok(Some("0192".into())))
+                .unwrap();
+            timeout(WRITE_LIMIT, async {
+                while core.latest_otp().as_ref().map(crate::LatestOtp::code) != Some("0192") {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(core.next_event().is_none());
+
+            replies
+                .remove(first)
+                .unwrap()
+                .send(Ok(Some("AB07".into())))
+                .unwrap();
+            let Event::Original(message) = next_sms_event(&core).await else {
+                panic!("expected the qualifying locked original");
+            };
+            assert_eq!(message.original.body, second);
+            assert_eq!(message.display_epoch, Some(2));
+            assert_eq!(message.otp, "0192");
+            assert!(core.next_event().is_none());
+            assert!(calls.try_recv().is_err());
+        },
+    ));
+    assert_idle(&server.join().unwrap());
+}
+
 #[test]
 fn stalled_protection_expires_before_publication_and_the_next_message_fetches_again() {
     let (directory, store) = delivery_fixture::extraction_store();
@@ -137,7 +348,7 @@ fn blocked_post_protection_authority_read_clears_progress_before_it_returns() {
         },
     ));
     let listener = server.join().unwrap();
-    assert_idle_sync(&listener);
+    assert_idle(&listener);
     assert!(
         std::fs::read_to_string(directory.path().join("diagnostics.log"))
             .unwrap()
@@ -183,7 +394,7 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
         Some(&service),
         async |peer, _| {
             original(&core, peer, 1, "No code", false, false).await;
-            assert_idle(&probe).await;
+            assert_stays_idle(&probe).await;
             expected.send(()).unwrap();
             let source = original(&core, peer, 2, "First AB07", false, false).await;
             update(&core, &source, ExtractionState::Pending).await;
@@ -211,9 +422,9 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
                 );
             }
             tokio::time::resume();
-            assert_idle(&probe).await;
+            assert_stays_idle(&probe).await;
             original(&core, peer, 3, "Still no code", false, false).await;
-            assert_idle(&probe).await;
+            assert_stays_idle(&probe).await;
             assert!(calls.try_recv().is_err());
             expected.send(()).unwrap();
             let source = original(&core, peer, 4, "Later AB07", false, false).await;
@@ -234,11 +445,7 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
     assert_private(core, &directory);
 }
 
-async fn assert_idle(listener: &std::net::TcpListener) {
+async fn assert_stays_idle(listener: &std::net::TcpListener) {
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_idle_sync(listener);
-}
-
-fn assert_idle_sync(listener: &std::net::TcpListener) {
-    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_idle(listener);
 }
