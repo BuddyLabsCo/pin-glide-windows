@@ -11,7 +11,10 @@ use receiver_core::{
 use slint::ComponentHandle;
 
 use super::original::{queue, window};
-use super::{Duration, Instant, SmsWindow, WorkArea, gallery, platform, popup_count, until};
+use super::{
+    Duration, Instant, SmsWindow, WorkArea, gallery, platform, popup_count, timeout::TimedPopup,
+    until,
+};
 use crate::application;
 
 pub(super) fn update(source: &PopupSource, state: ExtractionState) -> std::io::Result<()> {
@@ -92,9 +95,7 @@ async fn check_racing_result(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::Sample
     other_popup.invoke_dismiss();
 }
 
-pub(super) fn controlled_result(
-    source: PopupSource,
-) -> (mpsc::Sender<String>, Rc<Cell<Option<PopupClose>>>) {
+fn controlled_result(source: PopupSource) -> (mpsc::Sender<String>, Rc<Cell<Option<PopupClose>>>) {
     let (complete, result) = mpsc::channel();
     let canceled = Rc::new(Cell::new(None));
     let observed = canceled.clone();
@@ -159,47 +160,59 @@ async fn check_live_scroll(
     short: &gallery::Sample,
 ) {
     settings.invoke_apply_popup_duration("2".into());
-    let first_display = Instant::now();
-    let (id, source) = queue(inbox, "我的设备", &long.sms);
-    until(Duration::from_secs(2), || popup_count() == 1).await;
-    let popup = window(id);
+    let (lower, source) = display_after_delay(inbox, "我的设备", &long.sms).await;
+    let popup = &lower.window;
     let scale = popup.window().scale_factor();
     let area = super::fixture_area(600.0, scale);
     super::WORK_AREA.set(Some(area));
     settings.invoke_apply_popup_duration("3".into());
-    let second_display = Instant::now();
-    let (upper_id, upper_source) = queue(inbox, "备用设备", &short.sms);
-    until(Duration::from_secs(2), || popup_count() == 2).await;
-    let upper = window(upper_id);
+    let (upper, upper_source) = display_after_delay(inbox, "备用设备", &short.sms).await;
     settings.invoke_apply_popup_duration("5".into());
     let other_code = "038271";
     check_scroll_through_results(
-        (&popup, &source, &long.otp),
-        (&upper, &upper_source, other_code),
+        (popup, &source, &long.otp),
+        (&upper.window, &upper_source, other_code),
         area,
     )
     .await;
     assert_eq!(popup.get_otp(), long.otp);
-    assert_eq!(upper.get_otp(), other_code);
-    super::assert_anchored(&popup, &upper, area);
-    assert_expired(&source, &popup, first_display, 2).await;
+    assert_eq!(upper.window.get_otp(), other_code);
+    super::assert_anchored(popup, &upper.window, area);
+    assert_expired(&source, &lower, 2).await;
     assert_eq!(upper_source.closed(), None);
-    assert_eq!(upper.get_otp(), other_code);
-    assert_eq!(super::bounds(&upper).bottom, area.edges[3] - area.margin());
-    assert_expired(&upper_source, &upper, second_display, 3).await;
+    assert_eq!(upper.window.get_otp(), other_code);
+    assert_eq!(
+        super::bounds(&upper.window).bottom,
+        area.edges[3] - area.margin()
+    );
+    assert_expired(&upper_source, &upper, 3).await;
     super::WORK_AREA.set(None);
 }
 
-async fn assert_expired(source: &PopupSource, popup: &SmsWindow, displayed: Instant, seconds: u64) {
-    let limit = Duration::from_millis(seconds * 1000 + 400);
-    until(limit.saturating_sub(displayed.elapsed()), || {
-        source.closed().is_some()
-    })
-    .await;
+async fn display_after_delay(
+    inbox: &Arc<Mutex<Inbox>>,
+    sender: &str,
+    body: &str,
+) -> (TimedPopup, PopupSource) {
+    let (id, source) = queue(inbox, sender, body);
+    // Hold the fixture's Slint thread so the queued arrival ages before its first display.
+    std::thread::sleep(Duration::from_millis(500));
+    let visible = || super::STACK.with_borrow(|stack| stack.visible.contains_key(&id));
+    assert!(!visible());
+    let before_display = Instant::now();
+    application::dispatch();
+    until(Duration::from_secs(2), visible).await;
+    (
+        TimedPopup::displayed(window(id), id, before_display),
+        source,
+    )
+}
+
+async fn assert_expired(source: &PopupSource, popup: &TimedPopup, seconds: u64) {
+    popup.assert_expiry(seconds).await;
     assert_eq!(source.closed(), Some(PopupClose::Expired));
-    assert!((Duration::from_secs(seconds)..limit).contains(&displayed.elapsed()));
-    assert!(!popup.window().is_visible());
-    assert!(popup.get_sms().is_empty() && popup.get_otp().is_empty());
+    assert!(!popup.window.window().is_visible());
+    assert!(popup.window.get_sms().is_empty() && popup.window.get_otp().is_empty());
 }
 
 async fn check_scroll_through_results(

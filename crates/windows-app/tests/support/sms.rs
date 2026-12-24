@@ -1,13 +1,28 @@
-use std::{fs::File, io::Write, ops::Range, path::Path, sync::mpsc, thread};
+use std::{fs::File, io::Write, mem::size_of, ops::Range, path::Path, sync::mpsc, thread};
 
 use serde::Deserialize;
 use slint::{
     LogicalPosition, Rgba8Pixel, SharedPixelBuffer, Window,
     platform::{PointerEventButton, WindowEvent},
 };
-use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardSequenceNumber, OpenClipboard,
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
+    System::DataExchange::{CloseClipboard, GetClipboardSequenceNumber, OpenClipboard},
 };
+
+pub fn monitor_work_area(hwnd: HWND) -> RECT {
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: tests pass a live popup HWND and the monitor buffer is writable.
+    unsafe {
+        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        assert_ne!(GetMonitorInfoW(display, &raw mut monitor), 0);
+    }
+    monitor.rcWork
+}
 
 #[derive(Deserialize)]
 pub struct Sample {

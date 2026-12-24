@@ -1,4 +1,4 @@
-use std::{cell::Cell, fs, path::PathBuf, process::Command};
+use std::{cell::Cell, process::Command};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED,
@@ -18,7 +18,9 @@ mod extraction_lifetime;
 mod gallery;
 #[cfg(debug_assertions)]
 mod original;
+mod screenshots;
 mod timeout;
+use screenshots::capture;
 
 thread_local! {
     pub(super) static TIME: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -68,6 +70,7 @@ fn sms_stack_matches_the_reference_timeline() {
         let probe = show(&samples[0]).await;
         let area = STACK.with_borrow(|stack| stack.area.unwrap());
         probe.invoke_dismiss();
+        check_native_work_area_notification(&samples[0], handle).await;
         TIME.set(Some(Instant::now()));
         platform::set_animation_preference_override(Some(true));
         check_arrival(&samples, area).await;
@@ -201,6 +204,49 @@ async fn check_arrival_layout_failure(sample: &Sample, area: WorkArea) {
     assert!(retained.window().is_visible());
     close_all();
     WORK_AREA.set(None);
+}
+
+async fn check_native_work_area_notification(sample: &Sample, tray: HWND) {
+    let lower = show(sample).await;
+    let upper = show(sample).await;
+    let hwnd = handle(&lower);
+    let native = gallery::monitor_work_area(hwnd);
+    let edges = |rect: RECT| [rect.left, rect.top, rect.right, rect.bottom];
+    let scale = lower.window().scale_factor();
+    let original = WorkArea {
+        edges: edges(native),
+        scale,
+    };
+    assert_anchored(&lower, &upper, original);
+
+    let changed = RECT {
+        right: native.right - 45,
+        bottom: native.bottom - 32,
+        ..native
+    };
+    let simulated = WorkArea {
+        edges: edges(changed),
+        scale,
+    };
+    let notify = || {
+        // SAFETY: the fixture owns this live tray HWND.
+        unsafe { SendMessageW(tray, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0) };
+    };
+    platform::SIMULATED_WORK_AREA.set(Some(changed));
+    notify();
+    until(Duration::from_secs(2), || {
+        is_anchored(&lower, &upper, simulated)
+    })
+    .await;
+    assert_eq!(edges(gallery::monitor_work_area(hwnd)), original.edges);
+
+    platform::SIMULATED_WORK_AREA.set(None);
+    notify();
+    until(Duration::from_secs(2), || {
+        is_anchored(&lower, &upper, original)
+    })
+    .await;
+    close_all();
 }
 
 async fn check_work_area_change(samples: &[Sample], original: WorkArea, tray: HWND, animate: bool) {
@@ -407,43 +453,4 @@ async fn pause(millis: u64) {
         let _ = send.send(());
     });
     receive.await.unwrap();
-}
-
-fn capture(name: &str, elapsed: u64) {
-    let Some(directory) = std::env::var_os("PINGLIDE_SMS_EVIDENCE_DIR").map(PathBuf::from) else {
-        return;
-    };
-    STACK.with_borrow(|stack| {
-        let area = stack.area.unwrap();
-        let [_, top, right, bottom] = area.edges;
-        let width = (404.0 * area.scale).round() as i32;
-        let height = bottom - top;
-        let mut canvas = vec![[232_u8, 240, 237]; (width * height) as usize];
-        for popup in stack.visible.values().rev().chain(&stack.leaving) {
-            let rect = bounds(&popup.window);
-            let image = popup.window.window().take_snapshot().unwrap();
-            let alpha = u32::from(alpha(&popup.window));
-            for (index, pixel) in image.as_slice().iter().enumerate() {
-                let x = rect.left - (right - width) + index as i32 % image.width() as i32;
-                let y = rect.top - top + index as i32 / image.width() as i32;
-                if (0..width).contains(&x) && (0..height).contains(&y) {
-                    let dest = &mut canvas[(y * width + x) as usize];
-                    for (channel, source) in dest.iter_mut().zip([pixel.r, pixel.g, pixel.b]) {
-                        *channel = ((u32::from(source) * alpha
-                            + u32::from(*channel) * (255 - alpha)
-                            + 127)
-                            / 255) as u8;
-                    }
-                }
-            }
-        }
-        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
-        ppm.extend(canvas.into_iter().flatten());
-        fs::write(directory.join(format!("stack-{name}.ppm")), ppm).unwrap();
-        fs::write(
-            directory.join(format!("stack-{name}.txt")),
-            format!("{width} {height} {} {elapsed}", area.scale),
-        )
-        .unwrap();
-    });
 }

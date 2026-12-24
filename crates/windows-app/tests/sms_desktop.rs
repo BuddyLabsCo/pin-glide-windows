@@ -13,7 +13,6 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
     System::{
         DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
         Memory::{GlobalLock, GlobalSize, GlobalUnlock},
@@ -143,17 +142,9 @@ async fn native_handle(window: &Window) -> HWND {
 async fn native_bounds(window: &Window) -> (RECT, RECT) {
     let hwnd = native_handle(window).await;
     let mut bounds = RECT::default();
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the window keeps its handle live and both output buffers are writable.
-    unsafe {
-        assert_ne!(GetWindowRect(hwnd, &raw mut bounds), 0);
-        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        assert_ne!(GetMonitorInfoW(display, &raw mut monitor), 0);
-    }
-    (bounds, monitor.rcWork)
+    // SAFETY: the window keeps its handle live and bounds is writable.
+    unsafe { assert_ne!(GetWindowRect(hwnd, &raw mut bounds), 0) };
+    (bounds, sms::monitor_work_area(hwnd))
 }
 
 async fn check_sample(sample: &Sample) {

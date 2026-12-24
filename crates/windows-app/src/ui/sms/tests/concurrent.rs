@@ -1,29 +1,27 @@
 use std::sync::{Arc, Mutex};
 
-use receiver_core::delivery::{ExtractionState, Inbox, PopupClose};
+use receiver_core::delivery::{ExtractionState, Inbox, PopupClose, PopupSource};
 use slint::{ComponentHandle, LogicalPosition};
 use windows_sys::Win32::{
     Foundation::HWND,
+    System::DataExchange::GetClipboardSequenceNumber,
     UI::WindowsAndMessaging::{SPI_SETWORKAREA, SendMessageW, WM_SETTINGCHANGE},
 };
 
 use super::{
-    Duration, WORK_AREA, bounds, capture, extent,
-    extraction::{controlled_result, update},
+    Duration, Instant, SmsWindow, WORK_AREA, bounds, extent,
+    extraction::update,
     fixture_area, gallery,
     original::{queue, window},
-    platform, popup_count, until,
+    pause, platform, popup_count, screenshots, until,
 };
 use crate::application;
 
 pub(super) async fn check_growth_eviction(inbox: &Arc<Mutex<Inbox>>, tray: HWND) {
     let samples = gallery::samples();
     let (oldest_id, oldest) = queue(inbox, "我的设备", &samples[0].sms);
-    let (complete_oldest, canceled) = controlled_result(oldest.clone());
-    until(Duration::from_secs(2), || {
-        popup_count() == 1 && window(oldest_id).get_extracting()
-    })
-    .await;
+    update(&oldest, ExtractionState::Pending).unwrap();
+    until(Duration::from_secs(2), || popup_count() == 1).await;
     let bottom = window(oldest_id);
     let scale = bottom.window().scale_factor();
     let area = fixture_area(480.0, scale);
@@ -55,7 +53,7 @@ pub(super) async fn check_growth_eviction(inbox: &Arc<Mutex<Inbox>>, tray: HWND)
     assert_eq!(bounds(&top).right, bounds(&bottom).right);
     assert!(bottom.get_extracting() && middle_window.get_extracting());
     assert_eq!(top.get_otp(), "038271");
-    capture("concurrent", 0);
+    screenshots::capture_concurrent();
 
     let mut smaller = area;
     smaller.edges[2] -= 31;
@@ -78,12 +76,8 @@ pub(super) async fn check_growth_eviction(inbox: &Arc<Mutex<Inbox>>, tray: HWND)
     )
     .unwrap();
     application::dispatch();
-    until(Duration::from_secs(2), || {
-        canceled.get() == Some(PopupClose::Evicted)
-    })
-    .await;
+    until(Duration::from_secs(2), || oldest.closed().is_some()).await;
     assert_eq!(oldest.closed(), Some(PopupClose::Evicted));
-    assert!(complete_oldest.send("482913".into()).is_err());
     assert!(!bottom.window().is_visible());
     assert!(bottom.get_sms().is_empty() && bottom.get_otp().is_empty());
     assert_eq!(popup_count(), 2);
@@ -96,7 +90,7 @@ pub(super) async fn check_growth_eviction(inbox: &Arc<Mutex<Inbox>>, tray: HWND)
     WORK_AREA.set(None);
 }
 
-pub(super) async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>) {
+pub(super) async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>, newest_first: bool) {
     let long = gallery::samples()
         .into_iter()
         .find(|sample| sample.key == "sms-long-code")
@@ -135,18 +129,38 @@ pub(super) async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>) {
     assert_eq!(bounds(&popup).top, before.top);
     super::assert_anchored(&popup, &survivor, area);
 
-    let copy = LogicalPosition::new(318.0, 60.0);
-    for (popup, source, code) in [
+    let mut copies = [
         (&popup, &source, long.otp.as_str()),
         (&survivor, &other, other_code),
-    ] {
-        gallery::click(popup.window(), copy);
-        assert_eq!(
-            platform::read_unicode_clipboard().unwrap().as_deref(),
-            Some(code)
-        );
-        assert_eq!(source.closed(), Some(PopupClose::Dismissed));
-        assert!(!popup.window().is_visible() && popup.get_otp().is_empty());
+    ];
+    if newest_first {
+        copies.reverse();
     }
+    let [first, second] = copies;
+    copy_and_verify(first).await;
+    assert!(second.0.window().is_visible());
+    assert_eq!(second.1.closed(), None);
+    assert_eq!(second.0.get_otp(), second.2);
+    copy_and_verify(second).await;
     WORK_AREA.set(None);
+}
+
+async fn copy_and_verify((popup, source, code): (&SmsWindow, &PopupSource, &str)) {
+    // SAFETY: the query only reads the clipboard sequence.
+    let sequence = || unsafe { GetClipboardSequenceNumber() };
+    let before = sequence();
+    gallery::click(popup.window(), LogicalPosition::new(318.0, 60.0));
+    assert_ne!(sequence(), before);
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let copied = loop {
+        match platform::read_unicode_clipboard() {
+            Err(platform::ClipboardError::Unavailable) if Instant::now() < deadline => {
+                pause(10).await;
+            }
+            result => break result.unwrap(),
+        }
+    };
+    assert_eq!(copied.as_deref(), Some(code));
+    assert_eq!(source.closed(), Some(PopupClose::Dismissed));
+    assert!(!popup.window().is_visible() && popup.get_otp().is_empty());
 }

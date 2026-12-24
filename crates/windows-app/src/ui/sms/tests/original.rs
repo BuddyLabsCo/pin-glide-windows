@@ -50,7 +50,9 @@ fn original_popups_follow_their_core_arrivals() {
                 super::concurrent::check_growth_eviction(&inbox, handle).await;
                 // SAFETY: this only queries the clipboard sequence.
                 assert_eq!(unsafe { GetClipboardSequenceNumber() }, clipboard);
-                super::concurrent::check_live_copy(&inbox).await;
+                for newest_first in [false, true] {
+                    super::concurrent::check_live_copy(&inbox, newest_first).await;
+                }
                 slint::quit_event_loop().unwrap();
             })
             .unwrap();

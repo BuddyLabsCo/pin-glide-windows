@@ -34,6 +34,11 @@ thread_local! {
     static RESIZE_QUEUED: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SIMULATED_WORK_AREA: Cell<Option<RECT>> = const { Cell::new(None) };
+}
+
 const POPUP_STYLES: u32 = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
 
 pub(crate) fn new_popup() -> Result<crate::SmsWindow, PlatformError> {
@@ -166,6 +171,10 @@ pub(crate) fn popup_work_area(hwnd: HWND) -> io::Result<RECT> {
     unsafe {
         let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         super::win32_result(GetMonitorInfoW(display, &raw mut monitor))?;
+    }
+    #[cfg(test)]
+    if let Some(work) = SIMULATED_WORK_AREA.get() {
+        monitor.rcWork = work;
     }
     Ok(monitor.rcWork)
 }

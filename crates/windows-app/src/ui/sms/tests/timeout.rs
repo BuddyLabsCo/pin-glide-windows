@@ -74,8 +74,8 @@ async fn check_rearm(sample: &Sample) {
     EXPIRY_INTERVAL.set(None);
 }
 
-struct TimedPopup {
-    window: SmsWindow,
+pub(super) struct TimedPopup {
+    pub(super) window: SmsWindow,
     id: u64,
     before_open: Instant,
     after_open: Instant,
@@ -85,7 +85,6 @@ impl TimedPopup {
     async fn open(sample: &Sample) -> Self {
         let before_open = Instant::now();
         let window = show(sample).await;
-        let after_open = Instant::now();
         let hwnd = handle(&window);
         let id = STACK.with_borrow(|stack| {
             *stack
@@ -95,11 +94,15 @@ impl TimedPopup {
                 .unwrap()
                 .0
         });
+        Self::displayed(window, id, before_open)
+    }
+
+    pub(super) fn displayed(window: SmsWindow, id: u64, before_open: Instant) -> Self {
         Self {
             window,
             id,
             before_open,
-            after_open,
+            after_open: Instant::now(),
         }
     }
 
@@ -114,7 +117,7 @@ impl TimedPopup {
         })
     }
 
-    async fn assert_expiry(&self, seconds: u64) {
+    pub(super) async fn assert_expiry(&self, seconds: u64) {
         let duration = Duration::from_secs(seconds);
         let earliest = self.before_open + duration;
         let latest = self.after_open + duration + Duration::from_millis(150);
