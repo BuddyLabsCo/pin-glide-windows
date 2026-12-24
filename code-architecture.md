@@ -103,11 +103,13 @@ within 500 lines.
   promote it on `completed` with both confirmations on the existing
   Receiver. Core owns promotion, rollback, session cancellation and the
   pending-add guard. Retire a failed attempt's provisional key and held
-  traffic before publishing its terminal result. Scope those changes to
-  the session that staged the key. Keep the delivery worker, Inbox and
-  connection running throughout. Windows starts the operation, displays its
-  QR and outcome, and edits the committed Sender name. Admit Add Sender once
-  recovery reconciliation has cleared the pending state.
+  traffic before publishing its terminal result, including supersession.
+  If rollback cannot write the registration, record a session-scoped cleanup
+  intent and retry independently of the remote cancellation response. Keep
+  the delivery worker, Inbox and connection running throughout. Windows
+  starts the operation, displays its QR and outcome, and edits the committed
+  Sender name. Admit Add Sender once recovery reconciliation has cleared the
+  pending state.
   In `recover_receiver`, the Service binds the Sender's fresh approval to the
   existing Receiver and session. The Receiver reports the active Pairing IDs
   whose local keys it can read. Both reports are required before redeeming with

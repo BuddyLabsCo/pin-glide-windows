@@ -9,7 +9,7 @@ use super::{
 use crate::{
     process::reception::ReceptionAdmission,
     registration::ReceiverStartup,
-    service::{PairingTarget, delivery::Reception},
+    service::{Confirmation, PairingTarget, delivery::Reception},
 };
 
 pub(super) async fn run(
@@ -291,8 +291,8 @@ async fn drive_pairing(
     if let Ok(pairing) = attempt
         .claim(store, service, target, &mut stopping, publish)
         .await
-        && let Ok(Some((session, attempt))) = pairing
-            .confirm(&mut stopping, |id| updates.committed(Some(id)))
+        && let Ok(Confirmation::Enrollment(session, attempt)) = pairing
+            .confirm_for_operation(&mut stopping, Some(&updates.snapshot))
             .await
     {
         finish_enrollment(

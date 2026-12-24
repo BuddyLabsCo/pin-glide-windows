@@ -1,4 +1,7 @@
-use std::{io::BufRead, net::TcpListener, path::Path};
+use std::{
+    net::TcpListener,
+    sync::{Arc, OnceLock, Weak},
+};
 
 use native_tls::TlsAcceptor;
 use receiver_core::{DeliveryStatus, Event, ReceptionStartup, registration::RegistrationStore};
@@ -12,7 +15,7 @@ const OLD_KEY: [u8; 32] = [21; 32];
 const SPARE_KEY: [u8; 32] = [22; 32];
 
 struct Receiver {
-    core: Core,
+    core: Arc<Core>,
     path: PathBuf,
     service: Service,
     settings: PairingSettings,
@@ -52,7 +55,14 @@ impl Claimed {
 }
 
 impl Receiver {
-    fn start(wake: impl Fn(&Path) + Send + Sync + 'static) -> Self {
+    fn start(wake: impl Fn(&Core) + Send + Sync + 'static) -> Self {
+        Self::start_with(wake, |_| {})
+    }
+
+    fn start_with(
+        wake: impl Fn(&Core) + Send + Sync + 'static,
+        configure: impl FnOnce(&mut RegistrationStore),
+    ) -> Self {
         let directory = tempdir().unwrap();
         let path = directory.path().join("registration.json");
         fs::write(&path, json!({
@@ -63,11 +73,19 @@ impl Receiver {
                 "spare-pairing":{"sender_id":"spare-sender","name":"Spare","protected_key":protect(&SPARE_KEY)},
             }
         }).to_string()).unwrap();
-        let wake_path = path.clone();
-        let core = Core::start(test_storage::storage(&directory), true, move || {
-            wake(&wake_path)
-        })
-        .unwrap();
+        let mut store = RegistrationStore::from_storage(test_storage::storage(&directory));
+        configure(&mut store);
+        let observer = Arc::new(OnceLock::<Weak<Core>>::new());
+        let on_wake = observer.clone();
+        let core = Arc::new(
+            Core::start_with_registration(store, true, move || {
+                if let Some(core) = on_wake.get().and_then(Weak::upgrade) {
+                    wake(&core);
+                }
+            })
+            .unwrap(),
+        );
+        assert!(observer.set(Arc::downgrade(&core)).is_ok());
         let (listener, service) = listen();
         let tls = acceptor();
         let settings = settings();
@@ -135,11 +153,39 @@ impl Receiver {
     fn accept_claim(
         &self,
         operation: receiver_core::PairingOperation,
-        mut request: BufReader<Connection>,
+        request: BufReader<Connection>,
         id: &str,
         pairing_id: &str,
         sender_id: &str,
     ) -> Claimed {
+        let (events, state, key) = self.scan(&operation, request, id, pairing_id, sender_id);
+        let report = accept_completion(self.request(), id);
+        let staged = read_registration(&self.path);
+        assert_eq!(
+            staged["provisional_pairing"],
+            json!({
+                "session_id":id,"pairing_id":pairing_id,"sender_id":sender_id,
+                "receiver_id":"receiver-1","protected_key":protect(&key),
+            })
+        );
+        assert_ne!(staged["provisional_pairing"]["protected_key"], json!(key));
+        Claimed {
+            operation,
+            events,
+            state,
+            report,
+            key,
+        }
+    }
+
+    fn scan(
+        &self,
+        operation: &receiver_core::PairingOperation,
+        mut request: BufReader<Connection>,
+        id: &str,
+        pairing_id: &str,
+        sender_id: &str,
+    ) -> (Socket, Value, [u8; 32]) {
         let (line, headers, body) = read_request_parts(&mut request);
         assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
         assert_bearer(&headers, RECEIVER_TOKEN);
@@ -165,23 +211,7 @@ impl Receiver {
         state["senderId"] = json!(sender_id);
         send_state(&mut events, &state);
         let key = sender_handshake(&mut events, &qr);
-        let report = accept_completion(self.request(), id);
-        let staged = read_registration(&self.path);
-        assert_eq!(
-            staged["provisional_pairing"],
-            json!({
-                "session_id":id,"pairing_id":pairing_id,"sender_id":sender_id,
-                "receiver_id":"receiver-1","protected_key":protect(&key),
-            })
-        );
-        assert_ne!(staged["provisional_pairing"]["protected_key"], json!(key));
-        Claimed {
-            operation,
-            events,
-            state,
-            report,
-            key,
-        }
+        (events, state, key)
     }
 
     fn deliver(&mut self, pairing: &str, sender: &str, key: &[u8; 32], seq: u8, text: &str) {

@@ -129,6 +129,52 @@ fn registered_core(directory: &tempfile::TempDir) -> Core {
 }
 
 #[test]
+fn add_sender_completion_callback_can_observe_the_committed_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Arc::new(registered_core(&directory));
+    let peer = Peer::new();
+    let credential = core.registration().receiver_credential().unwrap();
+    let ClaimFixture {
+        claim,
+        mut events,
+        mut session,
+        qr,
+    } = peer.claim_for(&core, EXPIRY, PairingTarget::AddSender(&credential));
+    let observer = Arc::clone(&core);
+    let (done, finished) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        runtime::run(async {
+            let completion = claim.confirm(std::future::pending::<()>(), move |id| {
+                assert_eq!(id, "pairing-1");
+                assert_eq!(
+                    observer.snapshot().pairing,
+                    Some(PairingStatus::Finished(PairingOutcome::KeyConfirmed(
+                        SessionState::Completed
+                    )))
+                );
+                assert_eq!(
+                    observer.registration().snapshot().unwrap().pairings[0].pairing_id,
+                    id
+                );
+            });
+            let result = tokio::spawn(completion).await.unwrap();
+            assert!(matches!(result, Ok(None)));
+            done.send(()).unwrap();
+        });
+    });
+    sender::sender_handshake(&mut events, &qr);
+    let mut request = accept_report(&peer);
+    session["receiverConfirmed"] = json!(true);
+    session["senderConfirmed"] = json!(true);
+    session["state"] = json!("completed");
+    write_snapshot(&mut request, &session).unwrap();
+    finished
+        .recv_timeout(Duration::from_secs(5))
+        .expect("completion callback returned");
+    worker.join().unwrap();
+}
+
+#[test]
 fn add_sender_uses_the_saved_credential_and_preserves_http_supersession_on_a_quiet_channel() {
     let directory = tempfile::tempdir().unwrap();
     let core = registered_core(&directory);
@@ -226,10 +272,7 @@ fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
             let result = scope.spawn(|| {
                 runtime::run(async {
                     assert_eq!(
-                        claim
-                            .confirm(std::future::pending::<()>(), |_| {})
-                            .await
-                            .err(),
+                        confirmation_failure(claim).await,
                         Some(PairingOutcome::Failed)
                     );
                 });
@@ -390,10 +433,7 @@ fn early_credential_ready_still_requires_a_valid_receiver_report() {
         let worker = scope.spawn(|| {
             runtime::run(async {
                 assert_eq!(
-                    claim
-                        .confirm(std::future::pending::<()>(), |_| {})
-                        .await
-                        .err(),
+                    confirmation_failure(claim).await,
                     Some(PairingOutcome::Failed)
                 );
             });

@@ -1,20 +1,51 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+#[cfg(feature = "test-support")]
+use receiver_core::registration::AddSenderCheckpoint;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
-#[test]
-fn cancellation_releases_the_staged_sender_before_notifying_the_host() {
-    let armed = Arc::new(AtomicBool::new(false));
-    let gate = armed.clone();
+fn observe_retirement() -> (
+    Receiver,
+    Arc<AtomicBool>,
+    mpsc::Receiver<(PairingOutcome, Value)>,
+) {
     let (saved, at_wake) = mpsc::channel();
-    let mut receiver = Receiver::start(move |path| {
-        if gate.swap(false, Ordering::Relaxed) {
-            saved.send(read_registration(path)).unwrap();
+    let armed = Arc::new(AtomicBool::new(false));
+    let capture = armed.clone();
+    let receiver = Receiver::start(move |core| {
+        while capture.load(Ordering::Acquire) {
+            let Some(event) = core.next_event() else {
+                break;
+            };
+            if let Event::State(snapshot) = event
+                && let Some(PairingStatus::Finished(outcome)) = snapshot.pairing
+                && capture.swap(false, Ordering::AcqRel)
+            {
+                let _ = saved.send((outcome, read_registration(core.registration().path())));
+            }
         }
     });
+    (receiver, armed, at_wake)
+}
+
+fn assert_retirement(
+    at_wake: mpsc::Receiver<(PairingOutcome, Value)>,
+    expected: PairingOutcome,
+    previous: &Value,
+) {
+    let (outcome, notified) = at_wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(outcome, expected);
+    assert!(notified["provisional_pairing"].is_null());
+    assert_eq!(notified["active_pairings"], previous["active_pairings"]);
+    assert_eq!(
+        notified["protected_receiver_token"],
+        previous["protected_receiver_token"]
+    );
+}
+
+#[test]
+fn cancellation_releases_the_staged_sender_before_notifying_the_host() {
+    let (mut receiver, armed, at_wake) = observe_retirement();
     let previous = read_registration(&receiver.path);
     let Claimed {
         operation,
@@ -33,20 +64,14 @@ fn cancellation_releases_the_staged_sender_before_notifying_the_host() {
     );
     receiver.expect_original("spare-pairing", "Spare", "Still receiving");
     receiver.assert_no_originals();
-    armed.store(true, Ordering::Relaxed);
+    armed.store(true, Ordering::Release);
     operation.cancel();
     assert_delete(receiver.request(), "canceled");
     assert_eq!(
         operation.progress(),
         PairingProgress::Finished(PairingOutcome::Canceled)
     );
-    let notified = at_wake.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(notified["provisional_pairing"].is_null());
-    assert_eq!(notified["active_pairings"], previous["active_pairings"]);
-    assert_eq!(
-        notified["protected_receiver_token"],
-        previous["protected_receiver_token"]
-    );
+    assert_retirement(at_wake, PairingOutcome::Canceled, &previous);
     receiver.deliver(
         "old-pairing",
         "old-sender",
@@ -61,11 +86,13 @@ fn cancellation_releases_the_staged_sender_before_notifying_the_host() {
 #[test]
 fn expiry_or_removal_discards_held_messages_without_interrupting_other_senders() {
     for removed in [false, true] {
-        let mut receiver = Receiver::start(|_| {});
+        let (mut receiver, armed, at_wake) = observe_retirement();
         let previous = read_registration(&receiver.path);
         let mut claimed = receiver.claim("retired", "new-pairing", "old-sender");
         claimed.report_receiver();
         receiver.deliver("new-pairing", "old-sender", &claimed.key, 1, "Discarded");
+        receiver.assert_no_originals();
+        armed.store(true, Ordering::Release);
         let outcome = if removed {
             send_event(
                 &mut receiver.live,
@@ -81,11 +108,8 @@ fn expiry_or_removal_discards_held_messages_without_interrupting_other_senders()
             PairingOutcome::Expired
         };
         claimed.expect(PairingProgress::Finished(outcome));
-        wait_for(
-            || read_registration(&receiver.path)["provisional_pairing"].is_null(),
-            "staged key removed",
-        );
-        receiver.assert_registration(&previous);
+        // The accepted removal journal can already hide the key from effective reads.
+        assert_retirement(at_wake, outcome, &previous);
         receiver.deliver(
             "spare-pairing",
             "spare-sender",
@@ -142,8 +166,104 @@ fn failed_promotion_rolls_back_the_candidate_and_keeps_the_original_association(
 }
 
 #[test]
-fn a_superseded_session_cannot_change_the_newer_attempt_while_its_delete_is_pending() {
-    let mut receiver = Receiver::start(|_| {});
+#[cfg(feature = "test-support")]
+fn local_cancellation_at_staging_deletes_the_unreported_session() {
+    let (receiver, paused, release) = pause_add_sender(AddSenderCheckpoint::Stage, "staging");
+    let operation = receiver.start_add();
+    let (_events, _, _) = receiver.scan(
+        &operation,
+        BufReader::new(receiver.request()),
+        "staging",
+        "new-pairing",
+        "old-sender",
+    );
+    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    operation.cancel();
+    release.send(()).unwrap();
+    assert_delete(receiver.request(), "staging");
+    assert_eq!(
+        operation.progress(),
+        PairingProgress::Finished(PairingOutcome::Canceled)
+    );
+    assert!(read_registration(&receiver.path)["provisional_pairing"].is_null());
+}
+
+#[test]
+#[cfg(windows)]
+fn rollback_waits_for_registration_writes_to_recover() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (mut receiver, armed, at_wake) = observe_retirement();
+    let previous = read_registration(&receiver.path);
+    let mut claimed = receiver.claim("locked", "new-pairing", "old-sender");
+    claimed.report_receiver();
+    receiver.deliver(
+        "new-pairing",
+        "old-sender",
+        &claimed.key,
+        1,
+        "Discarded after retry",
+    );
+    receiver.assert_no_originals();
+    armed.store(true, Ordering::Release);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&receiver.path)
+        .unwrap();
+    claimed.report_sender();
+    let mut deletion = BufReader::new(receiver.request());
+    let (request, headers, _) = read_request_parts(&mut deletion);
+    assert_eq!(request, "DELETE /v2/pairing-sessions/locked HTTP/1.1\r\n");
+    assert_bearer(&headers, TOKEN);
+    let journal = receiver.path.with_extension("cleanup.json");
+    wait_for(
+        || journal.is_file(),
+        "rollback obligation is durable despite the file lock",
+    );
+    assert_eq!(claimed.operation.progress(), PairingProgress::Confirming);
+    assert_eq!(at_wake.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        read_registration(&receiver.path)["provisional_pairing"]["session_id"],
+        "locked"
+    );
+
+    drop(lock);
+    assert_retirement(at_wake, PairingOutcome::Failed, &previous);
+    assert_eq!(
+        claimed.operation.progress(),
+        PairingProgress::Finished(PairingOutcome::Failed)
+    );
+    let reopened = RegistrationStore::from_storage(test_storage::storage(&receiver.directory));
+    assert_eq!(reopened.snapshot().unwrap().pairings.len(), 2);
+    assert_eq!(
+        reopened.receiver_credential().unwrap().receiver_id(),
+        "receiver-1"
+    );
+    receiver.assert_registration(&previous);
+    receiver.deliver(
+        "old-pairing",
+        "old-sender",
+        &OLD_KEY,
+        2,
+        "Original after retry",
+    );
+    receiver.expect_original("old-pairing", "Original", "Original after retry");
+    receiver.assert_no_originals();
+    no_content(deletion.get_mut());
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn superseded_local_work_cannot_commit_or_discard_a_newer_candidate() {
+    for checkpoint in [AddSenderCheckpoint::Retire, AddSenderCheckpoint::Promote] {
+        supersede_at(checkpoint);
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn supersede_at(checkpoint: AddSenderCheckpoint) {
+    let (mut receiver, paused, release) = pause_add_sender(checkpoint, "superseded");
     let mut old = receiver.claim("superseded", "old-candidate", "old-sender");
     old.report_receiver();
     receiver.deliver(
@@ -153,14 +273,40 @@ fn a_superseded_session_cannot_change_the_newer_attempt_while_its_delete_is_pend
         1,
         "Superseded message",
     );
+    if checkpoint == AddSenderCheckpoint::Promote {
+        old.report_sender();
+        paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
     let current = receiver.start_add();
-    let mut first = BufReader::new(receiver.request());
-    let second = BufReader::new(receiver.request());
-    let (creation, mut deletion) = if first.fill_buf().unwrap().starts_with(b"DELETE ") {
-        (second, first)
-    } else {
-        (first, second)
-    };
+    if checkpoint == AddSenderCheckpoint::Retire {
+        paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    assert_eq!(old.operation.progress(), PairingProgress::Confirming);
+    assert!(old.operation.qr().is_none());
+    assert_eq!(
+        read_registration(&receiver.path)["provisional_pairing"]["session_id"],
+        "superseded"
+    );
+
+    let mut current = receiver.accept_claim(
+        current,
+        BufReader::new(receiver.request()),
+        "current",
+        "new-pairing",
+        "old-sender",
+    );
+    current.report_receiver();
+    let staged = read_registration(&receiver.path);
+    receiver.deliver(
+        "new-pairing",
+        "old-sender",
+        &current.key,
+        2,
+        "Held by the current attempt",
+    );
+    release.send(()).unwrap();
+
+    let mut deletion = BufReader::new(receiver.request());
     let (request, headers, _) = read_request_parts(&mut deletion);
     assert_eq!(
         request,
@@ -168,25 +314,17 @@ fn a_superseded_session_cannot_change_the_newer_attempt_while_its_delete_is_pend
     );
     assert_bearer(&headers, TOKEN);
     old.expect(PairingProgress::Finished(PairingOutcome::Superseded));
-
-    let mut current =
-        receiver.accept_claim(current, creation, "current", "new-pairing", "old-sender");
-    current.report_receiver();
-    let staged = read_registration(&receiver.path);
-    no_content(deletion.get_mut());
-    wait_for(
-        || old.operation.worker_finished(),
-        "superseded operation exited",
-    );
+    assert!(!old.operation.worker_finished());
     assert_eq!(read_registration(&receiver.path), staged);
     receiver.deliver(
         "spare-pairing",
         "spare-sender",
         &SPARE_KEY,
-        2,
+        3,
         "Spare during supersession",
     );
     receiver.expect_original("spare-pairing", "Spare", "Spare during supersession");
+    receiver.assert_no_originals();
     current.report_sender();
     current.expect(PairingProgress::Completed {
         pairing_id: "new-pairing".into(),
@@ -195,9 +333,41 @@ fn a_superseded_session_cannot_change_the_newer_attempt_while_its_delete_is_pend
         "new-pairing",
         "old-sender",
         &current.key,
-        3,
+        4,
         "Only the current Sender",
     );
+    receiver.expect_original("new-pairing", "Original", "Held by the current attempt");
     receiver.expect_original("new-pairing", "Original", "Only the current Sender");
     receiver.assert_no_originals();
+    no_content(deletion.get_mut());
+    wait_for(
+        || old.operation.worker_finished(),
+        "superseded operation exited",
+    );
+}
+
+#[cfg(feature = "test-support")]
+fn pause_add_sender(
+    checkpoint: AddSenderCheckpoint,
+    id: &'static str,
+) -> (Receiver, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (enter, paused) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = std::sync::Mutex::new(resume);
+    let receiver = Receiver::start_with(
+        |_| {},
+        |store| {
+            store.before_add_sender_for_test(move |point, session| {
+                if point == checkpoint && session == id {
+                    enter.send(()).unwrap();
+                    resume
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(8))
+                        .unwrap();
+                }
+            });
+        },
+    );
+    (receiver, paused, release)
 }

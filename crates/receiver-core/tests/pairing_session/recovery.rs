@@ -142,10 +142,7 @@ fn recovery_rejects_a_reserved_pairing_id_on_both_channels() {
                         )
                         .await
                     {
-                        Ok(claim) => claim
-                            .confirm(std::future::pending::<()>(), |_| {})
-                            .await
-                            .err(),
+                        Ok(claim) => confirmation_failure(claim).await,
                         Err(outcome) => Some(outcome),
                     };
                 });

@@ -2,10 +2,53 @@ use std::io;
 
 use super::{
     PairingReference, ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore,
-    pending_add,
+    pending_add, registration_writer, replace_json,
 };
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddSenderCheckpoint {
+    Stage,
+    Promote,
+    Retire,
+}
+
+#[cfg(feature = "test-support")]
+pub(super) type AddSenderHook = std::sync::Arc<dyn Fn(AddSenderCheckpoint, &str) + Send + Sync>;
+
 impl RegistrationStore {
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn before_add_sender_for_test(
+        &mut self,
+        hook: impl Fn(AddSenderCheckpoint, &str) + Send + Sync + 'static,
+    ) {
+        self.before_add_sender = Some(std::sync::Arc::new(hook));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn add_sender_checkpoint(&self, checkpoint: AddSenderCheckpoint, session: &str) {
+        if let Some(hook) = &self.before_add_sender {
+            hook(checkpoint, session);
+        }
+    }
+
+    pub(crate) fn discard_add_sender(&self, session: &str, receiver: &str) -> io::Result<()> {
+        let _writer = registration_writer()?;
+        if !self.has_staged_add(session, receiver)? {
+            return Ok(());
+        }
+        let mut next = self.read()?;
+        next.discard_staged_add(session, receiver);
+        self.normalize_for_write(&mut next)?;
+        replace_json(&self.path, &next)
+    }
+
+    pub(crate) fn has_staged_add(&self, session: &str, receiver: &str) -> io::Result<bool> {
+        Ok(Self::read_file(&self.path)?.matches_staged_add(session, receiver))
+    }
+
     pub(super) fn stage_add_sender(
         &self,
         reference: &PairingReference<'_>,
@@ -48,6 +91,21 @@ impl RegistrationStore {
 }
 
 impl Registration {
+    fn matches_staged_add(&self, session: &str, receiver: &str) -> bool {
+        self.enrollment.is_none()
+            && self.provisional_pairing.as_ref().is_some_and(|pairing| {
+                pairing.session_id == session && pairing.receiver_id == receiver
+            })
+    }
+
+    pub(super) fn discard_staged_add(&mut self, session: &str, receiver: &str) -> bool {
+        let matches = self.matches_staged_add(session, receiver);
+        if matches {
+            self.provisional_pairing = None;
+        }
+        matches
+    }
+
     fn validate_add_sender(&self, pairing: &ProvisionalPairing) -> io::Result<()> {
         if self.receiver_id.as_ref() != Some(&pairing.receiver_id)
             || self.protected_receiver_token.is_none()

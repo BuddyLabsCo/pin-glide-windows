@@ -132,6 +132,17 @@ impl PairingAttempt {
         }
     }
 
+    pub(crate) fn cancellation_requested(&self) -> bool {
+        *self.observer.cancel.borrow()
+    }
+
+    pub(crate) fn process_stopping(&self) -> impl Future<Output = ()> + use<> {
+        let mut stopping = self.observer.commands.stopping.subscribe();
+        async move {
+            let _ = stopping.wait_for(|stop| *stop).await;
+        }
+    }
+
     fn current_for(
         &self,
         phase: PairingStatus,
@@ -197,7 +208,7 @@ impl PairingAttempt {
         Ok((committed, wake))
     }
 
-    pub(super) fn notify_commit(&self, wake: bool) {
+    pub(crate) fn notify_commit(&self, wake: bool) {
         if wake {
             (self.observer.commands.wake)();
         }
