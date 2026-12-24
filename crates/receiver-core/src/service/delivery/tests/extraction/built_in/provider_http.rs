@@ -440,14 +440,14 @@ fn built_in_https_inference_respects_source_edits_and_scoped_cancellation() {
                 update(&core, &survivor, ExtractionState::Pending).await;
                 let requested_at = second_requested.await.unwrap();
                 core.set_model_source(ModelSource::Custom).unwrap();
-                let senders = core
-                    .registration()
-                    .watch_pairing_senders("receiver", &inbox)
-                    .unwrap();
-                assert_eq!(worker.apply_control(
-                core.registration(), "receiver", Some(&senders), &inbox, "pairing_removed",
-                r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
-            ), Ok(true));
+                let queue = worker.queue.get().unwrap();
+                assert_eq!(
+                    queue.apply_control(
+                        "pairing_removed",
+                        r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
+                    ),
+                    Ok(true)
+                );
                 first_disconnected.await.unwrap();
                 survivor_open.await.unwrap();
                 assert!(!removed.is_active());
@@ -460,11 +460,7 @@ fn built_in_https_inference_respects_source_edits_and_scoped_cancellation() {
                     }
                     Cancel::Exit => core.stop(),
                     Cancel::Revoke => assert_eq!(
-                        worker.apply_control(
-                            core.registration(),
-                            "receiver",
-                            Some(&senders),
-                            &inbox,
+                        queue.apply_control(
                             "device_revoked",
                             r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                         ),

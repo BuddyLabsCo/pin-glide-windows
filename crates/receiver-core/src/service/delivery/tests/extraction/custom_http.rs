@@ -290,10 +290,9 @@ fn custom_cancels_in_flight_requests_on_removal_revocation_and_exit() {
             update(&core, &survivor, ExtractionState::Pending).await;
             let (mut survivor_stream, payload) = request(&listener, KEY).await;
             assert_eq!(payload["messages"][1]["content"], "```text\nTablet 0192\n```");
-            let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
             assert_eq!(
-                worker.apply_control(
-                    core.registration(), "receiver", Some(&senders), &inbox, "pairing_removed",
+                worker.queue.get().unwrap().apply_control(
+                    "pairing_removed",
                     r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
                 ),
                 Ok(true)
@@ -307,8 +306,8 @@ fn custom_cancels_in_flight_requests_on_removal_revocation_and_exit() {
                 core.stop();
             } else {
                 assert_eq!(
-                    worker.apply_control(
-                        core.registration(), "receiver", Some(&senders), &inbox, "device_revoked",
+                    worker.queue.get().unwrap().apply_control(
+                    "device_revoked",
                         r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                     ),
                     Err(DeliveryStatus::Revoked)

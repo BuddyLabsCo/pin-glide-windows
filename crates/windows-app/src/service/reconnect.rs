@@ -73,27 +73,22 @@ impl<'a> Reconnect<'a> {
         store: &RegistrationStore,
         connection: DeliveryConnection,
     ) {
-        let authenticate = start_processing(store, self.updates, self.service, &self.credential);
+        let queue = start_processing(store, self.updates, self.service, &self.credential);
         self.connection_loop
             .receive_authenticated(
                 self.service,
                 &self.credential,
                 connection,
-                &authenticate,
-                authenticate.queue,
+                self.updates,
+                queue,
             )
             .await;
     }
 
     pub(super) async fn receive_registered(&mut self, store: &RegistrationStore) {
-        let authenticate = start_processing(store, self.updates, self.service, &self.credential);
+        let queue = start_processing(store, self.updates, self.service, &self.credential);
         self.connection_loop
-            .receive_registered(
-                self.service,
-                &self.credential,
-                &authenticate,
-                authenticate.queue,
-            )
+            .receive_registered(self.service, &self.credential, self.updates, queue)
             .await;
     }
 }

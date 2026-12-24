@@ -252,12 +252,6 @@ impl DeliveryHost for ClosedDisplay {
         None
     }
     fn delivery_status(&self, _: DeliveryStatus) {}
-    fn control(&self, _: &str, _: &str) -> Result<(), DeliveryStatus> {
-        Err(DeliveryStatus::Protocol)
-    }
-    fn hold(&self, _: &str, _: Option<&str>) -> bool {
-        false
-    }
 }
 
 #[test]
@@ -305,12 +299,6 @@ impl DeliveryHost for SyntheticDisplay<'_> {
     }
     fn delivery_status(&self, status: DeliveryStatus) {
         self.0.commands.submit(Command::Delivery(status)).unwrap();
-    }
-    fn control(&self, _: &str, _: &str) -> Result<(), DeliveryStatus> {
-        Err(DeliveryStatus::Protocol)
-    }
-    fn hold(&self, _: &str, _: Option<&str>) -> bool {
-        false
     }
 }
 

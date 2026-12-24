@@ -373,11 +373,7 @@ fn delayed_acquisition(revoke: bool) {
             let started = request.await.unwrap();
             if revoke {
                 assert!(matches!(
-                    worker.apply_control(
-                        core.registration(),
-                        "receiver",
-                        None,
-                        &inbox,
+                    worker.queue.get().unwrap().apply_control(
                         "device_revoked",
                         r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                     ),

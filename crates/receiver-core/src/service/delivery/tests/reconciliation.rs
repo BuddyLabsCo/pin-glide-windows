@@ -7,7 +7,7 @@ use crate::{
     registration_fixture::{TOKEN, store_with},
     service::tests::{socket, tls},
 };
-use processing::ControlHost;
+use processing::StateHost;
 use tokio::sync::oneshot;
 
 #[path = "../../../../tests/support/pairing_snapshot.rs"]
@@ -99,12 +99,11 @@ fn held_snapshot(remove_unknown: bool) {
     core.run(async {
         let mut worker = DeliveryWorker::default();
         let inbox = Arc::new(Mutex::new(Default::default()));
-        let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
         let queue = worker.start_authenticated(
             &store, "receiver", inbox.clone(),
             OriginalTarget::Host(Arc::new(drop)), None, || None,
         );
-        let host = ControlHost { core: &core, worker: &worker, senders, inbox };
+        let host = StateHost(&core);
         let (client, peer) = tokio::io::duplex(4096);
         let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;

@@ -37,7 +37,7 @@ impl RegistrationStore {
             |next| next.finish_add_sender(session_id, receiver_id, completed),
             |committed, (pairing_id, replaced)| {
                 self.refresh_pairing_watch(committed, receiver_id, replaced.as_deref());
-                pending_add::finish_pending_add(self, session_id);
+                pending_add::finish_pending_add(self, session_id, pairing_id.is_some());
                 if pairing_id.is_some() {
                     self.changed();
                 }

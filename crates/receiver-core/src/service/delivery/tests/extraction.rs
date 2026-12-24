@@ -390,14 +390,14 @@ fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
             let removed = original(&core, peer, 5, "Removed AB07", false, false).await;
             update(&core, &removed, ExtractionState::Pending).await;
             let mut key = acquire(&mut calls).await;
-            let senders = core
-                .registration()
-                .watch_pairing_senders("receiver", &inbox)
-                .unwrap();
-            assert_eq!(worker.apply_control(
-                core.registration(), "receiver", Some(&senders), &inbox, "pairing_removed",
-                r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
-            ), Ok(true));
+            let queue = worker.queue.get().unwrap();
+            assert_eq!(
+                queue.apply_control(
+                    "pairing_removed",
+                    r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
+                ),
+                Ok(true)
+            );
             timeout(WRITE_LIMIT, key.closed()).await.unwrap();
             assert!(key.send(Ok(())).is_err() && !removed.is_active());
             assert!(survivor.is_active() && !tablet.is_closed());
@@ -407,11 +407,7 @@ fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
                 return;
             } else {
                 assert_eq!(
-                    worker.apply_control(
-                        core.registration(),
-                        "receiver",
-                        Some(&senders),
-                        &inbox,
+                    queue.apply_control(
                         "device_revoked",
                         r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                     ),

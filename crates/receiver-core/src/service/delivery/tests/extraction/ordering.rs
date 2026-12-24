@@ -133,10 +133,6 @@ fn later_arrival_replaces_the_first_completed_code_at_the_same_instant() {
 fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
     let (_directory, core, inbox, mut calls) = setup();
     core.run(with_delivery(&core, &inbox, async |peer, worker| {
-        let senders = core
-            .registration()
-            .watch_pairing_senders("receiver", &inbox)
-            .unwrap();
         let historical = pending(&core, peer, &mut calls, (Tablet, 1, "Earlier 1111", None)).await;
         finish(&core, historical, "1111").await;
         let older = pending(&core, peer, &mut calls, (Tablet, 2, "Older 2222", None)).await;
@@ -156,11 +152,7 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
             .unwrap();
         assert_latest(&core, "3333");
         assert_eq!(
-            worker.apply_control(
-                core.registration(),
-                "receiver",
-                Some(&senders),
-                &inbox,
+            worker.queue.get().unwrap().apply_control(
                 "pairing_removed",
                 r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
             ),
@@ -176,11 +168,7 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
         core.set_extraction_enabled(false).unwrap();
         assert_latest(&core, "4444");
         assert_eq!(
-            worker.apply_control(
-                core.registration(),
-                "receiver",
-                Some(&senders),
-                &inbox,
+            worker.queue.get().unwrap().apply_control(
                 "device_revoked",
                 r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
             ),

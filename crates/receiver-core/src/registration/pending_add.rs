@@ -1,16 +1,35 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use tokio::sync::watch;
 
 use super::{PairingReference, ProvisionalPairing, RegistrationStore};
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct PendingAdd {
+    pub(crate) attempt: Arc<AddSenderAttempt>,
+    pub(crate) removed: bool,
+}
+
+pub(crate) struct AddSenderAttempt {
     session_id: String,
     receiver_id: String,
     sender_id: String,
     pairing_id: String,
-    pub(crate) removed: bool,
+    // Accepted deliveries can still reference the attempt after it leaves the watch.
+    promoted: AtomicBool,
+}
+
+impl PartialEq for PendingAdd {
+    fn eq(&self, other: &Self) -> bool {
+        self.removed == other.removed && Arc::ptr_eq(&self.attempt, &other.attempt)
+    }
 }
 
 type PendingAdds = BTreeMap<PathBuf, PendingAdd>;
@@ -35,10 +54,13 @@ pub(crate) fn track_pending_add(store: &RegistrationStore, reference: &PairingRe
         pending.insert(
             store.path().to_owned(),
             PendingAdd {
-                session_id: reference.session_id.into(),
-                receiver_id: reference.receiver_id.into(),
-                sender_id: reference.sender_id.into(),
-                pairing_id: reference.pairing_id.into(),
+                attempt: Arc::new(AddSenderAttempt {
+                    session_id: reference.session_id.into(),
+                    receiver_id: reference.receiver_id.into(),
+                    sender_id: reference.sender_id.into(),
+                    pairing_id: reference.pairing_id.into(),
+                    promoted: AtomicBool::default(),
+                }),
                 removed: false,
             },
         );
@@ -57,20 +79,21 @@ impl AddSenderGuard {
         let mut pending = watch_pending_adds();
         let _ = pending
             .wait_for(|entries| {
-                entries
-                    .get(&self.path)
-                    .is_none_or(|entry| entry.session_id != self.session_id || entry.removed)
+                entries.get(&self.path).is_none_or(|entry| {
+                    entry.attempt.session_id != self.session_id || entry.removed
+                })
             })
             .await;
     }
 }
 
-pub(super) fn finish_pending_add(store: &RegistrationStore, session_id: &str) {
+pub(super) fn finish_pending_add(store: &RegistrationStore, session_id: &str, promoted: bool) {
     PENDING.send_if_modified(|pending| {
-        if pending
-            .get(store.path())
-            .is_some_and(|entry| entry.session_id == session_id && !entry.removed)
+        if let Some(entry) = pending.get(store.path())
+            && entry.attempt.session_id == session_id
+            && !entry.removed
         {
+            entry.attempt.promoted.store(promoted, Ordering::Release);
             pending.remove(store.path());
             return true;
         }
@@ -96,10 +119,16 @@ pub(crate) fn remove_pending_add(
     });
 }
 
+impl AddSenderAttempt {
+    pub(crate) fn promoted(&self) -> bool {
+        self.promoted.load(Ordering::Acquire)
+    }
+}
+
 impl PendingAdd {
     pub(super) fn owns(&self, pairing: &ProvisionalPairing) -> bool {
         !self.removed
-            && self.session_id == pairing.session_id
+            && self.attempt.session_id == pairing.session_id
             && self.matches(
                 &pairing.receiver_id,
                 &pairing.sender_id,
@@ -108,9 +137,9 @@ impl PendingAdd {
     }
 
     pub(crate) fn matches(&self, receiver_id: &str, sender_id: &str, pairing_id: &str) -> bool {
-        self.receiver_id == receiver_id
-            && self.sender_id == sender_id
-            && self.pairing_id == pairing_id
+        self.attempt.receiver_id == receiver_id
+            && self.attempt.sender_id == sender_id
+            && self.attempt.pairing_id == pairing_id
     }
 }
 
@@ -119,7 +148,7 @@ impl Drop for AddSenderGuard {
         PENDING.send_if_modified(|pending| {
             let current = pending
                 .get(&self.path)
-                .is_some_and(|entry| entry.session_id == self.session_id);
+                .is_some_and(|entry| entry.attempt.session_id == self.session_id);
             if current {
                 pending.remove(&self.path);
             }

@@ -20,12 +20,6 @@ impl DeliveryHost for ObservedDisplay<'_> {
             .unwrap();
         self.statuses.send(status).unwrap();
     }
-    fn control(&self, _: &str, _: &str) -> Result<(), DeliveryStatus> {
-        Err(DeliveryStatus::Protocol)
-    }
-    fn hold(&self, _: &str, _: Option<&str>) -> bool {
-        false
-    }
 }
 
 async fn expect_readiness(

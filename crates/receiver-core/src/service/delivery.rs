@@ -16,7 +16,7 @@ use crate::{
     DeliveryStatus,
     delivery::{Arrival, usable_correlation},
     process::{Commands, LockedDelivery},
-    registration::{CredentialRejection, ReceiverCredential},
+    registration::{CredentialRejection, ReceiverCredential, pending_add::AddSenderAttempt},
     settings::ExtractionSettings,
 };
 
@@ -26,7 +26,8 @@ mod reconnect;
 #[cfg(test)]
 mod tests;
 mod transport;
-pub use processing::{OriginalTarget, hold_pending_delivery};
+use processing::DeliveryRegistration;
+pub use processing::OriginalTarget;
 pub use reconnect::{ConnectionLoop, Connectivity, ConnectivityEvents, ConnectivitySource};
 use transport::Transport;
 
@@ -45,27 +46,23 @@ pub(super) struct IncomingDelivery {
     text: Utf8Bytes,
     arrival: Arrival,
     hold_capacity: Option<OwnedSemaphorePermit>,
+    pending_add: Option<Arc<AddSenderAttempt>>,
     extraction: Option<ExtractionSettings>,
     locked: Option<LockedDelivery>,
 }
 
 pub struct QueuedDelivery {
     incoming: IncomingDelivery,
-    held_capacity: bool,
     _capacity: OwnedSemaphorePermit,
 }
 
 impl QueuedDelivery {
-    pub fn text(&self) -> &str {
+    fn text(&self) -> &str {
         &self.incoming.text
     }
 
-    pub fn arrival(&self) -> Arrival {
+    fn arrival(&self) -> Arrival {
         self.incoming.arrival
-    }
-
-    pub fn held(&self) -> bool {
-        self.held_capacity
     }
 }
 
@@ -76,6 +73,7 @@ pub struct DeliveryQueue {
     readiness: OnceLock<Readiness>,
     cancellation: OnceLock<DeliveryCancellation>,
     commands: Option<Arc<Commands>>,
+    registration: Option<DeliveryRegistration>,
     reconciliation_jobs: Mutex<JoinSet<()>>,
     replay_cleanup: Arc<AtomicBool>,
 }
@@ -126,6 +124,7 @@ impl DeliveryQueue {
                 readiness: OnceLock::new(),
                 cancellation: OnceLock::new(),
                 commands: None,
+                registration: None,
                 reconciliation_jobs: Mutex::new(JoinSet::new()),
                 replay_cleanup: Arc::default(),
             },
@@ -221,6 +220,7 @@ impl DeliveryWorker {
     fn start<F: Future<Output = ()> + 'static>(
         &self,
         commands: Option<Arc<Commands>>,
+        registration: Option<DeliveryRegistration>,
         process: impl FnOnce(Deliveries, DeliveryCancellation) -> F + Send + 'static,
     ) -> &DeliveryQueue {
         let mut task = self.task.lock().unwrap();
@@ -230,6 +230,7 @@ impl DeliveryWorker {
         );
         let (mut queue, deliveries) = DeliveryQueue::channel();
         queue.commands = commands;
+        queue.registration = registration;
         assert!(queue.cancellation.set(self.cancelled.clone()).is_ok());
         assert!(self.queue.set(queue).is_ok());
         let cancelled = self.cancelled.clone();
@@ -291,8 +292,6 @@ pub trait DeliveryHost {
     fn unlocked_epoch(&self) -> Option<u64>;
     fn delivery_status(&self, status: DeliveryStatus);
     fn registration_changed(&self) {}
-    fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus>;
-    fn hold(&self, text: &str, sender_id: Option<&str>) -> bool;
 }
 
 pub trait Power {

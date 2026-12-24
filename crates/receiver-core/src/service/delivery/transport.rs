@@ -186,11 +186,9 @@ where
                 Ok(SocketEvent::Outgoing(result, incoming)) => {
                     if let Some(mut incoming) = incoming {
                         let (queue, capacity) = capacity.take().expect("Receipt requires capacity");
-                        let held_capacity = incoming.hold_capacity.is_some();
                         let permit = incoming.hold_capacity.take().or(capacity);
                         queue.send(QueuedDelivery {
                             incoming,
-                            held_capacity,
                             _capacity: permit.expect("Receipt requires delivery capacity"),
                         });
                     }
@@ -238,7 +236,8 @@ where
                 let header: EventHeader =
                     serde_json::from_str(&text).map_err(|_| DeliveryStatus::Protocol)?;
                 if let Some(reply) = receipt(&header).map_err(|_| DeliveryStatus::Protocol)? {
-                    let hold_capacity = if self.updates.hold(&text, header.sender_id.as_deref()) {
+                    let pending_add = self.queue.pending_add(&text, header.sender_id.as_deref());
+                    let hold_capacity = if pending_add.is_some() {
                         let Ok(permit) = self.queue.hold_capacity.clone().try_acquire_owned()
                         else {
                             return Ok(());
@@ -265,13 +264,14 @@ where
                         text,
                         arrival,
                         hold_capacity,
+                        pending_add,
                         extraction,
                         locked,
                     };
                     self.outbound
                         .push_back((Message::text(reply), Some(incoming)));
-                } else {
-                    self.updates.control(&header.kind, &text)?;
+                } else if self.queue.apply_control(&header.kind, &text)? {
+                    self.updates.registration_changed();
                 }
             }
             Some(Ok(Message::Ping(_))) => {

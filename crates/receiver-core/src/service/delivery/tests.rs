@@ -24,7 +24,7 @@ async fn delivery_worker_joins_after_cancellation_with_an_open_queue() {
     let mut worker = DeliveryWorker::default();
     let (started, running) = tokio::sync::oneshot::channel();
     let (finished, mut joined) = tokio::sync::oneshot::channel();
-    let _queue = worker.start(None, move |_deliveries, cancelled| async move {
+    let _queue = worker.start(None, None, move |_deliveries, cancelled| async move {
         started.send(()).unwrap();
         cancelled.cancelled().await;
         finished.send(()).unwrap();
@@ -40,7 +40,7 @@ async fn delivery_worker_retains_its_task_if_finishing_is_interrupted() {
     let (cancelled, stopping) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     let (finished, mut joined) = tokio::sync::oneshot::channel();
-    let _queue = worker.start(None, move |_deliveries, cancel| async move {
+    let _queue = worker.start(None, None, move |_deliveries, cancel| async move {
         cancel.cancelled().await;
         cancelled.send(()).unwrap();
         released.await.unwrap();
@@ -482,12 +482,6 @@ impl DeliveryHost for TestHost {
         Some(0)
     }
     fn delivery_status(&self, _: DeliveryStatus) {}
-    fn control(&self, _: &str, _: &str) -> Result<(), DeliveryStatus> {
-        Ok(())
-    }
-    fn hold(&self, _: &str, _: Option<&str>) -> bool {
-        false
-    }
 }
 
 impl Power for TestHost {

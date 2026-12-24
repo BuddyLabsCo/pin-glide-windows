@@ -106,7 +106,10 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         || fs::read_to_string(&journal).is_ok_and(|text| text.contains("PairingRemoved")),
         "The Pairing removal was not journaled while replacement was denied",
     );
-    assert_eq!(operation.delivery_status(), DeliveryStatus::Ready);
+    support::wait_for(
+        || operation.delivery_status() == DeliveryStatus::Ready,
+        "The surviving Pairing did not restore Ready after removal",
+    );
     assert_eq!(fs::read(&path).unwrap(), old_bytes);
     revoke.send(()).unwrap();
     support::wait_for(
