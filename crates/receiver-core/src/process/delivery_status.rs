@@ -35,6 +35,24 @@ impl Commands {
 }
 
 impl DeliveryObserver {
+    pub(super) fn refresh_registration(&self) {
+        let mut state = self.commands.state.lock().unwrap();
+        if state.delivery_generation == self.generation && !*self.commands.stopping.borrow() {
+            state.pending.retain(Event::is_current);
+            self.commands.enqueue(state, Event::Refresh);
+        }
+    }
+
+    pub(super) fn retire_inbox(&self) {
+        let mut state = self.commands.state.lock().unwrap();
+        if state.delivery_generation == self.generation {
+            if let Some(inbox) = state.delivery_inbox.take() {
+                inbox.lock().unwrap().revoke();
+            }
+            state.pending.retain(Event::is_current);
+        }
+    }
+
     pub fn attach_inbox(&self, inbox: &Arc<Mutex<Inbox>>) {
         let mut state = self.commands.state.lock().unwrap();
         if state.delivery_generation == self.generation

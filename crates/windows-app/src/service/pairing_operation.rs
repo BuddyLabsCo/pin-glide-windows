@@ -9,10 +9,10 @@ use receiver_core::{
     Command, Core, DeliveryObserver, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
-    registration::{ReceiverCredential, ReceiverStartup},
+    registration::ReceiverStartup,
     service::{
         PairingAttempt,
-        delivery::{DeliveryWorker, OriginalTarget},
+        delivery::{DeliveryConnection, OriginalTarget, Reception},
     },
 };
 use tokio::sync::{oneshot, watch};
@@ -63,17 +63,15 @@ pub enum PairingStart {
     Fresh,
     RecoverReceiver,
     Registered,
-    SavedReceiver(Result<Box<ReceiverCredential>, DeliveryStatus>),
     AddSender,
 }
 
 impl PairingStart {
     fn resolve_open(self, store: Option<&RegistrationStore>) -> (Self, bool) {
         if matches!(self, Self::PairOrResume)
-            && let Some(decision @ (Self::ResumePending | Self::StartupUnavailable, _)) =
-                Self::for_startup(
-                    store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup),
-                )
+            && let Some(decision) = Self::enrollment_startup(
+                store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup),
+            )
         {
             decision
         } else {
@@ -81,17 +79,13 @@ impl PairingStart {
         }
     }
 
-    pub(crate) fn for_startup(startup: ReceiverStartup) -> Option<(Self, bool)> {
+    fn enrollment_startup(startup: ReceiverStartup) -> Option<(Self, bool)> {
         Some(match startup {
-            ReceiverStartup::Registered(credential) => (Self::SavedReceiver(Ok(credential)), false),
-            ReceiverStartup::UnusableCredential(status) => {
-                (Self::SavedReceiver(Err(status)), false)
-            }
             ReceiverStartup::PendingEnrollment {
                 recovering_receiver,
             } => (Self::ResumePending, recovering_receiver),
             ReceiverStartup::Unavailable => (Self::StartupUnavailable, false),
-            ReceiverStartup::Unregistered => return None,
+            _ => return None,
         })
     }
 }
@@ -106,7 +100,6 @@ pub(super) struct ProgressUpdates {
     pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
     pub(super) original_target: OriginalTarget,
-    pub(super) authentication: DeliveryWorker,
 }
 
 fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
@@ -118,10 +111,26 @@ fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
 }
 
 impl ProgressUpdates {
-    pub(super) fn attach_delivery_inbox(&self) {
+    pub(super) async fn receive(
+        &self,
+        receiver: &mut Reception<'_>,
+        store: &RegistrationStore,
+        first: Option<DeliveryConnection>,
+        stopping: impl Future<Output = ()>,
+    ) {
         if let Some(observer) = &self.delivery_observer {
             observer.attach_inbox(&self.inbox);
         }
+        receiver
+            .receive(
+                store,
+                first,
+                self,
+                self.inbox.clone(),
+                self.original_target.clone(),
+                stopping,
+            )
+            .await;
     }
 
     pub(super) fn registration_failed(&self, attempt: &PairingAttempt, outcome: PairingOutcome) {

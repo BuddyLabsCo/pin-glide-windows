@@ -71,7 +71,8 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     let (pong, ready) = mpsc::channel();
     let (revoke, revoking) = mpsc::channel();
     let server = thread::spawn(move || {
-        let mut socket = accept_delivery(accept(&acceptor(), &listener));
+        let tls = acceptor();
+        let mut socket = accept_delivery(accept(&tls, &listener));
         send_event(
             &mut socket,
             json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}),
@@ -87,10 +88,30 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         assert_peer_left(&mut socket);
         let retry_limit = Instant::now() + Duration::from_secs(2);
         while Instant::now() < retry_limit {
-            assert!(
-                matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
-            );
-            thread::sleep(Duration::from_millis(20));
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    stream
+                        .set_write_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    // A Pairings query already in flight can reach the listener as revocation closes the socket.
+                    if let Ok(stream) = tls.accept(stream)
+                        && let Ok(request) = Connection::new(stream)
+                    {
+                        assert!(
+                            request.is_pairing_snapshot(),
+                            "revocation allowed another Delivery upgrade"
+                        );
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!("Service fixture accept failed: {error}"),
+            }
         }
     });
     let operation = PairingOperation::start_with_registration(

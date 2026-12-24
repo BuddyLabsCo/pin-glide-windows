@@ -196,6 +196,11 @@ fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
 
 #[test]
 fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
+    use receiver_core::{
+        ReceptionStartup,
+        service::delivery::{Connectivity, ConnectivitySource},
+    };
+
     let directory = tempfile::tempdir().unwrap();
     let storage = test_storage::storage(&directory);
     let protect = storage.protect;
@@ -208,20 +213,25 @@ fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
         "protected_receiver_token": protect(RECEIVER_TOKEN.as_bytes()).unwrap()
     }).to_string();
     fs::write(path, &saved).unwrap();
-    let ReceiverStartup::Registered(credential) = core.registration().startup() else {
-        panic!("Core did not load the saved credential");
-    };
-    let blocked = block_reads(path);
     let (listener, service) = listen();
     listener.set_nonblocking(true).unwrap();
-    let operation = PairingOperation::start_on(
-        &core,
-        || Some(0),
-        move || Some(service),
-        PairingStart::SavedReceiver(Ok(credential)),
+    let power = ConnectivitySource::new(Connectivity {
+        suspended: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        core.start_reception(Some(service), &power, || Some(0), || None)
+            .unwrap(),
+        ReceptionStartup::Registered
     );
+    let tls = acceptor();
+    let mut snapshot = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
+    write_response(&mut snapshot, "503 Service Unavailable", &json!({}));
+    drop(snapshot);
+    let blocked = block_reads(path);
+    power.set_suspended(false);
     wait_for(
-        || operation.delivery_status() == DeliveryStatus::Disconnected,
+        || core.snapshot().delivery == DeliveryStatus::Disconnected,
         "the saved Receiver did not wait for readable registration",
     );
     assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
@@ -229,11 +239,11 @@ fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
 
     let mut delivery = accept_delivery(accept(&acceptor(), &listener));
     wait_for(
-        || operation.delivery_status() == DeliveryStatus::Ready,
+        || core.snapshot().delivery == DeliveryStatus::Ready,
         "the saved Receiver did not reconnect after reading became possible",
     );
     assert_eq!(fs::read(path).unwrap(), saved.as_bytes());
-    operation.shutdown();
+    core.stop();
     assert_peer_left(&mut delivery);
 }
 

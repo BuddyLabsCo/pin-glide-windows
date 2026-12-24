@@ -34,7 +34,6 @@ pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receive
             inbox: Default::default(),
             original_target: OriginalTarget::Host(std::sync::Arc::new(drop)),
             unlocked_epoch: || Some(0),
-            authentication: Default::default(),
         },
         progress,
     )

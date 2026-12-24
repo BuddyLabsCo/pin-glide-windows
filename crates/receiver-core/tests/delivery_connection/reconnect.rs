@@ -1,6 +1,9 @@
 use super::*;
 use delivery_sender::DeliverySender;
-use receiver_core::registration::{PairingReference, pending_add::AddSenderGuard};
+use receiver_core::{
+    ReceptionStartup,
+    registration::{PairingReference, pending_add::AddSenderGuard},
+};
 use tokio::sync::oneshot;
 
 fn with_reconnecting_delivery(core: &Core, service: &Service, verify: impl AsyncFnOnce()) {
@@ -35,27 +38,42 @@ fn with_reconnecting_delivery(core: &Core, service: &Service, verify: impl Async
 
 #[test]
 fn delivery_controls_verify_identities_across_authenticated_socket_replacements() {
-    let (_directory, core) = registered_core();
+    use reconciliation::{BOTH, respond};
+
+    let (directory, core) = registered_core();
     two_senders(&core);
     let (listener, origin) = tls::listen("localhost");
     let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let power = ConnectivitySource::new(Connectivity {
+        suspended: true,
+        ..Default::default()
+    });
+    let (refreshed, refresh) = oneshot::channel();
     let (mismatches, rejected) = oneshot::channel();
     let (remove, removing) = mpsc::channel();
     let (removed, removal) = oneshot::channel();
     let (revoke, revocation) = mpsc::channel();
     let peer = thread::spawn(move || {
         let tls = tls::acceptor();
+        respond(&listener, &tls, "200 OK", BOTH);
+        refreshed.send(()).unwrap();
         for frame in [
             r#"{"type":"pairing_removed","version":2,"pairingId":"removed-pairing","senderId":"fixture-sender"}"#,
             r#"{"type":"device_revoked","version":2,"receiverId":"other-receiver"}"#,
         ] {
             let mut socket = accept_delivery(&listener, &tls);
+            respond(&listener, &tls, "200 OK", BOTH);
+            if frame.contains("pairing_removed") {
+                ACTIVE_SENDER.send_and_expect_receipt(&mut socket, 1, "before replacement");
+            }
             socket.send(Message::text(frame)).unwrap();
             assert!(
                 matches!(socket.read().unwrap(), Message::Close(Some(frame)) if frame.code == CloseCode::Protocol)
             );
         }
         let mut socket = accept_delivery(&listener, &tls);
+        respond(&listener, &tls, "200 OK", BOTH);
+        ACTIVE_SENDER.send_and_expect_receipt(&mut socket, 2, "after replacement");
         mismatches.send(()).unwrap();
         removing.recv_timeout(Duration::from_secs(5)).unwrap();
         socket.send(Message::text(r#"{"type":"pairing_removed","version":2,"pairingId":"removed-pairing","senderId":"removed-sender"}"#)).unwrap();
@@ -70,22 +88,51 @@ fn delivery_controls_verify_identities_across_authenticated_socket_replacements(
             .unwrap();
     });
     let store = core.registration();
-    with_reconnecting_delivery(&core, &service, async || {
-        rejected.await.unwrap();
-        assert_eq!(pairings(&core), ["fixture-pairing", "removed-pairing"]);
-        assert!(store.receiver_credential().is_ok());
-        remove.send(()).unwrap();
-        removal.await.unwrap();
-        assert_eq!(pairings(&core), ["fixture-pairing"]);
-        assert!(store.receiver_credential().is_ok());
-        revoke.send(()).unwrap();
-        while core.snapshot().delivery != DeliveryStatus::Revoked {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert!(store.receiver_revoked());
-        assert!(pairings(&core).is_empty());
+    assert_eq!(
+        core.start_reception(Some(service.clone()), &power, || Some(2), || None)
+            .unwrap(),
+        ReceptionStartup::Registered
+    );
+    assert_eq!(
+        core.start_reception(Some(service), &power, || Some(2), || None)
+            .unwrap(),
+        ReceptionStartup::Registered
+    );
+    core.run(async {
+        timeout(Duration::from_secs(13), async {
+            refresh.await.unwrap();
+            power.set_suspended(false);
+            rejected.await.unwrap();
+            let mut originals = Vec::new();
+            while originals.len() < 2 {
+                if let Some(Event::Original(message)) = core.next_event() {
+                    originals.push(message.original.body);
+                } else {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+            assert_eq!(originals, ["before replacement", "after replacement"]);
+            assert_eq!(pairings(&core), ["fixture-pairing", "removed-pairing"]);
+            assert!(store.receiver_credential().is_ok());
+            remove.send(()).unwrap();
+            removal.await.unwrap();
+            assert_eq!(pairings(&core), ["fixture-pairing"]);
+            assert!(store.receiver_credential().is_ok());
+            revoke.send(()).unwrap();
+            while core.snapshot().delivery != DeliveryStatus::Revoked {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(store.receiver_revoked());
+            assert!(pairings(&core).is_empty());
+        })
+        .await
+        .unwrap();
     });
+    core.stop();
     peer.join().unwrap();
+    let reopened = Core::start(platform::storage(&directory), true, || {}).unwrap();
+    assert!(reopened.registration().receiver_revoked());
+    assert!(pairings(&reopened).is_empty());
 }
 
 const ACTIVE_SENDER: DeliverySender = DeliverySender {

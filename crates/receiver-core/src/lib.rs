@@ -18,7 +18,7 @@ pub mod storage;
 pub use process::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
 pub use process::{
     Command, Commands, Core, DeliveryObserver, DeliveryStatus, Event, LatestOtp, PairingObserver,
-    PairingStatus, Snapshot,
+    PairingStatus, ReceptionStartup, Snapshot,
 };
 pub use settings::{CustomModel, ModelSource, SettingsSnapshot};
 pub use storage::Storage;

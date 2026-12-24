@@ -17,10 +17,12 @@ use crate::{
 
 mod delivery_status;
 mod extraction;
+mod reception;
 mod session;
 pub use delivery_status::{DeliveryObserver, DeliveryStatus, LatestOtp};
 #[cfg(any(test, feature = "test-support"))]
 pub use extraction::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
+pub use reception::ReceptionStartup;
 pub(crate) use session::LockedDelivery;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +87,7 @@ pub struct PairingObserver {
 pub struct Core {
     runtime: tokio::runtime::Runtime,
     registration: RegistrationStore,
+    reception: Mutex<Option<reception::ReceptionTask>>,
     pub(crate) settings: Arc<SettingsStore>,
     pub commands: Arc<Commands>,
 }
@@ -380,6 +383,7 @@ impl Core {
         Ok(Self {
             runtime,
             registration,
+            reception: Mutex::default(),
             settings,
             commands,
         })
@@ -408,10 +412,6 @@ impl Core {
 
     pub fn set_model_source(&self, source: ModelSource) -> io::Result<()> {
         self.settings.set_source(source)
-    }
-
-    pub fn extraction_cancellations(&self) -> watch::Receiver<u64> {
-        self.settings.cancellations()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -481,6 +481,7 @@ impl Core {
             inbox.lock().unwrap().revoke();
         }
         drop(state);
+        self.stop_reception();
         self.registration.stop_cleanup();
     }
 }

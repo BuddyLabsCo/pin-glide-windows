@@ -1,12 +1,6 @@
 use super::{DeliveryStatus, pairing_operation::ProgressUpdates};
 use crate::storage::RegistrationStore;
-use receiver_core::{
-    registration::ReceiverCredential,
-    service::{
-        Service,
-        delivery::{DeliveryHost, DeliveryQueue},
-    },
-};
+use receiver_core::service::delivery::DeliveryHost;
 
 #[cfg(test)]
 mod tests;
@@ -65,28 +59,13 @@ fn sender_labels_and_registration_presence_need_no_key_recovery() {
     assert_eq!(sender_label(&store, "sender-1").unwrap(), None);
 }
 
-pub(super) fn start_processing<'a>(
-    store: &RegistrationStore,
-    updates: &'a ProgressUpdates,
-    service: &Service,
-    credential: &ReceiverCredential,
-) -> &'a DeliveryQueue {
-    updates.attach_delivery_inbox();
-    updates.authentication.start_authenticated(
-        store,
-        credential.receiver_id(),
-        updates.inbox.clone(),
-        updates.original_target.clone(),
-        Some((service, credential)),
-        || {
-            #[cfg(all(windows, debug_assertions))]
-            {
-                crate::test_environment::take_test_code()
-            }
-            #[cfg(not(all(windows, debug_assertions)))]
-            {
-                None
-            }
-        },
-    )
+pub(crate) fn test_code() -> Option<&'static str> {
+    #[cfg(all(windows, debug_assertions))]
+    {
+        crate::test_environment::take_test_code()
+    }
+    #[cfg(not(all(windows, debug_assertions)))]
+    {
+        None
+    }
 }

@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod processing;
+mod reception;
 mod reconciliation;
 mod reconnect;
 #[cfg(test)]
@@ -28,6 +29,7 @@ mod tests;
 mod transport;
 use processing::DeliveryRegistration;
 pub use processing::OriginalTarget;
+pub use reception::Reception;
 pub use reconnect::{ConnectionLoop, Connectivity, ConnectivityEvents, ConnectivitySource};
 use transport::Transport;
 
@@ -271,20 +273,6 @@ impl DeliveryWorker {
 impl Drop for DeliveryWorker {
     fn drop(&mut self) {
         self.cancel();
-    }
-}
-
-impl crate::Core {
-    pub async fn stop_delivery_when(
-        &self,
-        cancellation: &DeliveryCancellation,
-        stopping: impl Future<Output = ()>,
-    ) {
-        tokio::select! {
-            () = self.stopped() => {}
-            () = stopping => {}
-        }
-        cancellation.cancel();
     }
 }
 

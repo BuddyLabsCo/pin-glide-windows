@@ -380,7 +380,10 @@ fn stopping_core_closes_a_stalled_receipt_and_joins_pending_authentication() {
                         .run(&mut state)
                         .await
                 },
-                core.stop_delivery_when(&cancellation, std::future::pending()),
+                async {
+                    core.stopped().await;
+                    cancellation.cancel();
+                },
                 async {
                     peer.send(fixtures::encrypted_original()).await.unwrap();
                     receipt_blocked.await.unwrap();

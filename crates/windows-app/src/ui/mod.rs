@@ -1,5 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
+use receiver_core::ReceptionStartup;
 use receiver_core::registration::{
     RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
 };
@@ -35,20 +36,19 @@ pub use sms::synthetic_popup_windows;
 pub(crate) use sms::{show_original, show_update};
 
 pub(crate) fn start_receiver() -> bool {
-    let Ok(store) = current_registration() else {
-        return false;
+    let (start, recovering) = match crate::application::start_reception() {
+        ReceptionStartup::PendingEnrollment {
+            recovering_receiver,
+        } => (PairingStart::ResumePending, recovering_receiver),
+        ReceptionStartup::Unavailable => (PairingStart::StartupUnavailable, false),
+        ReceptionStartup::Registered | ReceptionStartup::Unregistered => return false,
     };
-    let Some((start, recovering)) = PairingStart::for_startup(store.startup()) else {
-        return false;
-    };
-    let show_enrollment = !matches!(start, PairingStart::SavedReceiver(_));
     let mut operation = crate::application::start_operation(start);
     if let Some(operation) = &mut operation {
         operation.recovering_receiver = recovering;
     }
     replace_registered(operation);
-    update_delivery_status();
-    show_enrollment
+    true
 }
 
 type StartPairing = Rc<dyn Fn(fn(), PairingStart) -> PairingOperation>;
@@ -134,7 +134,12 @@ fn registration_snapshot(store: &RegistrationStore) -> std::io::Result<Registrat
             .as_ref()
             .is_some_and(|op| op.delivery_status() == DeliveryStatus::Revoked)
     });
-    if revoked {
+    if revoked
+        || crate::application::current_core().is_some_and(|core| {
+            core.registration().path() == store.path()
+                && core.snapshot().delivery == DeliveryStatus::Revoked
+        })
+    {
         return Ok(RegistrationSnapshot {
             status: RegistrationStatus::Revoked,
             pairings: Vec::new(),

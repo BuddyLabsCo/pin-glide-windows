@@ -8,6 +8,21 @@ use std::{
 use crate::{Core, Storage};
 
 #[test]
+fn a_failed_consent_write_still_cancels_outstanding_extraction() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("core-settings.json");
+    let store = super::SettingsStore::open(path.clone());
+    store.set_enabled(true).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(path).unwrap();
+
+    let canceled = store.cancellations();
+    assert!(store.set_enabled(false).is_err());
+    assert!(canceled.has_changed().unwrap());
+    assert!(store.snapshot().enabled);
+}
+
+#[test]
 fn shutdown_waits_for_accepted_save_before_releasing_the_core() {
     let directory = tempfile::tempdir().unwrap();
     let storage = Storage {

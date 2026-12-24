@@ -1,7 +1,10 @@
 use std::time::Duration;
 
-use super::*;
-use receiver_core::service::delivery::{ConnectivitySource, DeliveryConnection};
+use receiver_core::{
+    DeliveryStatus,
+    registration::ReceiverCredential,
+    service::delivery::{ConnectivitySource, Reception},
+};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 #[tokio::test]
@@ -26,7 +29,6 @@ async fn checks_the_existing_socket_after_resume() {
         acknowledged.send(()).unwrap();
         stopped.recv_timeout(Duration::from_secs(5)).unwrap();
     });
-    let connection = DeliveryConnection::open(&service, TOKEN).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("registration.json");
     std::fs::write(
@@ -36,27 +38,38 @@ async fn checks_the_existing_socket_after_resume() {
     .unwrap();
     let store = crate::storage::registration_at(path);
     let power = ConnectivitySource::default();
-    let mut state = power.subscribe();
-    let (mut updates, _progress) = progress_channel();
+    let (updates, _progress) = progress_channel();
     let mut status = updates.delivery.subscribe();
     let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
-    let queue = start_processing(&store, &updates, &service, &credential);
-    let run = connection.run(&updates, &mut state, queue);
+    let mut receiver = Reception::new(&service, credential, power.subscribe(), || None);
+    let connection = receiver
+        .open_enrollment(|status| updates.delivery_status(status))
+        .await
+        .unwrap();
+    let (end, ending) = oneshot::channel();
     timeout(Duration::from_secs(5), async {
-        tokio::select! {
-            loss = run => panic!("socket ended before the resume check: {loss:?}"),
-            () = async {
+        tokio::join!(
+            updates.receive(&mut receiver, &store, Some(connection), async {
+                let _ = ending.await;
+            }),
+            async {
                 power.set_suspended(true);
-                status.wait_for(|state| *state == DeliveryStatus::Suspended).await.unwrap();
+                status
+                    .wait_for(|state| *state == DeliveryStatus::Suspended)
+                    .await
+                    .unwrap();
                 power.set_suspended(false);
                 pong.await.unwrap();
-                status.wait_for(|state| *state == DeliveryStatus::Unregistered).await.unwrap();
-            } => {}
-        }
+                status
+                    .wait_for(|state| *state == DeliveryStatus::Unregistered)
+                    .await
+                    .unwrap();
+                end.send(()).unwrap();
+            }
+        );
     })
     .await
     .unwrap();
-    updates.authentication.finish(async {}).await;
     stop.send(()).unwrap();
     server.join().unwrap();
 }

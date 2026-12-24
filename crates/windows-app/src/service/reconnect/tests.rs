@@ -10,7 +10,9 @@ use crate::{
     fixture::{acceptor, listen, socket, tls::accept_loopback_with_timeout},
     service::pairing_operation::tests::progress_channel,
 };
-use receiver_core::DeliveryStatus;
+use receiver_core::{
+    DeliveryStatus, registration::ReceiverCredential, service::delivery::Reception,
+};
 
 #[tokio::test]
 async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
@@ -48,27 +50,45 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
     let (updates, _) = progress_channel();
     let mut status = updates.delivery.subscribe();
     let power = ConnectivitySource::default();
-    let state = power.subscribe();
-    let mut reconnect = Reconnect::new(
+    let mut reconnect = Reception::new(
         &service,
         ReceiverCredential::new("fixture", TOKEN).unwrap(),
-        &updates,
+        power.subscribe(),
+        || None,
     );
-    reconnect.connection_loop = ConnectionLoop::new(state);
-    let connection = reconnect.open(false).await.unwrap();
+    let connection = reconnect
+        .open_enrollment(|status| updates.delivery_status(status))
+        .await
+        .unwrap();
+    let (end, ending) = oneshot::channel();
     timeout(Duration::from_secs(8), async {
-        tokio::select! {
-            () = reconnect.receive(&store, connection) => panic!("reconnect owner exited"),
-            () = async {
-                status.wait_for(|status| *status == DeliveryStatus::Unregistered).await.unwrap();
+        tokio::join!(
+            updates.receive(&mut reconnect, &store, Some(connection), async {
+                let _ = ending.await;
+            }),
+            async {
+                status
+                    .wait_for(|status| *status == DeliveryStatus::Unregistered)
+                    .await
+                    .unwrap();
                 power.set_suspended(true);
-                status.wait_for(|status| *status == DeliveryStatus::Suspended).await.unwrap();
+                status
+                    .wait_for(|status| *status == DeliveryStatus::Suspended)
+                    .await
+                    .unwrap();
                 power.set_suspended(false);
                 let elapsed = replaced.await.unwrap();
-                assert!(elapsed < Duration::from_millis(5700), "replacement took {elapsed:?}");
-                status.wait_for(|status| *status == DeliveryStatus::Unregistered).await.unwrap();
-            } => {}
-        }
+                assert!(
+                    elapsed < Duration::from_millis(5700),
+                    "replacement took {elapsed:?}"
+                );
+                status
+                    .wait_for(|status| *status == DeliveryStatus::Unregistered)
+                    .await
+                    .unwrap();
+                end.send(()).unwrap();
+            }
+        );
     })
     .await
     .unwrap();
@@ -146,22 +166,33 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
     held.await.unwrap();
     let mut status = updates.delivery.subscribe();
     let power = ConnectivitySource::default();
-    let state = power.subscribe();
-    let mut reconnect = Reconnect::new(
+    let mut reconnect = Reception::new(
         &service,
         ReceiverCredential::new("fixture", TOKEN).unwrap(),
-        &updates,
+        power.subscribe(),
+        || None,
     );
-    reconnect.connection_loop = ConnectionLoop::new(state);
-    let connection = reconnect.open(false).await.unwrap();
+    let connection = reconnect
+        .open_enrollment(|status| updates.delivery_status(status))
+        .await
+        .unwrap();
+    let (end, ending) = oneshot::channel();
     timeout(Duration::from_secs(4), async {
-        tokio::select! {
-            () = reconnect.receive(&store, connection) => panic!("reconnect owner exited"),
-            () = async {
+        tokio::join!(
+            updates.receive(&mut reconnect, &store, Some(connection), async {
+                let _ = ending.await;
+            }),
+            async {
                 receipt_received.await.unwrap();
-                status.wait_for(|status| *status == DeliveryStatus::Ready).await.unwrap();
+                status
+                    .wait_for(|status| *status == DeliveryStatus::Ready)
+                    .await
+                    .unwrap();
                 power.set_suspended(true);
-                status.wait_for(|status| *status == DeliveryStatus::Suspended).await.unwrap();
+                status
+                    .wait_for(|status| *status == DeliveryStatus::Suspended)
+                    .await
+                    .unwrap();
                 power.set_suspended(false);
                 replaced.await.unwrap();
                 release.send(()).unwrap();
@@ -173,8 +204,9 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
                 assert!(second.arrival.order > first.arrival.order);
                 assert_eq!(first.source_time, second.source_time);
                 assert_eq!(updates.inbox.lock().unwrap().latest(), None);
-            } => {}
-        }
+                end.send(()).unwrap();
+            }
+        );
     })
     .await
     .unwrap();
