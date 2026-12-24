@@ -1,79 +1,13 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 
-const KEY: &str = "fixture-model-key";
-const MODEL: &str = "fixture-model";
-
-async fn configure(core: &Core, effort: &str) -> TcpListener {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    core.set_extraction_enabled(true).unwrap();
-    core.set_model_source(ModelSource::Custom).unwrap();
-    core.save_custom_model(&base_url(&listener), MODEL, effort, Some(KEY))
-        .unwrap();
-    listener
-}
-
-fn base_url(listener: &TcpListener) -> String {
-    format!("http://{}/provider/v1/", listener.local_addr().unwrap())
-}
-
-async fn request(listener: &TcpListener, key: &str) -> (TcpStream, Value) {
-    timeout(Duration::from_secs(2), async {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        assert_eq!(line, "POST /provider/v1/chat/completions HTTP/1.1\r\n");
-        let mut headers = reqwest::header::HeaderMap::new();
-        loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-            if line == "\r\n" {
-                break;
-            }
-            let (name, value) = line.split_once(':').unwrap();
-            headers.insert(
-                name.parse::<reqwest::header::HeaderName>().unwrap(),
-                value.trim().parse().unwrap(),
-            );
-        }
-        assert_eq!(headers["authorization"], format!("Bearer {key}"));
-        assert_eq!(headers["content-type"], "application/json");
-        let size = headers["content-length"].to_str().unwrap().parse().unwrap();
-        let mut request = vec![0; size];
-        reader.read_exact(&mut request).await.unwrap();
-        (
-            reader.into_inner(),
-            serde_json::from_slice(&request).unwrap(),
-        )
-    })
-    .await
-    .expect("expected one direct request to the configured Custom provider")
-}
-
-fn reply(content: &str) -> String {
-    json!({
-        "choices": [{"finish_reason": "stop", "message": {"content": content}}]
-    })
-    .to_string()
-}
-
-async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
-    let size = body.len();
-    stream
-        .write_all(
-            format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{body}"
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-}
+#[path = "../../../../../tests/support/extraction_http.rs"]
+mod http_fixture;
+use http_fixture::*;
 
 #[test]
 fn custom_sends_one_fenced_original_and_routes_the_trimmed_code() {
@@ -108,7 +42,7 @@ fn custom_sends_one_fenced_original_and_routes_the_trimmed_code() {
         .await;
         assert_eq!(inbox.lock().unwrap().latest(), Some("AB07"));
         assert!(core.next_event().is_none());
-        assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        assert_no_request(&listener).await;
     }));
 }
 
@@ -140,7 +74,6 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
             "message": {"content": r#"{"otp":"AB07"}"#}
         });
         let invalid = [
-            reply(r#"{"otp":null}"#),
             reply(r#"{"otp":""}"#),
             reply(r#"{"otp":"  "}"#),
             reply(r#"{"otp":"ab07"}"#),
@@ -148,7 +81,6 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
             reply(r#"{"otp":"AB07ABCDE"}"#),
             reply(r#"{"otp":"AB-07"}"#),
             reply(r#"{"otp":"汉AB07"}"#),
-            reply(r#"{"otp":7}"#),
             reply(r#"{"otp":["AB07"]}"#),
             reply(r#"{"otp":"AB07","extra":true}"#),
             reply(r#"{"otp":"AB07","otp":"AB07"}"#),
@@ -169,8 +101,8 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
         ];
         for (index, body) in invalid.iter().enumerate() {
             let id = 2 + u8::try_from(index).unwrap();
-            let (source, mut stream) =
-                pending_custom(&core, peer, &listener, id, "Example AB07 and AB-07").await;
+            let sms = "Example AB07, AB0, AB07ABCDE, AB-07, 汉AB07, and reference 0192";
+            let (source, mut stream) = pending_custom(&core, peer, &listener, id, sms).await;
             respond(&mut stream, "200 OK", body).await;
             update(&core, &source, ExtractionState::Finished(None)).await;
             assert!(source.is_active(), "{body}");
@@ -187,12 +119,37 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
         update(&core, &source, ExtractionState::Finished(None)).await;
         assert_eq!(inbox.lock().unwrap().latest(), Some("038271"));
         assert!(core.next_event().is_none());
-        assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        assert_no_request(&listener).await;
     }));
 }
 
 #[test]
-fn custom_respects_response_size_and_deadline_while_reading_the_body() {
+fn custom_logs_malformed_numeric_otp_and_accepts_null_without_a_failure() {
+    for (content, malformed) in [(r#"{"otp":null}"#, false), (r#"{"otp":1234}"#, true)] {
+        let (directory, core) = delivery_fixture::extraction_core();
+        let inbox = Arc::new(Mutex::new(Inbox::default()));
+        core.run(with_delivery(&core, &inbox, async |peer, _| {
+            let listener = configure(&core, "").await;
+            let (source, mut stream) =
+                pending_custom(&core, peer, &listener, 1, "Example 1234 and reference 0192").await;
+            respond(&mut stream, "200 OK", &reply(content)).await;
+            update(&core, &source, ExtractionState::Finished(None)).await;
+            assert!(source.is_active());
+            assert_eq!(inbox.lock().unwrap().latest(), None);
+        }));
+        let log = std::fs::read_to_string(directory.path().join("diagnostics.log"));
+        if malformed {
+            let log = log.unwrap();
+            assert_eq!(log.lines().count(), 1);
+            assert!(log.ends_with(" ModelInferenceFailed\n"), "{log}");
+        } else {
+            assert_eq!(log.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        }
+    }
+}
+
+#[test]
+fn custom_rejects_responses_over_sixty_four_kibibytes() {
     let (_directory, core) = delivery_fixture::extraction_core();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     core.run(with_delivery(&core, &inbox, async |peer, _| {
@@ -205,48 +162,64 @@ fn custom_respects_response_size_and_deadline_while_reading_the_body() {
         respond(&mut stream, "200 OK", &exactly).await;
         update(&core, &source, ExtractionState::Finished(Some("ABCD".into()))).await;
 
+        for (id, response) in [
+            (2, response("200 OK", &format!("{exactly} "))),
+            (3, chunked_response(&exactly, " ")),
+        ] {
+            let (source, mut stream) =
+                pending_custom(&core, peer, &listener, id, "Example ABCD or 0192").await;
+            send_allowing_disconnect(&mut stream, &response).await;
+            update(&core, &source, ExtractionState::Finished(None)).await;
+            assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
+        }
+
+        let started = std::time::Instant::now();
         let (source, mut stream) =
-            pending_custom(&core, peer, &listener, 2, "Example AB07").await;
+            pending_custom(&core, peer, &listener, 4, "Example ABCD or 0192").await;
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n").await.unwrap();
-        update(&core, &source, ExtractionState::Finished(None)).await;
         assert_disconnected(&mut stream).await;
-
-        let (source, mut stream) =
-            pending_custom(&core, peer, &listener, 3, "Example AB07").await;
-        let reply = reply(r#"{"otp":"AB07"}"#);
-        let padding = " ".repeat(1 + limit - reply.len());
-        stream.write_all(
-            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{reply}\r\n{:x}\r\n{padding}\r\n", reply.len(), padding.len()).as_bytes(),
-        ).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3), "oversized Content-Length must be rejected before the inference deadline");
         update(&core, &source, ExtractionState::Finished(None)).await;
-        assert_disconnected(&mut stream).await;
+        assert!(core.next_event().is_none());
+        assert_no_request(&listener).await;
+    }));
+}
 
-        let (source, mut stream) =
-            pending_custom(&core, peer, &listener, 4, "Example AB07").await;
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n{\"choices\":[").await.unwrap();
+#[test]
+fn custom_distinguishes_a_truncated_response_from_a_body_that_times_out() {
+    let (directory, core) = delivery_fixture::extraction_core();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    core.run(with_delivery(&core, &inbox, async |peer, _| {
+        let listener = configure(&core, "").await;
+        let (source, mut stream) = pending_custom(&core, peer, &listener, 1, "Example AB07").await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n{\"choices\":[")
+            .await
+            .unwrap();
         drop(stream);
         update(&core, &source, ExtractionState::Finished(None)).await;
 
         let started = std::time::Instant::now();
-        let (source, mut stream) =
-            pending_custom(&core, peer, &listener, 5, "Example AB07").await;
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n{\"choices\":[").await.unwrap();
+        let (source, mut stream) = pending_custom(&core, peer, &listener, 2, "Example AB07").await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n{\"choices\":[")
+            .await
+            .unwrap();
         update(&core, &source, ExtractionState::Finished(None)).await;
         assert!((Duration::from_secs(3)..Duration::from_secs(4)).contains(&started.elapsed()));
         assert_disconnected(&mut stream).await;
-        assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
+        assert_eq!(inbox.lock().unwrap().latest(), None);
         assert!(core.next_event().is_none());
-        assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        assert_no_request(&listener).await;
     }));
-}
-
-async fn assert_disconnected(stream: &mut TcpStream) {
-    let result = timeout(Duration::from_secs(2), stream.read(&mut [0]))
-        .await
-        .expect("the provider request should close promptly");
-    assert!(
-        matches!(result, Ok(0))
-            || result.is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset)
+    let log = std::fs::read_to_string(directory.path().join("diagnostics.log")).unwrap();
+    let categories: Vec<_> = log
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(
+        categories,
+        ["ModelInferenceFailed", "ModelInferenceTimedOut"]
     );
 }
 
@@ -291,11 +264,7 @@ fn custom_cancels_in_flight_requests_when_ai_or_popup_ownership_ends() {
             assert!(core.next_event().is_none());
         }
         assert_eq!(inbox.lock().unwrap().latest(), Some("AB07"));
-        assert!(
-            timeout(Duration::from_millis(100), listener.accept())
-                .await
-                .is_err()
-        );
+        assert_no_request(&listener).await;
     }));
 }
 
@@ -410,11 +379,7 @@ fn custom_stops_using_a_rejected_receiver_and_keeps_delivering_originals() {
         assert!(source.is_active());
         original(&core, peer, 2, "Still deliver 0192", false, false).await;
         assert!(core.next_event().is_none());
-        assert!(
-            timeout(Duration::from_millis(100), listener.accept())
-                .await
-                .is_err()
-        );
+        assert_no_request(&listener).await;
         assert_eq!(inbox.lock().unwrap().latest(), None);
     }));
 }
