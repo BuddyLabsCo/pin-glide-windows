@@ -13,7 +13,6 @@ use crate::{
         pending_add,
     },
     service::{Service, built_in::BuiltInAccess},
-    settings::SettingsStore,
 };
 use pin_glide_wss::{Delivery, DeviceRevoked, PairingRemoved};
 use serde::Deserialize;
@@ -102,11 +101,11 @@ impl DeliveryWorker {
                 if event.receiver_id != receiver_id {
                     return Err(DeliveryStatus::Protocol);
                 }
-                self.cancel();
                 inbox
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .revoke();
+                self.cancel();
                 store.record_cleanup(Cleanup::Revoked {
                     receiver_id: event.receiver_id,
                 });
@@ -127,11 +126,11 @@ impl DeliveryWorker {
     ) -> &DeliveryQueue {
         let worker_store = store.clone();
         let worker_receiver = receiver_id.to_owned();
-        let settings = match &target {
-            OriginalTarget::Events(commands) => Some(commands.settings.clone()),
+        let commands = match &target {
+            OriginalTarget::Events(commands) => Some(commands.clone()),
             OriginalTarget::Host(_) => None,
         };
-        let built_in = settings
+        let built_in = commands
             .as_ref()
             .and(model_service)
             .map(|(service, credential)| Arc::new(BuiltInAccess::new(service, credential)));
@@ -139,7 +138,7 @@ impl DeliveryWorker {
         self.start_ordered(
             store,
             receiver_id,
-            (settings, built_in),
+            (commands, built_in),
             move |mut queued, sender, envelope, cancelled, tasks| {
                 if queued.held()
                     && inbox
@@ -179,6 +178,7 @@ impl DeliveryWorker {
                                 tasks,
                                 access.as_ref(),
                             ),
+                            queued.incoming.locked.take(),
                         ),
                         OriginalTarget::Host(notify) => {
                             if arrival.unlocked_epoch.is_some() && message.source.is_active() {
@@ -196,7 +196,7 @@ impl DeliveryWorker {
         &self,
         store: &RegistrationStore,
         receiver_id: &str,
-        (settings, built_in): (Option<Arc<SettingsStore>>, Option<Arc<BuiltInAccess>>),
+        (commands, built_in): (Option<Arc<Commands>>, Option<Arc<BuiltInAccess>>),
         process: impl Fn(
             QueuedDelivery,
             &str,
@@ -218,7 +218,7 @@ impl DeliveryWorker {
             requests: requests.clone(),
             status,
         };
-        let queue = self.start(settings, move |mut receive, cancelled| async move {
+        let queue = self.start(commands, move |mut receive, cancelled| async move {
             // Keep the request channel open while draining accepted work after disconnect.
             let _requests = requests;
             let refresh = |changes: &mut watch::Receiver<u64>,

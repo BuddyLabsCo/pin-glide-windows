@@ -8,10 +8,7 @@ fn setup() -> (
     mpsc::UnboundedReceiver<Call>,
 ) {
     let (directory, core) = delivery_fixture::extraction_core();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (inbox, calls) = setup_extraction(&core);
     (directory, core, inbox, calls)
 }
 

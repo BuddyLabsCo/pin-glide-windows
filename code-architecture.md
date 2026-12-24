@@ -148,10 +148,19 @@ within 500 lines.
 - Slint renders state and emits actions. Rust owns popup copy and shortcut
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.
+  Apply the confirmed Windows session state before starting reception. Keep the
+  tray's retry timer active while the session state is unknown. Publish
+  later session transitions under the same Core lock used to classify arrivals.
   A Windows lock clears visible SMS popups and invalidates pending display
-  callbacks. Pairing removal discards that Pairing's queued originals. Receiver
-  revocation discards all of its originals. Core rejects late submissions
-  from either source. A locked arrival still receives a Receipt and authentication.
+  callbacks. Core tracks locked arrivals through Receipts, authentication and
+  extraction. An advancing OTP from the current locked interval can replace its
+  one in-memory unlock candidate. Unlock restores the shortcut immediately and
+  releases that candidate after the interval's outstanding work settles under
+  the original stage deadlines. Show it fully rendered using the unlock epoch
+  and start its display duration on appearance. New arrivals use independent
+  popups during the wait. Pairing removal discards that Pairing's queued
+  originals. Receiver revocation discards all of its originals. Core rejects late
+  submissions from either source. A locked arrival still receives a Receipt and authentication.
   Ordinary snapshots exclude message content, OTPs, keys and credentials.
 
 ## 4. Persistent state

@@ -11,12 +11,10 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-use super::{Commands, Event, State};
+use super::{Commands, Event, LockedDelivery, State};
 use crate::{
     CustomModel,
-    delivery::{
-        ExtractionState, Inbox, Original, PopupClose, PopupSource, PopupUpdate, ReceivedSms,
-    },
+    delivery::{ExtractionState, Inbox, PopupClose, PopupUpdate, ReceivedSms},
     registration::{ExtractionFailure as Failure, ModelAuthority, RegistrationStore},
     service::{built_in::BuiltInAccess, delivery::DeliveryCancellation, model::ModelClient},
     settings::{ExtractionModel, ExtractionSettings},
@@ -55,8 +53,8 @@ impl crate::Core {
 }
 
 struct Work {
-    original: Original,
-    source: PopupSource,
+    message: ReceivedSms,
+    locked: Option<LockedDelivery>,
     inbox: Arc<Mutex<Inbox>>,
     store: RegistrationStore,
     receiver_id: String,
@@ -84,7 +82,10 @@ impl Commands {
         }
         let revision = extraction.map(|settings| settings.canceled.borrow());
         let pending = extraction.filter(|settings| revision.as_deref() == Some(&settings.revision));
-        if message.original.arrival.unlocked_epoch.is_none() {
+        if !message
+            .display_epoch
+            .is_some_and(|epoch| state.session.can_display(epoch))
+        {
             return Ok(pending.is_some());
         }
         let order = message.original.arrival.order;
@@ -130,6 +131,7 @@ impl Commands {
             &mut JoinSet<()>,
             Option<&Arc<BuiltInAccess>>,
         ),
+        locked: Option<LockedDelivery>,
     ) {
         let Some(settings) = settings
             .filter(|settings| *settings.canceled.borrow() == settings.revision)
@@ -151,8 +153,8 @@ impl Commands {
             return;
         };
         let work = Work {
-            original: message.original.clone(),
-            source: message.source.clone(),
+            message: message.clone(),
+            locked,
             inbox: inbox.clone(),
             store: store.clone(),
             receiver_id: receiver_id.into(),
@@ -172,7 +174,7 @@ impl Commands {
         let provider = self.provider.lock().unwrap().clone();
         tasks.spawn(async move {
             let mut canceled = work.settings.canceled.clone();
-            let mut closed = work.source.closed.subscribe();
+            let mut closed = work.message.source.closed.subscribe();
             let mut credential_revision = None;
             let (result, authorized) = tokio::select! {
                 biased;
@@ -194,18 +196,18 @@ impl Commands {
 
     fn finish_extraction(
         &self,
-        work: Work,
+        mut work: Work,
         result: Result<Option<String>, Failure>,
         credential_revision: Option<u64>,
         authorized: bool,
     ) {
         let mut state = self.state.lock().unwrap();
-        let closed = work.source.closed();
+        let closed = work.message.source.closed();
         if *self.stopping.borrow() || closed.is_some_and(PopupClose::cancels_extraction) {
             return;
         }
         let mut inbox = work.inbox.lock().unwrap();
-        if !inbox.accepts(&work.original.pairing_id) {
+        if !inbox.accepts(&work.message.original.pairing_id) {
             return;
         }
         let current = work.settings.canceled.borrow();
@@ -226,20 +228,27 @@ impl Commands {
             Ok(code) => (code.filter(|code| !code.is_empty()), None),
             Err(failure) => (None, Some(failure)),
         };
-        if let Some(code) = &code {
-            inbox.record_code(&work.original, code);
-        }
         let wake = state.pending.is_empty();
-        let visible = state.popups.contains_key(&work.source.order());
-        if visible {
+        let visible = state.popups.contains_key(&work.message.source.order());
+        if let Some(code) = &code
+            && inbox.record_code(&work.message.original, code)
+            && work
+                .locked
+                .as_ref()
+                .is_some_and(|delivery| state.session.tracks(delivery))
+        {
+            work.message.otp.clone_from(code);
+            inbox.unlock_popup = Some(work.message);
+        } else if visible {
             state.pending.push_back(Event::PopupUpdate(PopupUpdate::new(
-                work.source,
+                work.message.source,
                 ExtractionState::Finished(code),
             )));
         }
         drop(inbox);
         drop(current);
         drop(state);
+        drop(work.locked);
         if wake && visible {
             (self.wake)();
         }
@@ -256,7 +265,7 @@ impl Work {
                 .store
                 .model_authority(
                     &self.receiver_id,
-                    &self.original.pairing_id,
+                    &self.message.original.pairing_id,
                     &self.sender_id,
                 )
                 .as_ref()
@@ -267,7 +276,7 @@ impl Work {
             changes.borrow_and_update();
             let store = self.store.clone();
             let receiver = self.receiver_id.clone();
-            let pairing = self.original.pairing_id.clone();
+            let pairing = self.message.original.pairing_id.clone();
             let sender = self.sender_id.clone();
             let Ok(authority) = access
                 .run_blocking(move || store.model_authority(&receiver, &pairing, &sender))
@@ -283,8 +292,9 @@ impl Work {
 
     async fn can_continue(&self) -> bool {
         self.has_registration().await
-            && self.source.is_paired()
+            && self.message.source.is_paired()
             && !self
+                .message
                 .source
                 .closed()
                 .is_some_and(PopupClose::cancels_extraction)
@@ -302,7 +312,7 @@ impl Work {
                 _ = registration.changed() => {},
                 _ = inbox.changed() => {},
             }
-            if !self.source.is_paired() || !self.has_registration().await {
+            if !self.message.source.is_paired() || !self.has_registration().await {
                 return;
             }
         }
@@ -314,7 +324,7 @@ impl Work {
         model_client: &ModelClient,
         credential_revision: &mut Option<u64>,
     ) -> Result<Option<String>, Failure> {
-        let body = &self.original.body;
+        let body = &self.message.original.body;
         match (self.settings.model.as_ref(), &self.built_in, provider) {
             (ExtractionModel::BuiltIn, Some(access), provider) => {
                 self.extract_built_in(access, provider, credential_revision)
@@ -383,10 +393,11 @@ impl Work {
             };
             let inbox = self.inbox.lock().unwrap();
             let consent = self.settings.canceled.borrow();
-            if !inbox.accepts(&self.original.pairing_id)
+            if !inbox.accepts(&self.message.original.pairing_id)
                 || *consent != self.settings.revision
                 || self.delivery_cancelled.is_cancelled()
                 || self
+                    .message
                     .source
                     .closed()
                     .is_some_and(PopupClose::cancels_extraction)
@@ -420,7 +431,7 @@ impl Work {
             &entry.base_url,
             &entry.model,
             key,
-            &self.original.body,
+            &self.message.original.body,
         ))
         .await
     }

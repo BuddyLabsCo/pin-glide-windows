@@ -8,6 +8,12 @@ use receiver_core::{Core, Event, delivery::ExtractionState};
 use serde_json::json;
 use slint::ComponentHandle;
 use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        SendMessageW, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    },
+};
 
 use super::{
     Duration, Instant, STACK, SmsWindow, WORK_AREA, fixture_area, platform, popup_count, until,
@@ -32,6 +38,7 @@ fn with_desktop_delivery(
     hold_response: bool,
     verify: impl FnOnce(
         &Path,
+        HWND,
         Service,
         mpsc::Sender<&'static str>,
         oneshot::Receiver<()>,
@@ -43,7 +50,7 @@ fn with_desktop_delivery(
         |directory| {
             platform::enable_per_monitor_dpi().unwrap();
             crate::select_backend().unwrap();
-            let _tray =
+            let tray =
                 platform::Tray::new(&platform::wide("Pin Glide extraction fixture")).unwrap();
             platform::set_animation_preference_override(Some(false));
             registration_fixture::register(directory, "Phone");
@@ -97,7 +104,14 @@ fn with_desktop_delivery(
                     );
                 }
             });
-            verify(directory, service, send, request, disconnected);
+            verify(
+                directory,
+                tray.window(),
+                service,
+                send,
+                request,
+                disconnected,
+            );
             peer.join().unwrap();
             model_peer.join().unwrap();
         },
@@ -107,7 +121,7 @@ fn with_desktop_delivery(
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn authenticated_extraction_follows_the_live_popup_lifetime() {
-    with_desktop_delivery(false, |_, service, send, _, _| {
+    with_desktop_delivery(false, |_, _, service, send, _, _| {
         let _process = application::Process::start(Some(service)).unwrap();
         let core = application::current_core().unwrap();
         core.set_extraction_enabled(true).unwrap();
@@ -205,7 +219,7 @@ async fn check_growth_cancellation(
 fn disabling_extraction_invalidates_progress_buffered_before_display() {
     with_desktop_delivery(
         true,
-        |directory, service, send, mut request, mut disconnected| {
+        |directory, _, service, send, mut request, mut disconnected| {
             // Drain Core events explicitly to withhold the cancellation completion until display.
             let core = Arc::new(
                 Core::start(
@@ -282,21 +296,162 @@ fn disabling_extraction_invalidates_progress_buffered_before_display() {
     );
 }
 
+#[test]
+#[ignore = "requires an unlocked interactive Windows desktop"]
+fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_duration() {
+    thread_local! {
+        static STARTUP_QUERY_RAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    platform::SESSION_QUERY_OVERRIDE.set(Some(|| {
+        STARTUP_QUERY_RAN.set(true);
+        None
+    }));
+    with_desktop_delivery(false, |directory, tray, service, send, _, _| {
+        assert!(STARTUP_QUERY_RAN.get(), "expected the initial WTS query");
+        assert!(platform::popup_epoch().is_none());
+        let _process = application::Process::start(Some(service)).unwrap();
+        let core = application::current_core().unwrap();
+        core.set_extraction_enabled(true).unwrap();
+        let mut calls = provider::control(&core);
+        let operation = application::start_operation(PairingStart::Registered).unwrap();
+        let settings = crate::ui::settings::test_window(&directory.join("settings.json"));
+        settings.invoke_apply_popup_duration("1".into());
+        platform::set_language(crate::storage::settings::Language::Chinese);
+        platform::CAPTURED_WRITES.set(Some(Vec::new()));
+        platform::SESSION_QUERY_OVERRIDE.set(Some(|| {
+            platform::SESSION_QUERY_OVERRIDE.set(None);
+            Some(false)
+        }));
+        slint::spawn_local(async move {
+            until(Duration::from_secs(3), || {
+                platform::SESSION_QUERY_OVERRIDE.get().is_none()
+            })
+            .await;
+            let locked_at_start = "Locked at startup 5555";
+            send.send(locked_at_start).unwrap();
+            infer(&mut calls, locked_at_start)
+                .await
+                .send(Ok(Some("5555".into())))
+                .unwrap();
+            until(Duration::from_secs(2), || core.latest_otp().is_some()).await;
+            super::pause(1_100).await;
+            assert_eq!(popup_count(), 0);
+            assert!(platform::copy_latest_otp(tray).is_none());
+            let before_appearance = Instant::now();
+            signal_session(tray, WTS_SESSION_UNLOCK);
+            assert!(platform::copy_latest_otp(tray).is_some());
+            let window = find_popup(locked_at_start).await;
+            assert_eq!(window.get_otp(), "5555");
+            let startup_popup = super::timeout::TimedPopup::displayed(window, before_appearance);
+            startup_popup.assert_expiry(1).await;
+            assert!(!startup_popup.window.window().is_visible());
+            assert!(
+                startup_popup.window.get_sms().is_empty()
+                    && startup_popup.window.get_otp().is_empty()
+            );
+            assert_eq!(popup_count(), 0);
+
+            settings.invoke_apply_popup_duration("5".into());
+            let (before, reply) = pending(&send, &mut calls, "Before lock 4444").await;
+            signal_session(tray, WTS_SESSION_LOCK);
+            assert!(!before.window().is_visible());
+            reply.send(Ok(Some("4444".into()))).unwrap();
+            until(Duration::from_secs(2), || {
+                core.latest_otp().unwrap().code() == "4444"
+            })
+            .await;
+            assert!(platform::copy_latest_otp(tray).is_none());
+
+            let locked = "【鸮信】这是一条测试短信，验证码 482913。请勿用于真实登录。";
+            send.send(locked).unwrap();
+            infer(&mut calls, locked)
+                .await
+                .send(Ok(Some("482913".into())))
+                .unwrap();
+            until(Duration::from_secs(2), || {
+                core.latest_otp().unwrap().code() == "482913"
+            })
+            .await;
+            send.send("Waiting 0192").unwrap();
+            let waiting = infer(&mut calls, "Waiting 0192").await;
+            assert_eq!(popup_count(), 0);
+            signal_session(tray, WTS_SESSION_UNLOCK);
+            assert!(platform::copy_latest_otp(tray).is_some());
+            assert_eq!(popup_count(), 0);
+
+            let (fresh, reply) = pending(&send, &mut calls, "Fresh 3333").await;
+            reply.send(Ok(Some("3333".into()))).unwrap();
+            until(Duration::from_secs(2), || fresh.get_otp() == "3333").await;
+            assert!(platform::copy_latest_otp(tray).is_some());
+
+            send.send("Dismissed while waiting").unwrap();
+            let dismissed = find_popup("Dismissed while waiting").await;
+            dismissed.invoke_dismiss();
+            assert!(!dismissed.window().is_visible());
+
+            settings.invoke_apply_popup_duration("1".into());
+            send.send("Expires while waiting").unwrap();
+            let expiring = find_popup("Expires while waiting").await;
+            until(Duration::from_secs(2), || !expiring.window().is_visible()).await;
+            assert_eq!(popup_count(), 1);
+            waiting.send(Ok(None)).unwrap();
+            let popup = find_popup(locked).await;
+            assert_eq!(popup_count(), 2);
+            assert_eq!(popup.get_otp(), "482913");
+            assert!(!popup.get_extracting());
+            let size = popup
+                .window()
+                .size()
+                .to_logical(popup.window().scale_factor());
+            assert!(
+                (size.width - 380.0).abs() <= 1.0 && (size.height - 176.0).abs() <= 1.0,
+                "{size:?}"
+            );
+            popup.invoke_copy_code();
+            assert!(!popup.window().is_visible());
+            fresh.invoke_copy_code();
+            assert!(!fresh.window().is_visible());
+            assert_eq!(
+                platform::CAPTURED_WRITES.take().unwrap(),
+                ["5555", "482913", "3333", "482913", "3333"]
+            );
+            drop(send);
+            slint::quit_event_loop().unwrap();
+        })
+        .unwrap();
+        slint::run_event_loop_until_quit().unwrap();
+        operation.shutdown();
+    });
+    platform::SESSION_QUERY_OVERRIDE.set(None);
+}
+
+fn signal_session(tray: HWND, signal: u32) {
+    // SAFETY: the fixture owns the live tray window on this thread.
+    unsafe { SendMessageW(tray, WM_WTSSESSION_CHANGE, signal as usize, 0) };
+}
+
 async fn pending(
     send: &mpsc::Sender<&'static str>,
     calls: &mut UnboundedReceiver<Call>,
     text: &'static str,
 ) -> (SmsWindow, oneshot::Sender<Result<Option<String>, ()>>) {
     send.send(text).unwrap();
-    let reply = expect_call(calls, "inference").await.expect_built_in(
+    let reply = infer(calls, text).await;
+    (pending_popup(text).await, reply)
+}
+
+async fn infer(
+    calls: &mut UnboundedReceiver<Call>,
+    text: &str,
+) -> oneshot::Sender<Result<Option<String>, ()>> {
+    expect_call(calls, "inference").await.expect_built_in(
         text,
         (
             model_credentials::BASE_URL,
             model_credentials::MODEL,
             model_credentials::KEY,
         ),
-    );
-    (pending_popup(text).await, reply)
+    )
 }
 
 async fn wait_for_peer(signal: &mut oneshot::Receiver<()>) {
@@ -317,6 +472,13 @@ async fn expect_call(calls: &mut UnboundedReceiver<Call>, stage: &str) -> Call {
 }
 
 async fn pending_popup(text: &str) -> SmsWindow {
+    let popup = find_popup(text).await;
+    until(Duration::from_secs(2), || popup.get_extracting()).await;
+    assert!(popup.get_otp().is_empty());
+    popup
+}
+
+async fn find_popup(text: &str) -> SmsWindow {
     let popup = || {
         STACK.with_borrow(|stack| {
             stack
@@ -326,11 +488,6 @@ async fn pending_popup(text: &str) -> SmsWindow {
                 .map(|popup| popup.window.clone_strong())
         })
     };
-    until(Duration::from_secs(2), || {
-        popup().is_some_and(|popup| popup.get_extracting())
-    })
-    .await;
-    let popup = popup().unwrap();
-    assert!(popup.get_otp().is_empty());
-    popup
+    until(Duration::from_secs(2), || popup().is_some()).await;
+    popup().unwrap()
 }

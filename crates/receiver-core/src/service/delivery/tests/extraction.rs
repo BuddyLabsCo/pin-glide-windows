@@ -16,6 +16,15 @@ mod built_in;
 mod custom_http;
 mod ordering;
 mod races;
+mod unlock;
+
+fn setup_extraction(core: &Core) -> (Arc<Mutex<Inbox>>, mpsc::UnboundedReceiver<Call>) {
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
+    let calls = provider::control(core);
+    core.set_extraction_enabled(true).unwrap();
+    (inbox, calls)
+}
 
 type Peer = WebSocketStream<DuplexStream>;
 async fn with_delivery(
@@ -198,40 +207,35 @@ fn eligible_authenticated_delivery_publishes_one_pending_event_for_the_original(
 #[test]
 fn concurrent_extractions_keep_separate_acquisition_and_inference_deadlines() {
     let (directory, core) = delivery_fixture::extraction_core();
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (inbox, mut calls) = setup_extraction(&core);
     let clock = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
         .build()
         .unwrap();
-    clock.block_on(with_delivery(
-        &core,
-        &Default::default(),
-        async |peer, _| {
-            let first = original(&core, peer, 1, "First AB07", false, false).await;
-            update(&core, &first, ExtractionState::Pending).await;
-            let first_key = acquire(&mut calls).await;
-            tokio::time::advance(Duration::from_secs(2)).await;
-            let second = original(&core, peer, 2, "Second 0192", true, false).await;
-            update(&core, &second, ExtractionState::Pending).await;
-            let second_key = acquire(&mut calls).await;
-            tokio::time::advance(Duration::from_secs(1)).await;
-            update(&core, &first, ExtractionState::Finished(None)).await;
-            assert!(first_key.is_closed());
-            assert!(!second_key.is_closed());
-            tokio::time::advance(Duration::from_secs(1)).await;
-            second_key.send(Ok(())).unwrap();
-            let second_inference = inference(&mut calls, "Second 0192").await;
-            tokio::time::advance(Duration::from_secs(2)).await;
-            assert!(core.next_event().is_none());
-            assert!(!second_inference.is_closed());
-            tokio::time::advance(Duration::from_secs(1)).await;
-            update(&core, &second, ExtractionState::Finished(None)).await;
-            assert!(second_inference.is_closed());
-            assert!(calls.try_recv().is_err());
-        },
-    ));
+    clock.block_on(with_delivery(&core, &inbox, async |peer, _| {
+        let first = original(&core, peer, 1, "First AB07", false, false).await;
+        update(&core, &first, ExtractionState::Pending).await;
+        let first_key = acquire(&mut calls).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let second = original(&core, peer, 2, "Second 0192", true, false).await;
+        update(&core, &second, ExtractionState::Pending).await;
+        let second_key = acquire(&mut calls).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        update(&core, &first, ExtractionState::Finished(None)).await;
+        assert!(first_key.is_closed());
+        assert!(!second_key.is_closed());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        second_key.send(Ok(())).unwrap();
+        let second_inference = inference(&mut calls, "Second 0192").await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(core.next_event().is_none());
+        assert!(!second_inference.is_closed());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        update(&core, &second, ExtractionState::Finished(None)).await;
+        assert!(second_inference.is_closed());
+        assert!(calls.try_recv().is_err());
+    }));
     let log = std::fs::read_to_string(directory.path().join("diagnostics.log")).unwrap();
     assert!(
         log.contains(" ModelAcquisitionTimedOut\n") && log.contains(" ModelInferenceTimedOut\n")
@@ -352,9 +356,7 @@ fn saved_custom_configuration_survives_edits_and_disable_preserves_completed_res
 fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
     for shutdown in [false, true] {
         let (_directory, core) = delivery_fixture::extraction_core();
-        let inbox = Arc::new(Mutex::new(Inbox::default()));
-        let mut calls = provider::control(&core);
-        core.set_extraction_enabled(true).unwrap();
+        let (inbox, mut calls) = setup_extraction(&core);
         let mut shutdown_request = None;
         core.run(with_delivery(&core, &inbox, async |peer, worker| {
             let survivor = original(&core, peer, 1, "Tablet 0192", true, true).await;
@@ -444,9 +446,7 @@ fn processing_diagnostics_share_the_delivery_limit_and_survive_write_failure() {
         .record_delivery_rejection(DeliveryRejection::InvalidEnvelope)
         .unwrap();
     assert_eq!(std::fs::metadata(&log).unwrap().len(), 16 * 1024);
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let (inbox, mut calls) = setup_extraction(&core);
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         for id in 1..=3 {
             let source =

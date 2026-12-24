@@ -15,8 +15,9 @@ use windows_sys::Win32::{
         MonitorFromWindow, SetWindowRgn,
     },
     System::RemoteDesktop::{
-        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive,
-        WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+        WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
+        WTSSessionInfoEx,
     },
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -29,9 +30,14 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(test)]
+type SessionQuery = fn() -> Option<bool>;
+
 thread_local! {
     static CREATING_POPUP: Cell<bool> = const { Cell::new(false) };
     static RESIZE_QUEUED: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    pub(crate) static SESSION_QUERY_OVERRIDE: Cell<Option<SessionQuery>> = const { Cell::new(None) };
 }
 
 const POPUP_STYLES: u32 = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
@@ -199,7 +205,11 @@ pub(crate) fn fade_popup(hwnd: HWND, alpha: u8) -> io::Result<()> {
     unsafe { super::win32_result(SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)) }
 }
 
-pub(crate) fn session_unlocked() -> bool {
+pub(super) fn session_unlocked() -> Option<bool> {
+    #[cfg(test)]
+    if let Some(query) = SESSION_QUERY_OVERRIDE.get() {
+        return query();
+    }
     let mut buffer = ptr::null_mut();
     let mut bytes = 0;
     // SAFETY: WTS supplies an aligned buffer and its byte length. Level 1 selects the union field.
@@ -212,13 +222,22 @@ pub(crate) fn session_unlocked() -> bool {
             &raw mut bytes,
         ) == 0
         {
-            return false;
+            return None;
         }
-        let unlocked = !buffer.is_null() && bytes as usize >= size_of::<WTSINFOEXW>() && {
+        let unlocked = if !buffer.is_null() && bytes as usize >= size_of::<WTSINFOEXW>() {
             let info = &*buffer.cast::<WTSINFOEXW>();
-            info.Level == 1
-                && info.Data.WTSInfoExLevel1.SessionState == WTSActive
-                && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK as i32
+            if info.Level == 1 {
+                let session = &info.Data.WTSInfoExLevel1;
+                match session.SessionFlags as u32 {
+                    WTS_SESSIONSTATE_LOCK => Some(false),
+                    WTS_SESSIONSTATE_UNLOCK if session.SessionState == WTSActive => Some(true),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
         };
         WTSFreeMemory(buffer.cast());
         unlocked

@@ -84,7 +84,10 @@ pub(super) struct TimedPopup {
 impl TimedPopup {
     async fn open(sample: &Sample) -> Self {
         let before_open = Instant::now();
-        let window = show(sample).await;
+        Self::displayed(show(sample).await, before_open)
+    }
+
+    pub(super) fn displayed(window: SmsWindow, before_open: Instant) -> Self {
         let hwnd = handle(&window);
         let id = STACK.with_borrow(|stack| {
             *stack
@@ -94,10 +97,6 @@ impl TimedPopup {
                 .unwrap()
                 .0
         });
-        Self::displayed(window, id, before_open)
-    }
-
-    pub(super) fn displayed(window: SmsWindow, id: u64, before_open: Instant) -> Self {
         Self {
             window,
             id,
