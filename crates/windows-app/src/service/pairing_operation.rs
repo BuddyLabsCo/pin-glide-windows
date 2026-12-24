@@ -36,6 +36,8 @@ pub struct PairingOperation {
     #[cfg(windows)]
     pub(crate) recovering_receiver: bool,
     failure: PairingOutcome,
+    #[cfg(windows)]
+    start: PairingStart,
     delivery: DeliveryStatus,
 }
 
@@ -111,17 +113,43 @@ impl PairingOperation {
     }
 
     #[cfg(windows)]
-    pub(crate) fn managed(core: &Arc<Core>, service: Option<Service>, start: PairingStart) -> Self {
-        Self::from_core(
-            None,
-            Some(core.registration().clone()),
-            start,
+    pub(crate) fn managed(core: &Core, service: Option<Service>, start: PairingStart) -> Self {
+        let operation = if start == PairingStart::ResumePending {
+            core.enrollment_operation()
+        } else {
+            None
+        };
+        let operation = operation.or_else(|| {
             core.start_pairing(
                 service,
                 start,
                 pairing_settings(crate::platform::popup_epoch),
             )
-            .ok(),
+            .ok()
+        });
+        Self::from_core(None, Some(core.registration().clone()), start, operation)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn enrollment_active(&self) -> bool {
+        !matches!(
+            self.start,
+            PairingStart::AddSender | PairingStart::Registered
+        ) && !matches!(
+            self.current(),
+            PairingProgress::Finished(_)
+                | PairingProgress::Completed { .. }
+                | PairingProgress::RecoveryConnected
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn is_startup(&self) -> bool {
+        matches!(
+            self.start,
+            PairingStart::StartupUnavailable
+                | PairingStart::ResumePending
+                | PairingStart::PairOrResume
         )
     }
 
@@ -132,9 +160,12 @@ impl PairingOperation {
 
     #[cfg(windows)]
     pub(crate) fn refresh(&self, core: &Core, service: Option<Service>) -> Option<Self> {
+        let Some(previous) = &self.operation else {
+            return Some(Self::managed(core, service, self.start));
+        };
         let operation = core
             .refresh_pairing(
-                self.operation.as_ref()?,
+                previous,
                 service,
                 pairing_settings(crate::platform::popup_epoch),
             )
@@ -142,7 +173,7 @@ impl PairingOperation {
         Some(Self::from_core(
             None,
             self.store.clone(),
-            PairingStart::Fresh,
+            self.start,
             Some(operation),
         ))
     }
@@ -217,7 +248,11 @@ impl PairingOperation {
             #[cfg(windows)]
             recovering_receiver: operation
                 .as_ref()
-                .is_some_and(|operation| operation.recovering_receiver),
+                .map_or(start == PairingStart::RecoverReceiver, |operation| {
+                    operation.recovering_receiver
+                }),
+            #[cfg(windows)]
+            start,
             operation,
             standalone_core: core,
             store,
@@ -286,11 +321,6 @@ impl PairingOperation {
         self.operation
             .as_ref()
             .is_none_or(receiver_core::PairingOperation::worker_finished)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn retire_credential(self) {
-        self.shutdown();
     }
 
     pub fn shutdown(self) {

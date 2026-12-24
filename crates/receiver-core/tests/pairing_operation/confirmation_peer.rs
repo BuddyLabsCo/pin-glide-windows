@@ -21,6 +21,9 @@ pub(super) fn confirmation_service(
         send_state(&mut socket, &waiting);
         let qr = qr.recv_timeout(Duration::from_secs(5)).unwrap();
         let claimed = claim(waiting);
+        if matches!(scenario, Scenario::WriteRejected) {
+            fs::write(&path, br#"{"version":99}"#).unwrap();
+        }
         send_state(&mut socket, claimed.clone());
         let key = sender_handshake(&mut socket, &qr);
         let connection = accept(&acceptor, &listener);
@@ -36,11 +39,12 @@ pub(super) fn confirmation_service(
             Scenario::Ready
                 | Scenario::MalformedRegistration
                 | Scenario::Occupied
+                | Scenario::TransientUpgrade
                 | Scenario::ResumeUncertain
                 | Scenario::RejectRedemption
                 | Scenario::RejectUpgrade
         ) {
-            exercise_enrollment(&acceptor, &listener, &path, scenario, attempt_sent);
+            exercise_enrollment(&acceptor, &listener, &path, scenario, attempt_sent, &key);
             if scenario.definitive_rejection() {
                 assert_no_further_requests(&listener, terminal);
             }
@@ -91,6 +95,7 @@ fn finish_scenario(
         Scenario::Ready
         | Scenario::MalformedRegistration
         | Scenario::Occupied
+        | Scenario::TransientUpgrade
         | Scenario::ResumeUncertain
         | Scenario::RejectRedemption
         | Scenario::RejectUpgrade => {
@@ -143,25 +148,18 @@ fn accept_redemption(
     listener: &std::net::TcpListener,
     path: &std::path::Path,
     attempt: i32,
-) -> (Connection, Value) {
+) -> (Connection, String) {
     let mut redemption = BufReader::new(accept(acceptor, listener));
-    let (request, headers, body) = read_request_parts(&mut redemption);
-    assert_eq!(
-        request,
-        "POST /v2/pairing-sessions/session-1/receiver-token HTTP/1.1\r\n"
-    );
-    assert_bearer(&headers, TOKEN);
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["attempt"], attempt);
-    assert!(!body["operationId"].as_str().unwrap().is_empty());
+    let operation = assert_redeem(&mut redemption, "session-1", attempt);
+    assert!(!operation.is_empty());
     let stored = read_registration(&path.with_extension("pending.json"));
     let enrollment = &stored["enrollment"];
-    assert_eq!(enrollment["operation_id"], body["operationId"]);
+    assert_eq!(enrollment["operation_id"], operation);
     assert_eq!(
         unprotect(&enrollment["phase"][format!("Attempt{attempt}")]),
         TOKEN.as_bytes()
     );
-    (redemption.into_inner(), body["operationId"].clone())
+    (redemption.into_inner(), operation)
 }
 
 fn exercise_enrollment(
@@ -170,6 +168,7 @@ fn exercise_enrollment(
     path: &std::path::Path,
     scenario: Scenario,
     attempt_sent: mpsc::Sender<()>,
+    sender_key: &[u8; 32],
 ) {
     let (mut redemption, operation) = accept_redemption(acceptor, listener, path, 0);
     if matches!(scenario, Scenario::ResumeUncertain) {
@@ -193,7 +192,7 @@ fn exercise_enrollment(
             "receiverId":"receiver-1", "receiverToken": RECEIVER_TOKEN,
         }),
     );
-    let connection = accept(acceptor, listener);
+    let mut connection = accept(acceptor, listener);
     match scenario {
         Scenario::RejectUpgrade => {
             assert_eq!(read_registration(path)["receiver_id"], "previous-receiver")
@@ -219,19 +218,22 @@ fn exercise_enrollment(
         );
         return;
     }
-    let connection = if matches!(scenario, Scenario::Occupied) {
+    if matches!(scenario, Scenario::Occupied) {
         reject_occupied_slot(connection);
-        accept(acceptor, listener)
-    } else {
-        connection
-    };
+        connection = accept(acceptor, listener);
+    } else if matches!(scenario, Scenario::TransientUpgrade) {
+        connection = retry_transient_upgrades(connection, acceptor, listener, path);
+    }
     let mut delivery = accept_delivery(connection);
     use tokio_tungstenite::tungstenite::Message;
     delivery.send(Message::Ping(vec![13].into())).unwrap();
     assert_eq!(delivery.read().unwrap(), Message::Pong(vec![13].into()));
     let stored = read_registration(path);
-    let key = unprotect(&stored["active_pairings"]["pairing-1"]["protected_key"]);
-    delivery::assert_delivery_receipts(&mut delivery, &key);
+    assert_eq!(
+        unprotect(&stored["active_pairings"]["pairing-1"]["protected_key"]),
+        sender_key
+    );
+    delivery::assert_delivery_receipts(&mut delivery, sender_key);
     assert!(stored["enrollment"].is_null());
     assert!(stored["provisional_pairing"].is_null());
     assert_eq!(stored["receiver_id"], "receiver-1");
@@ -245,6 +247,27 @@ fn exercise_enrollment(
     );
     assert_eq!(stored["active_pairings"]["pairing-1"]["name"], "未命名设备");
 }
+fn retry_transient_upgrades(
+    mut connection: Connection,
+    acceptor: &native_tls::TlsAcceptor,
+    listener: &std::net::TcpListener,
+    path: &std::path::Path,
+) -> Connection {
+    let pending = path.with_extension("pending.json");
+    let saved = fs::read(&pending).unwrap();
+    for response in ["408 Request Timeout", "429 Too Many Requests"] {
+        let mut rejected = BufReader::new(connection);
+        let (request, headers, _) = read_request_parts(&mut rejected);
+        assert_eq!(request, "GET /v2/receiver/events HTTP/1.1\r\n");
+        assert_bearer(&headers, RECEIVER_TOKEN);
+        write_response(rejected.get_mut(), response, &json!({}));
+        connection = accept(acceptor, listener);
+        assert_eq!(fs::read(&pending).unwrap(), saved);
+        assert!(!path.exists());
+    }
+    connection
+}
+
 fn reject_occupied_slot(connection: Connection) {
     let mut occupied = BufReader::new(connection);
     let (request, headers, _) = read_request_parts(&mut occupied);

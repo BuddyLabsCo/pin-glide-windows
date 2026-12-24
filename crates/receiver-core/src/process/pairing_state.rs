@@ -3,11 +3,22 @@ use std::{io, sync::Arc};
 use qrcode::QrCode;
 use tokio::time::Instant;
 
-use super::{DeliveryObserver, Event, PairingObserver, PairingStatus, State};
+use super::{DeliveryObserver, DeliveryStatus, Event, PairingObserver, PairingStatus, State};
 use crate::pairing::{PairingOutcome, SessionState};
 
+impl State {
+    pub(super) fn end_enrollment(&mut self) {
+        if let Some(enrollment) = self.enrollment.take()
+            && enrollment.generation == Some(self.delivery_generation)
+        {
+            self.delivery_generation = self.delivery_generation.wrapping_add(1);
+            self.snapshot.delivery = DeliveryStatus::Unregistered;
+        }
+    }
+}
+
 impl PairingObserver {
-    fn current(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+    pub(super) fn current(&self) -> Option<std::sync::MutexGuard<'_, State>> {
         let state = self.commands.state.lock().unwrap();
         Arc::ptr_eq(state.pairing.as_ref()?, &self.cancel).then_some(state)
     }
@@ -29,9 +40,23 @@ impl PairingObserver {
         }
     }
 
-    pub(super) fn reserve_delivery(&self) -> Option<DeliveryObserver> {
+    pub(super) fn reserve_enrollment_delivery(&self) -> Option<(DeliveryObserver, bool)> {
         let mut state = self.current()?;
-        Some(self.commands.reserve_delivery_generation(&mut state))
+        if *self.cancel.borrow() {
+            return None;
+        }
+        state.enrollment.as_ref()?;
+        let observer = self.commands.reserve_delivery_generation(&mut state);
+        let generation = state.delivery_generation;
+        state.enrollment.as_mut().unwrap().generation = Some(generation);
+        let changed = state.snapshot.delivery != DeliveryStatus::Unregistered;
+        let wake = changed && state.pending.is_empty();
+        if changed {
+            state.snapshot.delivery = DeliveryStatus::Unregistered;
+            let snapshot = state.snapshot();
+            state.pending.push_back(Event::State(snapshot));
+        }
+        Some((observer, wake))
     }
 
     pub fn status(&self) -> Option<PairingStatus> {
@@ -64,6 +89,11 @@ impl PairingObserver {
         } else {
             status
         };
+        if canceled || status == PairingStatus::Finished(PairingOutcome::Canceled) {
+            state.end_enrollment();
+        } else if matches!(status, PairingStatus::Finished(_)) {
+            state.enrollment = None;
+        }
         state.qr = if canceled { None } else { qr };
         state.snapshot.pairing = Some(status);
         let snapshot = state.snapshot;
@@ -159,6 +189,7 @@ impl PairingAttempt {
         let mut state = self.current_for(PairingStatus::Registering)?;
         let committed = commit().map_err(|_| PairingOutcome::Failed)?;
         report_committed(&committed);
+        state.enrollment = None;
         state.snapshot.pairing = Some(PairingStatus::Finished(PairingOutcome::KeyConfirmed(
             SessionState::Completed,
         )));

@@ -114,7 +114,9 @@ impl PairingAttempt {
                     service.recover_receiver(id).await
                 }
                 PairingTarget::AddSender(credential) => {
-                    if credential.is_unavailable().unwrap_or(true) {
+                    if store.recovery_refresh_pending().unwrap_or(true)
+                        || credential.is_unavailable().unwrap_or(true)
+                    {
                         return Err(PairingOutcome::CreateFailed);
                     }
                     service.add_sender(credential).await

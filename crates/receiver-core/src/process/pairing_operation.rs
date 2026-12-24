@@ -207,6 +207,8 @@ impl PairingOperation {
 }
 
 struct PairingWork {
+    #[cfg(feature = "test-support")]
+    before_promotion: Option<Arc<dyn Fn() + Send + Sync>>,
     reception: ReceptionOwner,
     scoped_reception: bool,
 }
@@ -398,7 +400,13 @@ impl Core {
             };
             Some(
                 self.commands
-                    .replace_pairing(phase, previous)
+                    .replace_pairing(
+                        phase,
+                        previous,
+                        (start != PairingStart::AddSender
+                            && start != PairingStart::StartupUnavailable)
+                            .then_some(recovering_receiver),
+                    )
                     .ok_or(io::ErrorKind::BrokenPipe)?,
             )
         };
@@ -418,6 +426,8 @@ impl Core {
         };
         let inbox = updates.inbox.clone();
         let work = PairingWork {
+            #[cfg(feature = "test-support")]
+            before_promotion: self.before_promotion.clone(),
             reception: self.reception.clone(),
             scoped_reception,
         };
@@ -426,21 +436,38 @@ impl Core {
         if *self.commands.stopping.borrow() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        let worker = thread::Builder::new()
-            .name("pairing".into())
-            .spawn(move || {
-                let runtime = work.reception.runtime.clone();
-                let mut process_stop = work.reception.commands.stopping.subscribe();
-                runtime.block_on(worker::run(work, connect, updates, start, async move {
-                    tokio::select! {
-                        _ = stopping => {}
-                        _ = process_stop.wait_for(|stop| *stop) => {}
+        let spawned = self.spawn_pairing_worker(move || {
+            let runtime = work.reception.runtime.clone();
+            let mut process_stop = work.reception.commands.stopping.subscribe();
+            runtime.block_on(worker::run(work, connect, updates, start, async move {
+                tokio::select! {
+                    _ = stopping => {}
+                    _ = process_stop.wait_for(|stop| *stop) => {}
+                }
+            }));
+        });
+        let worker = match spawned {
+            Ok(worker) => {
+                let worker = Worker(Arc::new(Mutex::new(Some((stop, worker)))));
+                workers.retain(|worker| !worker.finished());
+                workers.push(worker.clone());
+                worker
+            }
+            Err(error) => {
+                drop(workers);
+                let Some(observer) = &observer else {
+                    return Err(error);
+                };
+                let outcome = match start {
+                    PairingStart::ResumePending | PairingStart::StartupUnavailable => {
+                        PairingOutcome::EnrollmentUnavailable
                     }
-                }));
-            })?;
-        let worker = Worker(Arc::new(Mutex::new(Some((stop, worker)))));
-        workers.retain(|worker| !worker.finished());
-        workers.push(worker.clone());
+                    _ => PairingOutcome::CreateFailed,
+                };
+                observer.publish(PairingStatus::Finished(outcome), None);
+                Worker(Arc::default())
+            }
+        };
         let operation = PairingOperation {
             intent: start,
             observer,

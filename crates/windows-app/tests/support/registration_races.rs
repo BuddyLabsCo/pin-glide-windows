@@ -371,7 +371,20 @@ fn interrupt_resume(supersede: bool) {
             PairingOutcome::Canceled
         },
     );
-    assert_ne!(operation.delivery_status(), DeliveryStatus::Connecting);
+    use std::io::Read;
+    let mut byte = [0];
+    match upgrade.read(&mut byte) {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionAborted
+            ) => {}
+        result => panic!("old upgrade stayed open: {result:?}"),
+    }
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
     if supersede {
         assert!(fs::read(&pending).unwrap() == saved);
     } else {

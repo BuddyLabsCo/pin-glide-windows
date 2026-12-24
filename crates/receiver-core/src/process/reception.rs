@@ -6,7 +6,7 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use super::{Core, DeliveryObserver, DeliveryStatus};
+use super::{Core, DeliveryObserver, DeliveryStatus, PairingObserver, State};
 use crate::{
     delivery::Inbox,
     registration::ReceiverStartup,
@@ -24,6 +24,16 @@ pub enum ReceptionStartup {
     Registered,
     PendingEnrollment { recovering_receiver: bool },
     Unavailable,
+}
+
+impl State {
+    fn enrollment_startup(&self) -> Option<ReceptionStartup> {
+        self.enrollment
+            .as_ref()
+            .map(|enrollment| ReceptionStartup::PendingEnrollment {
+                recovering_receiver: enrollment.recovering_receiver,
+            })
+    }
 }
 
 pub(super) struct ReceptionTask {
@@ -119,18 +129,38 @@ impl Core {
         if *self.commands.stopping.borrow() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
+        if let Some(startup) = self.commands.state.lock().unwrap().enrollment_startup() {
+            return Ok((startup, None));
+        }
         if task.is_some() {
             return Ok((ReceptionStartup::Registered, None));
         }
-        let reserve_delivery = || {
-            self.commands
-                .reserve_delivery()
-                .ok_or(io::ErrorKind::BrokenPipe)
+        let startup = self.registration.startup();
+        if let ReceiverStartup::PendingEnrollment {
+            recovering_receiver,
+        } = startup
+        {
+            return Ok((
+                ReceptionStartup::PendingEnrollment {
+                    recovering_receiver,
+                },
+                None,
+            ));
+        }
+        let observer = {
+            let mut state = self.commands.state.lock().unwrap();
+            if *self.commands.stopping.borrow() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            if let Some(startup) = state.enrollment_startup() {
+                return Ok((startup, None));
+            }
+            self.commands.reserve_delivery_generation(&mut state)
         };
-        let (decision, status) = match self.registration.startup() {
+        let (decision, status) = match startup {
             ReceiverStartup::Registered(credential) => {
                 if let Some(service) = service {
-                    let observer = Arc::new(reserve_delivery()?);
+                    let observer = Arc::new(observer);
                     let host = ReceptionEvents {
                         observer: observer.clone(),
                         unlocked_epoch,
@@ -151,16 +181,7 @@ impl Core {
                 (ReceptionStartup::Registered, DeliveryStatus::Unconfigured)
             }
             ReceiverStartup::UnusableCredential(status) => (ReceptionStartup::Registered, status),
-            ReceiverStartup::PendingEnrollment {
-                recovering_receiver,
-            } => {
-                return Ok((
-                    ReceptionStartup::PendingEnrollment {
-                        recovering_receiver,
-                    },
-                    None,
-                ));
-            }
+            ReceiverStartup::PendingEnrollment { .. } => unreachable!(),
             ReceiverStartup::Unavailable => (
                 ReceptionStartup::Unavailable,
                 DeliveryStatus::RegistrationUnavailable,
@@ -174,7 +195,7 @@ impl Core {
                 },
             ),
         };
-        Ok((decision, Some((reserve_delivery()?, status))))
+        Ok((decision, Some((observer, status))))
     }
 
     #[cfg(test)]
@@ -218,7 +239,7 @@ impl ReceptionOwner {
         )
     }
 
-    fn launch(
+    pub(super) fn launch(
         &self,
         active: &mut Option<ReceptionTask>,
         mut receiver: Reception,
@@ -271,15 +292,20 @@ impl ReceptionOwner {
         }
     }
 
-    pub(super) fn stop_previous(&self, observer: &Arc<DeliveryObserver>) {
+    pub(super) fn replace_for_enrollment(
+        &self,
+        attempt: &PairingObserver,
+    ) -> Option<DeliveryObserver> {
         let mut active = self.active.lock().unwrap();
-        if observer.is_current(&self.commands)
-            && active
-                .as_ref()
-                .is_some_and(|task| !Arc::ptr_eq(&task.observer, observer))
-        {
-            active.take().unwrap().stop();
+        let (observer, wake) = attempt.reserve_enrollment_delivery()?;
+        if let Some(task) = active.take() {
+            task.stop();
         }
+        drop(active);
+        if wake {
+            (self.commands.wake)();
+        }
+        Some(observer)
     }
 
     /// Stop the reception belonging to this operation, if it still owns the socket.

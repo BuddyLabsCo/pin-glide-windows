@@ -17,7 +17,8 @@ Registered reception and pending enrollment start before Slint initialization.
 The Windows host requests startup and attaches the pairing view to the Core
 operation. Core checks pending enrollment and committed registration for both
 visible and tray startup. A pending operation takes precedence over committed
-registration.
+registration. Repeated startup attaches to live enrollment even before the
+pending record exists.
 With no pending operation, Core starts registered reception with the usable
 saved credential. It reports missing, rejected or revoked credentials so
 Windows can offer explicit recovery or replacement. A visible launch with
@@ -93,11 +94,13 @@ within 500 lines.
   delivery, and B for pairing WSS, completion, cancellation, and first-R
   redemption. Persist the operation ID and attempt before redemption, and R
   before first use. Resume a persisted R with a bounded delivery handshake
-  independent of the redemption deadline. A terminal pairing state determines
+  independent of the redemption deadline. Retry timeouts and rate limits with
+  the saved R and Delivery backoff. A terminal pairing state determines
   the outcome when followed by Close `1008`.
   In `add_sender`, save the new key provisionally before confirmation and
   promote it on `completed` on the existing Receiver. Keep the delivery
-  worker and its connection running during this operation.
+  worker and its connection running during this operation. Admit Add Sender
+  once recovery reconciliation has cleared the pending state.
   In `recover_receiver`, the Service binds the Sender's fresh approval to the
   existing Receiver and session. The Receiver reports the active Pairing IDs
   whose local keys it can read. Both reports are required before redeeming with

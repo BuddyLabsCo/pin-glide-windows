@@ -279,7 +279,7 @@ fn upgrade_failure(error: &SubscriptionError, enrolling: bool) -> (DeliveryStatu
         } => (DeliveryStatus::Credential, true),
         SubscriptionError::Rejected { status, .. } => (
             DeliveryStatus::Disconnected,
-            enrolling && (400..500).contains(status) && *status != 409,
+            enrolling && (400..500).contains(status) && !matches!(status, 408 | 409 | 429),
         ),
         SubscriptionError::Protocol => (DeliveryStatus::Protocol, false),
         _ => (DeliveryStatus::Disconnected, false),

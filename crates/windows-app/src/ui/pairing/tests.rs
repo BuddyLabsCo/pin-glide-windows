@@ -362,3 +362,48 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
         );
     });
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_pairing_view_can_refresh_after_worker_creation_fails() {
+    use crate::{
+        application::{Process, current_core},
+        fixture as peer,
+        startup_tests::wait_for,
+    };
+    use receiver_core::{PairingStatus, pairing::PairingOutcome};
+
+    peer::in_test_process(|_| {
+        select_test_backend().unwrap();
+        let (listener, service) = listen();
+        let process = Process::start(Some(service)).unwrap();
+        let core = current_core().unwrap();
+        core.fail_next_pairing_spawn_for_test();
+        super::open(false).unwrap();
+        let window = super::visible_pairing().unwrap();
+        assert_eq!(window.get_stage(), PairingStage::CreateFailed);
+        assert_eq!(
+            core.snapshot().pairing,
+            Some(PairingStatus::Finished(PairingOutcome::CreateFailed))
+        );
+        window.invoke_refresh();
+        let tls = acceptor();
+        let waiting = snapshot("after-spawn-failure", "awaiting_authorization", 30);
+        accept_creation(accept(&tls, &listener), &waiting);
+        let mut events = accept_events(accept(&tls, &listener), "after-spawn-failure");
+        send_state(&mut events, &waiting);
+        wait_for(
+            || {
+                ui::refresh_progress();
+                window.get_stage() == PairingStage::Waiting
+            },
+            "refresh showed a QR after the failed spawn",
+        );
+        peer::cancel(&mut events, peer::claim(waiting));
+        wait_for(
+            || matches!(core.snapshot().pairing, Some(PairingStatus::Finished(_))),
+            "peer cancels the fixture",
+        );
+        drop(process);
+    });
+}

@@ -35,6 +35,16 @@ pub use sms::synthetic_popup_windows;
 pub(crate) use sms::{show_original, show_update};
 
 pub(crate) fn start_receiver() -> bool {
+    if pairing::active_enrollment().is_some() {
+        return false;
+    }
+    if REGISTERED.with_borrow(|registered| {
+        registered
+            .as_ref()
+            .is_some_and(PairingOperation::enrollment_active)
+    }) {
+        return true;
+    }
     let Some((start, recovering)) =
         PairingStart::enrollment_startup(crate::application::start_reception())
     else {

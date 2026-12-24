@@ -49,6 +49,7 @@ pub use events::{Command, Event};
 
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
+    enrollment: Option<EnrollmentReception>,
     delivery_generation: u64,
     delivery_inbox: Option<Arc<Mutex<Inbox>>>,
     qr: Option<(Arc<QrCode>, Instant)>,
@@ -58,6 +59,11 @@ struct State {
     session: session::Session,
     #[cfg(feature = "test-support")]
     popup_closes: HashMap<u64, usize>,
+}
+
+struct EnrollmentReception {
+    recovering_receiver: bool,
+    generation: Option<u64>,
 }
 
 impl PairingStatus {
@@ -96,6 +102,10 @@ pub struct Core {
     pairing_operation: Mutex<Option<PairingOperation>>,
     #[cfg(test)]
     before_startup_status: Option<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(feature = "test-support")]
+    fail_pairing_spawn: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    before_promotion: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) settings: Arc<SettingsStore>,
     pub commands: Arc<Commands>,
 }
@@ -192,13 +202,14 @@ impl Commands {
         self: &Arc<Self>,
         status: PairingStatus,
     ) -> Option<PairingObserver> {
-        self.replace_pairing(status, None)
+        self.replace_pairing(status, None, None)
     }
 
     fn replace_pairing(
         self: &Arc<Self>,
         status: PairingStatus,
         previous: Option<&PairingObserver>,
+        enrollment: Option<bool>,
     ) -> Option<PairingObserver> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
@@ -217,6 +228,11 @@ impl Commands {
         if let Some(previous) = state.pairing.replace(cancel.clone()) {
             previous.send_replace(true);
         }
+        state.end_enrollment();
+        state.enrollment = enrollment.map(|recovering_receiver| EnrollmentReception {
+            recovering_receiver,
+            generation: None,
+        });
         state.qr = None;
         state.snapshot.pairing = Some(status);
         state
@@ -265,6 +281,7 @@ impl Core {
             stopping: watch::channel(false).0,
             state: Mutex::new(State {
                 pairing: None,
+                enrollment: None,
                 delivery_generation: 0,
                 delivery_inbox: None,
                 qr: None,
@@ -294,6 +311,10 @@ impl Core {
             pairing_operation: Mutex::default(),
             #[cfg(test)]
             before_startup_status: None,
+            #[cfg(feature = "test-support")]
+            fail_pairing_spawn: Default::default(),
+            #[cfg(feature = "test-support")]
+            before_promotion: None,
             settings,
             commands,
         })

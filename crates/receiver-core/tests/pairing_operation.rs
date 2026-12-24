@@ -2,8 +2,13 @@
 mod delivery;
 #[path = "support/pairing_peer.rs"]
 mod fixture;
+#[path = "pairing_operation/ownership.rs"]
+mod ownership;
 #[path = "pairing_operation/restart.rs"]
 mod restart;
+#[cfg(feature = "test-support")]
+#[path = "pairing_operation/stale.rs"]
+mod stale;
 #[path = "support/storage.rs"]
 mod test_storage;
 
@@ -24,6 +29,7 @@ enum Scenario {
     Ready,
     MalformedRegistration,
     Occupied,
+    TransientUpgrade,
     WriteRejected,
     ClosedBeforeCancellation,
     ClosedWithoutTerminalState,
@@ -62,6 +68,14 @@ fn resumes_the_uncertain_redemption_once_after_restart() {
 fn retries_an_occupied_delivery_slot_without_redeeming_again() {
     exercise(
         Scenario::Occupied,
+        PairingOutcome::KeyConfirmed(SessionState::Completed),
+    );
+}
+
+#[test]
+fn transient_upgrade_responses_retry_the_saved_r_without_redeeming_again() {
+    exercise(
+        Scenario::TransientUpgrade,
         PairingOutcome::KeyConfirmed(SessionState::Completed),
     );
 }
@@ -130,9 +144,7 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
             "protected_key": protect(&[77; 32])
         }
     });
-    if matches!(scenario, Scenario::WriteRejected) {
-        fs::write(&path, br#"{"version":99}"#).unwrap();
-    } else if matches!(scenario, Scenario::MalformedRegistration) {
+    if matches!(scenario, Scenario::MalformedRegistration) {
         fs::write(&path, br#"{"version":"#).unwrap();
     } else if scenario.definitive_rejection() {
         fs::write(&path, serde_json::to_vec(&active).unwrap()).unwrap();
@@ -155,8 +167,23 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
         match operation.progress() {
             PairingProgress::Waiting { .. } if send_qr.is_some() => {
                 let (code, _) = operation.qr().expect("QR after waiting progress");
+                if matches!(scenario, Scenario::Ready) {
+                    let connectivity = ConnectivitySource::default();
+                    assert_eq!(
+                        core.start_reception(
+                            Some(service.clone()),
+                            &connectivity,
+                            || Some(7),
+                            || None
+                        )
+                        .unwrap(),
+                        receiver_core::ReceptionStartup::PendingEnrollment {
+                            recovering_receiver: false
+                        }
+                    );
+                }
                 let (reopened, _) = core
-                    .observe_pairing()
+                    .enrollment_operation()
                     .unwrap()
                     .qr()
                     .expect("same QR after reopening");
@@ -194,6 +221,7 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
         Scenario::Ready
             | Scenario::Occupied
             | Scenario::ResumeUncertain
+            | Scenario::TransientUpgrade
             | Scenario::MalformedRegistration
     ) {
         delivery::assert_original(&core, &path);

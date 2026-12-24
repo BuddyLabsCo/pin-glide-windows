@@ -67,17 +67,10 @@ pub fn visible_pairing() -> Option<PairingWindow> {
     })
 }
 
-fn active_enrollment() -> Option<PairingStart> {
+pub(super) fn active_enrollment() -> Option<PairingStart> {
     PAIRING.with_borrow(|view| {
         let view = view.as_ref()?;
-        if view.window.get_adding_device()
-            || matches!(
-                view.operation.current(),
-                PairingProgress::Completed { .. }
-                    | PairingProgress::RecoveryConnected
-                    | PairingProgress::Finished(_)
-            )
-        {
+        if !view.operation.enrollment_active() {
             return None;
         }
         Some(if view.window.get_recovering_receiver() {

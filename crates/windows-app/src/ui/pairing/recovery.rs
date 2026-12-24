@@ -20,10 +20,11 @@ pub(in crate::ui) fn main_action(
 pub(super) fn retry_startup() -> bool {
     let retry = PAIRING.with_borrow(|pairing| {
         let view = pairing.as_ref()?;
-        matches!(
-            view.operation.current(),
-            PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable)
-        )
+        (view.operation.is_startup()
+            && matches!(
+                view.operation.current(),
+                PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable)
+            ))
         .then(|| view.operation.registration().cloned())
     });
     let Some(store) = retry else { return false };
@@ -73,11 +74,11 @@ pub(super) fn retry_startup() -> bool {
 
 pub(super) fn retire_previous() {
     if let Some(operation) = super::super::REGISTERED.take() {
-        operation.retire_credential();
+        operation.shutdown();
     }
     if let Some(view) = PAIRING.take() {
         let _ = view.window.hide();
-        view.operation.retire_credential();
+        view.operation.shutdown();
     }
     super::super::close_sms();
 }
