@@ -7,7 +7,7 @@ use std::{
 use futures_util::future::BoxFuture;
 use tokio::{sync::watch, task::JoinSet, time::timeout};
 
-use super::{Commands, Event, QueuedEvent, State};
+use super::{Commands, Event, State};
 use crate::{
     CustomModel,
     delivery::{
@@ -70,9 +70,7 @@ impl Commands {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let revision = extraction.map(|settings| settings.canceled.borrow());
-        let pending = extraction
-            .map(|settings| settings.revision)
-            .filter(|captured| revision.as_deref() == Some(captured));
+        let pending = extraction.filter(|settings| revision.as_deref() == Some(&settings.revision));
         if message.original.arrival.unlocked_epoch.is_none() {
             return Ok(pending.is_some());
         }
@@ -85,16 +83,16 @@ impl Commands {
         }
         let source = message.source.clone();
         state.popups.insert(order, Arc::downgrade(&source.closed));
-        if let Some(captured) = pending {
+        if let Some(settings) = pending {
             let wake = state.pending.is_empty();
-            state.pending.push_back(Event::Original(message).into());
-            state.pending.push_back(QueuedEvent {
-                event: Event::PopupUpdate(PopupUpdate {
+            state.pending.push_back(Event::Original(message));
+            state
+                .pending
+                .push_back(Event::PopupUpdate(PopupUpdate::pending(
                     source,
-                    state: ExtractionState::Pending,
-                }),
-                extraction_revision: Some(captured),
-            });
+                    settings.canceled.clone(),
+                    settings.revision,
+                )));
             drop(revision);
             drop(state);
             if wake {
@@ -201,13 +199,10 @@ impl Commands {
         let wake = state.pending.is_empty();
         let visible = state.popups.contains_key(&work.source.order());
         if visible {
-            state.pending.push_back(
-                Event::PopupUpdate(PopupUpdate {
-                    source: work.source,
-                    state: ExtractionState::Finished(code),
-                })
-                .into(),
-            );
+            state.pending.push_back(Event::PopupUpdate(PopupUpdate::new(
+                work.source,
+                ExtractionState::Finished(code),
+            )));
         }
         drop(inbox);
         drop(current);

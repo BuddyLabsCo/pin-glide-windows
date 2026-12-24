@@ -73,10 +73,18 @@ async fn original(
     test: bool,
     other: bool,
 ) -> PopupSource {
+    send_delivery(peer, id, body, test, other).await;
+    read_original(core, body).await
+}
+
+async fn send_delivery(peer: &mut Peer, id: u8, body: &str, test: bool, other: bool) {
     peer.send(delivery_fixture::extraction_message(id, body, test, other))
         .await
         .unwrap();
     assert_receipt(peer.next().await.unwrap().unwrap(), &id.to_string());
+}
+
+async fn read_original(core: &Core, body: &str) -> PopupSource {
     let Event::Original(sms) = next_sms_event(core).await else {
         panic!("expected original for {body}")
     };

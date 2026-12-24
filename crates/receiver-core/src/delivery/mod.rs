@@ -70,6 +70,36 @@ pub enum ExtractionState {
 pub struct PopupUpdate {
     pub source: PopupSource,
     pub state: ExtractionState,
+    extraction_revision: Option<(watch::Receiver<u64>, u64)>,
+}
+
+impl PopupUpdate {
+    pub fn new(source: PopupSource, state: ExtractionState) -> Self {
+        Self {
+            source,
+            state,
+            extraction_revision: None,
+        }
+    }
+
+    pub(crate) fn pending(
+        source: PopupSource,
+        canceled: watch::Receiver<u64>,
+        revision: u64,
+    ) -> Self {
+        Self {
+            source,
+            state: ExtractionState::Pending,
+            extraction_revision: Some((canceled, revision)),
+        }
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.extraction_revision
+            .as_ref()
+            .is_none_or(|(canceled, revision)| *canceled.borrow() == *revision)
+            && self.source.is_active()
+    }
 }
 
 #[derive(Clone)]

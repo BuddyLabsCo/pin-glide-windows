@@ -13,21 +13,6 @@ fn pause_once(
     })
 }
 
-async fn receipt_before_release(peer: &mut Peer, id: u8, body: &str) {
-    peer.send(delivery_fixture::extraction_message(id, body, false, false))
-        .await
-        .unwrap();
-    assert_receipt(peer.next().await.unwrap().unwrap(), &id.to_string());
-}
-
-async fn read_original(core: &Core, body: &str) -> PopupSource {
-    let Event::Original(sms) = next_sms_event(core).await else {
-        panic!("expected original for {body}")
-    };
-    assert_eq!(sms.original.body, body);
-    sms.source
-}
-
 #[test]
 fn queued_delivery_retains_consent_and_custom_origin_across_authentication() {
     for enabled in [false, true] {
@@ -52,7 +37,7 @@ fn queued_delivery_retains_consent_and_custom_origin_across_authentication() {
             &core,
             &Default::default(),
             async |peer, _| {
-                receipt_before_release(peer, 1, "Queued AB07").await;
+                send_delivery(peer, 1, "Queued AB07", false, false).await;
                 entered.await.unwrap();
                 core.set_extraction_enabled(true).unwrap();
                 core.save_custom_model("https://next.example/v1", "next", "", Some("next-key"))
@@ -101,7 +86,7 @@ fn disabling_while_authority_is_paused_keeps_the_original_without_progress() {
         &core,
         &Default::default(),
         async |peer, _| {
-            receipt_before_release(peer, 1, "Checking AB07").await;
+            send_delivery(peer, 1, "Checking AB07", false, false).await;
             entered.await.unwrap();
             core.set_extraction_enabled(false).unwrap();
             release.send(()).unwrap();
@@ -120,7 +105,7 @@ fn disabling_discards_queued_loading_and_preserves_originals_and_completed_resul
     core.set_extraction_enabled(true).unwrap();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     core.run(with_delivery(&core, &inbox, async |peer, _| {
-        receipt_before_release(peer, 1, "Completed AB07").await;
+        send_delivery(peer, 1, "Completed AB07", false, false).await;
         acquire(&mut calls).await.send(Ok(())).unwrap();
         inference(&mut calls, "Completed AB07")
             .await
@@ -133,10 +118,11 @@ fn disabling_discards_queued_loading_and_preserves_originals_and_completed_resul
         })
         .await
         .unwrap();
-        receipt_before_release(peer, 2, "Canceled 0192").await;
+        send_delivery(peer, 2, "Canceled 0192", false, false).await;
         acquire(&mut calls).await.send(Ok(())).unwrap();
         let request = inference(&mut calls, "Canceled 0192").await;
         core.set_extraction_enabled(false).unwrap();
+        core.commands.submit(Command::Refresh).unwrap();
         let completed = read_original(&core, "Completed AB07").await;
         update(
             &core,

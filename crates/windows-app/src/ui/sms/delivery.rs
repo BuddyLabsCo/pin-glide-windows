@@ -35,8 +35,8 @@ pub(crate) fn show_original(message: ReceivedSms) {
         #[cfg(test)]
         super::tests::DISPLAYS.with_borrow_mut(|results| results.insert(arrival.order, shown));
         if shown {
-            if let Some(state) = buffered {
-                show_update(PopupUpdate { source, state });
+            if let Some(update) = buffered {
+                show_update(update);
             }
         } else if source.is_active() {
             report_undisplayed(arrival);
@@ -69,15 +69,15 @@ pub(super) fn eligible(epoch: u64, source: Option<&PopupSource>) -> bool {
 }
 
 pub(crate) fn show_update(update: PopupUpdate) {
-    if !update.source.is_active() || platform::popup_epoch().is_none() {
+    if !update.is_current() || platform::popup_epoch().is_none() {
         return;
     }
     let order = update.source.order();
     STACK.with_borrow_mut(|stack| {
         if let Some(buffered) = stack.displaying.get_mut(&order)
-            && !matches!(buffered, Some(ExtractionState::Finished(_)))
+            && !matches!(buffered, Some(update) if matches!(update.state, ExtractionState::Finished(_)))
         {
-            *buffered = Some(update.state);
+            *buffered = Some(update);
         } else if let Some(popup) = stack.visible.get_mut(&order)
             && !popup.finished
             && popup.source.as_ref().is_some_and(PopupSource::is_active)

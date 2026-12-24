@@ -281,10 +281,10 @@ fn extraction_updates_follow_their_original_and_stop_at_popup_close() {
     let (first, phone) = queue("Phone");
     let (second, tablet) = queue("Tablet");
     let update = |source: &PopupSource, state| {
-        core.commands.submit(Command::PopupUpdate(PopupUpdate {
-            source: source.clone(),
+        core.commands.submit(Command::PopupUpdate(PopupUpdate::new(
+            source.clone(),
             state,
-        }))
+        )))
     };
     update(&phone, ExtractionState::Pending).unwrap();
     update(&tablet, ExtractionState::Finished(Some("AB07".into()))).unwrap();

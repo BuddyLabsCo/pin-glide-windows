@@ -118,8 +118,8 @@ within 500 lines.
   carry targeted progress and finish
   once. Credential acquisition and inference each have a three-second limit.
   Disabling AI, losing authority and stopping Core cancel outstanding work.
-  Disabling AI invalidates queued loading events. The delivery worker joins
-  its extraction tasks before returning.
+  Disabling AI invalidates queued and buffered loading events. The delivery
+  worker joins its extraction tasks before returning.
   Dismissal, expiry and eviction cancel their own work. Session lock closes
   the view and allows extraction to finish. Only an independent nonempty
   result can update the latest OTP, ordered by source time and arrival sequence.

@@ -334,10 +334,6 @@ impl SettingsStore {
         })
     }
 
-    pub(crate) fn extraction_revision(&self) -> u64 {
-        *self.canceled.borrow()
-    }
-
     pub(crate) fn cancellations(&self) -> watch::Receiver<u64> {
         self.canceled.subscribe()
     }

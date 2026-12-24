@@ -53,7 +53,6 @@ pub struct Snapshot {
 }
 
 mod events;
-use events::QueuedEvent;
 pub use events::{Command, Event};
 
 struct State {
@@ -61,7 +60,7 @@ struct State {
     delivery_generation: u64,
     qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
-    pending: VecDeque<QueuedEvent>,
+    pending: VecDeque<Event>,
     popups: HashMap<u64, Weak<watch::Sender<Option<PopupClose>>>>,
     #[cfg(feature = "test-support")]
     popup_closes: HashMap<u64, usize>,
@@ -136,7 +135,7 @@ impl Commands {
                         closed.send_replace(Some(PopupClose::Locked));
                     }
                 }
-                state.pending.retain(QueuedEvent::is_current);
+                state.pending.retain(Event::is_current);
                 return Ok(());
             }
             Command::PopupClosed { order, reason } => {
@@ -151,11 +150,11 @@ impl Commands {
                 {
                     target.send_replace(Some(reason));
                 }
-                state.pending.retain(QueuedEvent::is_current);
+                state.pending.retain(Event::is_current);
                 return Ok(());
             }
             Command::Refresh => {
-                state.pending.retain(QueuedEvent::is_current);
+                state.pending.retain(Event::is_current);
                 Event::Refresh
             }
             Command::Delivery(delivery) => {
@@ -166,7 +165,7 @@ impl Commands {
                 return self.enqueue_original(state, message, None).map(|_| ());
             }
             Command::PopupUpdate(update) => {
-                if !update.source.is_active()
+                if !update.is_current()
                     || !state
                         .popups
                         .get(&update.source.order())
@@ -183,7 +182,7 @@ impl Commands {
 
     fn enqueue(&self, mut state: std::sync::MutexGuard<'_, State>, event: Event) {
         let wake = state.pending.is_empty();
-        state.pending.push_back(event.into());
+        state.pending.push_back(event);
         drop(state);
         if wake {
             (self.wake)();
@@ -204,9 +203,9 @@ impl Commands {
         }
         state.qr = None;
         state.snapshot.pairing = Some(status);
-        state.pending.retain(
-            |queued| !matches!(&queued.event, Event::State(snapshot) if snapshot.pairing.is_some()),
-        );
+        state
+            .pending
+            .retain(|event| !matches!(event, Event::State(snapshot) if snapshot.pairing.is_some()));
         let snapshot = state.snapshot;
         self.enqueue(state, Event::State(snapshot));
         Some(PairingObserver {
@@ -375,7 +374,7 @@ impl Core {
                 delivery_generation: 0,
                 qr: None,
                 snapshot,
-                pending: VecDeque::from([Event::State(snapshot).into()]),
+                pending: VecDeque::from([Event::State(snapshot)]),
                 popups: HashMap::new(),
                 #[cfg(feature = "test-support")]
                 popup_closes: HashMap::new(),
@@ -438,20 +437,13 @@ impl Core {
 
     pub fn next_event(&self) -> Option<Event> {
         let mut state = self.commands.state.lock().unwrap();
-        while let Some(QueuedEvent {
-            mut event,
-            extraction_revision,
-        }) = state.pending.pop_front()
-        {
+        while let Some(mut event) = state.pending.pop_front() {
             if let Event::State(snapshot) = &mut event
                 && matches!(snapshot.pairing, Some(PairingStatus::Waiting { .. }))
             {
                 snapshot.pairing = state.snapshot().pairing;
             }
-            if extraction_revision
-                .is_none_or(|revision| revision == self.settings.extraction_revision())
-                && event.is_current()
-            {
+            if event.is_current() {
                 return Some(event);
             }
         }
