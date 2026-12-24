@@ -39,13 +39,14 @@ pub(super) fn spawn(
     let (delivery_updates, delivery) = watch::channel(DeliveryStatus::Unregistered);
     let (stop, stopping) = oneshot::channel();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
-    let updates = ProgressUpdates {
+    let mut updates = ProgressUpdates {
         snapshot: snapshot.clone(),
         delivery: delivery_updates,
         delivery_observer: core
             .as_ref()
             .filter(|_| !matches!(start, PairingStart::AddSender))
-            .and_then(|core| core.commands.begin_delivery()),
+            .and_then(|core| core.commands.begin_delivery())
+            .map(Arc::new),
         notify: notify.clone(),
         unlocked_epoch,
         inbox: Arc::clone(&inbox),
@@ -91,6 +92,11 @@ pub(super) fn spawn(
             };
             match (connect(), core.as_deref()) {
                 (Some(service), Some(core)) => {
+                    if updates.delivery_observer.is_none()
+                        && !matches!(start, PairingStart::AddSender)
+                    {
+                        updates.delivery_observer = core.commands.begin_delivery().map(Arc::new);
+                    }
                     core.run(async {
                         let mut cancel = std::pin::pin!(async {
                             tokio::select! {
@@ -184,7 +190,7 @@ async fn drive_pairing(
             Ok((attempt, pending)) => {
                 finish_enrollment(
                     service,
-                    core.registration(),
+                    core,
                     updates,
                     stopping,
                     attempt,
@@ -231,13 +237,14 @@ async fn drive_pairing(
     let Ok(pairing) = core.pair(service, target, &mut stopping, publish).await else {
         return;
     };
-    finish_pairing(service, pairing, updates, store, stopping).await;
+    finish_pairing(service, pairing, updates, core, store, stopping).await;
 }
 
 async fn finish_pairing(
     service: &Service,
     pairing: ClaimedPairing,
     updates: &ProgressUpdates,
+    core: &Core,
     store: Option<&RegistrationStore>,
     mut stopping: impl Future<Output = ()> + Unpin,
 ) {
@@ -253,10 +260,10 @@ async fn finish_pairing(
         }
     };
     if !session.adding_sender() {
-        if let Some(store) = store {
+        if store.is_some() {
             finish_enrollment(
                 service,
-                store,
+                core,
                 updates,
                 stopping,
                 attempt,

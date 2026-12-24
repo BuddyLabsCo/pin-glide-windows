@@ -1,6 +1,5 @@
 use std::{cell::RefCell, rc::Rc};
 
-use receiver_core::ReceptionStartup;
 use receiver_core::registration::{
     RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
 };
@@ -36,12 +35,10 @@ pub use sms::synthetic_popup_windows;
 pub(crate) use sms::{show_original, show_update};
 
 pub(crate) fn start_receiver() -> bool {
-    let (start, recovering) = match crate::application::start_reception() {
-        ReceptionStartup::PendingEnrollment {
-            recovering_receiver,
-        } => (PairingStart::ResumePending, recovering_receiver),
-        ReceptionStartup::Unavailable => (PairingStart::StartupUnavailable, false),
-        ReceptionStartup::Registered | ReceptionStartup::Unregistered => return false,
+    let Some((start, recovering)) =
+        PairingStart::enrollment_startup(crate::application::start_reception())
+    else {
+        return false;
     };
     let mut operation = crate::application::start_operation(start);
     if let Some(operation) = &mut operation {

@@ -6,6 +6,73 @@ use super::*;
 use crate::registration_fixture::store_with;
 
 #[test]
+fn core_shutdown_flushes_an_accepted_revocation_before_returning() {
+    use crate::{Command, Core, DeliveryStatus};
+    use std::sync::mpsc::channel;
+
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start_with_registration(store_with(&directory, |_| {}), true, || {}).unwrap();
+    let store = core.registration();
+    let original = fs::read(store.path()).unwrap();
+    let writer = registration_writer().unwrap();
+    let revocation = Cleanup::Revoked {
+        receiver_id: "receiver".into(),
+    };
+    store.record_cleanup(revocation.clone());
+    assert!(store.receiver_revoked());
+
+    thread::scope(|scope| {
+        let (finished, stopped) = channel();
+        let stopping_core = &core;
+        scope.spawn(move || {
+            stopping_core.stop();
+            finished.send(()).unwrap();
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let started = loop {
+            if core
+                .commands
+                .submit(Command::Delivery(DeliveryStatus::Unregistered))
+                .is_err()
+            {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let pending_at_shutdown = fs::read(store.path()).is_ok_and(|saved| saved == original)
+            && !store.cleanup_path().exists();
+        let blocked = stopped.recv_timeout(Duration::from_millis(100));
+        drop(writer);
+        assert!(started, "Core did not start shutdown");
+        assert!(pending_at_shutdown);
+        assert_eq!(blocked, Err(RecvTimeoutError::Timeout));
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+
+    let durable: Value = serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+    assert!(
+        durable["receiver_revoked"] == true || store.read_cleanup().unwrap().contains(&revocation)
+    );
+    let fresh = tempfile::tempdir().unwrap();
+    fs::copy(store.path(), fresh.path().join("registration.json")).unwrap();
+    if store.cleanup_path().exists() {
+        fs::copy(
+            store.cleanup_path(),
+            fresh.path().join("registration.cleanup.json"),
+        )
+        .unwrap();
+    }
+    let mut storage = store.storage().clone();
+    storage.directory = fresh.path().to_owned();
+    let reopened = Core::start(storage, true, || {}).unwrap();
+    assert!(reopened.registration().receiver_revoked());
+    assert!(reopened.registration().receiver_credential().is_err());
+}
+
+#[test]
 fn startup_handles_a_final_revocation_during_the_journal_check() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_with(&directory, |_| {});

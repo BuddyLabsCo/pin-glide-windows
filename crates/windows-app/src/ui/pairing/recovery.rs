@@ -1,7 +1,4 @@
-use receiver_core::{
-    ReceptionStartup,
-    registration::{ReceiverStartup, RegistrationStatus},
-};
+use receiver_core::{ReceptionStartup, registration::RegistrationStatus};
 use slint::ComponentHandle;
 
 use super::{PAIRING, PairingOutcome, PairingProgress, PairingStart, View, create_view};
@@ -52,30 +49,10 @@ pub(super) fn retry_startup() -> bool {
     let startup = if managed {
         crate::application::start_reception()
     } else {
-        match store
-            .as_ref()
-            .map_or(ReceiverStartup::Unavailable, RegistrationStore::startup)
-        {
-            ReceiverStartup::Registered(_) | ReceiverStartup::UnusableCredential(_) => {
-                ReceptionStartup::Registered
-            }
-            ReceiverStartup::Unregistered => ReceptionStartup::Unregistered,
-            ReceiverStartup::PendingEnrollment {
-                recovering_receiver,
-            } => ReceptionStartup::PendingEnrollment {
-                recovering_receiver,
-            },
-            ReceiverStartup::Unavailable => ReceptionStartup::Unavailable,
-        }
+        PairingStart::stored_startup(store.as_ref())
     };
-    match startup {
-        ReceptionStartup::PendingEnrollment { .. } | ReceptionStartup::Unavailable => {
-            let (start, recovering) = match startup {
-                ReceptionStartup::PendingEnrollment {
-                    recovering_receiver,
-                } => (PairingStart::ResumePending, recovering_receiver),
-                _ => (PairingStart::StartupUnavailable, false),
-            };
+    match PairingStart::enrollment_startup(startup) {
+        Some((start, recovering)) => {
             PAIRING.with_borrow_mut(|pairing| {
                 let view = pairing.as_mut().unwrap();
                 view.window.set_recovering_receiver(recovering);
@@ -84,7 +61,7 @@ pub(super) fn retry_startup() -> bool {
                 view.render();
             });
         }
-        ReceptionStartup::Registered | ReceptionStartup::Unregistered => {
+        None => {
             let view = PAIRING.take().unwrap();
             let chinese = view.window.get_chinese();
             let receiver = view.receiver().unwrap();

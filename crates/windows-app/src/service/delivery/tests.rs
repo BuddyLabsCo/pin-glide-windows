@@ -1,9 +1,7 @@
 use std::time::Duration;
 
 use receiver_core::{
-    DeliveryStatus,
-    registration::ReceiverCredential,
-    service::delivery::{ConnectivitySource, Reception},
+    DeliveryStatus, registration::ReceiverCredential, service::delivery::ConnectivitySource,
 };
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -14,7 +12,7 @@ async fn checks_the_existing_socket_after_resume() {
 
     use crate::{
         fixture::{acceptor, listen, socket, tls::accept_loopback},
-        service::pairing_operation::tests::progress_channel,
+        service::pairing_operation::tests::{progress_channel, with_enrollment_reception},
     };
 
     const TOKEN: &str = "fixture-r";
@@ -39,20 +37,16 @@ async fn checks_the_existing_socket_after_resume() {
     let store = crate::storage::registration_at(path);
     let power = ConnectivitySource::default();
     let (updates, _progress) = progress_channel();
-    let mut status = updates.delivery.subscribe();
     let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
-    let mut receiver = Reception::new(&service, credential, power.subscribe(), || None);
-    let connection = receiver
-        .open_enrollment(|status| updates.delivery_status(status))
-        .await
-        .unwrap();
-    let (end, ending) = oneshot::channel();
-    timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            updates.receive(&mut receiver, &store, Some(connection), async {
-                let _ = ending.await;
-            }),
-            async {
+    timeout(
+        Duration::from_secs(5),
+        with_enrollment_reception(
+            &service,
+            credential,
+            &power,
+            &store,
+            &updates,
+            async |mut status| {
                 power.set_suspended(true);
                 status
                     .wait_for(|state| *state == DeliveryStatus::Suspended)
@@ -64,10 +58,9 @@ async fn checks_the_existing_socket_after_resume() {
                     .wait_for(|state| *state == DeliveryStatus::Unregistered)
                     .await
                     .unwrap();
-                end.send(()).unwrap();
-            }
-        );
-    })
+            },
+        ),
+    )
     .await
     .unwrap();
     stop.send(()).unwrap();

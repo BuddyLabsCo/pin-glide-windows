@@ -4,6 +4,7 @@ use std::{
 };
 
 use receiver_core::{
+    Core,
     pairing::{EnrollmentAction, EnrollmentEvent, EnrollmentMode},
     service::{
         PairingAttempt, PairingSession, SubscriptionError,
@@ -24,7 +25,7 @@ pub(super) enum EnrollmentStart {
 
 pub(super) async fn finish_enrollment(
     service: &Service,
-    store: &RegistrationStore,
+    core: &Core,
     updates: &ProgressUpdates,
     mut stopping: impl Future<Output = ()> + Unpin,
     attempt: PairingAttempt,
@@ -33,25 +34,47 @@ pub(super) async fn finish_enrollment(
     let result = tokio::select! {
         biased;
         () = &mut stopping => return,
-        result = register(service, store, updates, &attempt, source) => result,
+        result = register(service, core.registration(), updates, &attempt, source) => result,
     };
     match result {
-        Ok((mut receiver, connection)) => {
-            updates
-                .receive(&mut receiver, store, Some(connection), stopping)
-                .await;
+        Ok((receiver, connection, progress)) => {
+            let Some(observer) = &updates.delivery_observer else {
+                return;
+            };
+            match core.adopt_reception(
+                receiver,
+                connection,
+                observer.clone(),
+                updates.clone(),
+                (updates.inbox.clone(), updates.original_target.clone()),
+            ) {
+                Ok(finished) => {
+                    updates.publish(progress);
+                    tokio::select! {
+                        () = finished => {}
+                        () = stopping => core.stop_reception_for(observer),
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Could not receive after enrollment: {error}");
+                    updates.delivery_status(DeliveryStatus::Disconnected);
+                    updates.publish(PairingProgress::Finished(
+                        PairingOutcome::EnrollmentUnavailable,
+                    ));
+                }
+            }
         }
         Err(outcome) => updates.registration_failed(&attempt, outcome),
     }
 }
 
-async fn register<'a>(
-    service: &'a Service,
+async fn register(
+    service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
     attempt: &PairingAttempt,
     source: EnrollmentStart,
-) -> Result<(Reception<'a>, DeliveryConnection), PairingOutcome> {
+) -> Result<(Reception, DeliveryConnection, PairingProgress), PairingOutcome> {
     let (pending, mode) = match source {
         EnrollmentStart::Confirmed(session) => {
             (start(service, store, &session)?, EnrollmentMode::Confirmed)
@@ -160,14 +183,14 @@ async fn persist_issued(
     }
 }
 
-async fn connect_and_promote<'a>(
-    service: &'a Service,
+async fn connect_and_promote(
+    service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
     pending: Enrollment,
     attempt: &PairingAttempt,
     mode: EnrollmentMode,
-) -> Result<(Reception<'a>, DeliveryConnection), PairingOutcome> {
+) -> Result<(Reception, DeliveryConnection, PairingProgress), PairingOutcome> {
     updates.publish(PairingProgress::Connecting);
     let credential = pending
         .issued_credential(store)
@@ -193,11 +216,11 @@ async fn connect_and_promote<'a>(
     let pairing_id = attempt
         .promote(|| finish(store, &pending.operation_id, true, mode))
         .map_err(|outcome| enrollment_storage_error(outcome, mode))?;
-    updates.publish(match pairing_id {
+    let progress = match pairing_id {
         Some(pairing_id) => PairingProgress::Completed { pairing_id },
         None => PairingProgress::RecoveryConnected,
-    });
-    Ok((receiver, connection))
+    };
+    Ok((receiver, connection, progress))
 }
 
 fn start(

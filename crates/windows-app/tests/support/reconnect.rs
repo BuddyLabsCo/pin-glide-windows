@@ -73,6 +73,7 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     let server = thread::spawn(move || {
         let tls = acceptor();
         let mut socket = accept_delivery(accept(&tls, &listener));
+        let initial_query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
         send_event(
             &mut socket,
             json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}),
@@ -81,37 +82,20 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         assert_eq!(socket.read().unwrap(), Message::Pong(vec![23].into()));
         pong.send(()).unwrap();
         revoking.recv_timeout(Duration::from_secs(8)).unwrap();
+        drop(initial_query);
+        let pending_query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
         send_event(
             &mut socket,
             json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
         );
         assert_peer_left(&mut socket);
+        drop(pending_query);
         let retry_limit = Instant::now() + Duration::from_secs(2);
         while Instant::now() < retry_limit {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(1)))
-                        .unwrap();
-                    stream
-                        .set_write_timeout(Some(Duration::from_secs(1)))
-                        .unwrap();
-                    // A Pairings query already in flight can reach the listener as revocation closes the socket.
-                    if let Ok(stream) = tls.accept(stream)
-                        && let Ok(request) = Connection::new(stream)
-                    {
-                        assert!(
-                            request.is_pairing_snapshot(),
-                            "revocation allowed another Delivery upgrade"
-                        );
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(error) => panic!("Service fixture accept failed: {error}"),
-            }
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+            );
+            thread::sleep(Duration::from_millis(20));
         }
     });
     let operation = PairingOperation::start_with_registration(

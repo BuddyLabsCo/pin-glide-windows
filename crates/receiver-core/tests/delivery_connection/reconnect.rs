@@ -40,7 +40,7 @@ fn with_reconnecting_delivery(core: &Core, service: &Service, verify: impl Async
 fn delivery_controls_verify_identities_across_authenticated_socket_replacements() {
     use reconciliation::{BOTH, respond};
 
-    let (directory, core) = registered_core();
+    let (_directory, core) = registered_core();
     two_senders(&core);
     let (listener, origin) = tls::listen("localhost");
     let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
@@ -130,7 +130,14 @@ fn delivery_controls_verify_identities_across_authenticated_socket_replacements(
     });
     core.stop();
     peer.join().unwrap();
-    let reopened = Core::start(platform::storage(&directory), true, || {}).unwrap();
+    let restarted = tempfile::tempdir().unwrap();
+    let path = store.path();
+    fs::copy(path, restarted.path().join("registration.json")).unwrap();
+    let journal = path.with_extension("cleanup.json");
+    if journal.exists() {
+        fs::copy(journal, restarted.path().join("registration.cleanup.json")).unwrap();
+    }
+    let reopened = Core::start(platform::storage(&restarted), true, || {}).unwrap();
     assert!(reopened.registration().receiver_revoked());
     assert!(pairings(&reopened).is_empty());
 }

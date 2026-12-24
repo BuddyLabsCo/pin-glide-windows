@@ -8,11 +8,9 @@ use tokio::{
 use super::*;
 use crate::{
     fixture::{acceptor, listen, socket, tls::accept_loopback_with_timeout},
-    service::pairing_operation::tests::progress_channel,
+    service::pairing_operation::tests::{progress_channel, with_enrollment_reception},
 };
-use receiver_core::{
-    DeliveryStatus, registration::ReceiverCredential, service::delivery::Reception,
-};
+use receiver_core::{DeliveryStatus, registration::ReceiverCredential};
 
 #[tokio::test]
 async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
@@ -48,25 +46,17 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
     .unwrap();
     let store = crate::storage::registration_at(path);
     let (updates, _) = progress_channel();
-    let mut status = updates.delivery.subscribe();
     let power = ConnectivitySource::default();
-    let mut reconnect = Reception::new(
-        &service,
-        ReceiverCredential::new("fixture", TOKEN).unwrap(),
-        power.subscribe(),
-        || None,
-    );
-    let connection = reconnect
-        .open_enrollment(|status| updates.delivery_status(status))
-        .await
-        .unwrap();
-    let (end, ending) = oneshot::channel();
-    timeout(Duration::from_secs(8), async {
-        tokio::join!(
-            updates.receive(&mut reconnect, &store, Some(connection), async {
-                let _ = ending.await;
-            }),
-            async {
+    let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
+    timeout(
+        Duration::from_secs(8),
+        with_enrollment_reception(
+            &service,
+            credential,
+            &power,
+            &store,
+            &updates,
+            async |mut status| {
                 status
                     .wait_for(|status| *status == DeliveryStatus::Unregistered)
                     .await
@@ -86,10 +76,9 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
                     .wait_for(|status| *status == DeliveryStatus::Unregistered)
                     .await
                     .unwrap();
-                end.send(()).unwrap();
-            }
-        );
-    })
+            },
+        ),
+    )
     .await
     .unwrap();
     stop.send(()).unwrap();
@@ -164,25 +153,17 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
         drop(guard);
     });
     held.await.unwrap();
-    let mut status = updates.delivery.subscribe();
     let power = ConnectivitySource::default();
-    let mut reconnect = Reception::new(
-        &service,
-        ReceiverCredential::new("fixture", TOKEN).unwrap(),
-        power.subscribe(),
-        || None,
-    );
-    let connection = reconnect
-        .open_enrollment(|status| updates.delivery_status(status))
-        .await
-        .unwrap();
-    let (end, ending) = oneshot::channel();
-    timeout(Duration::from_secs(4), async {
-        tokio::join!(
-            updates.receive(&mut reconnect, &store, Some(connection), async {
-                let _ = ending.await;
-            }),
-            async {
+    let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
+    timeout(
+        Duration::from_secs(4),
+        with_enrollment_reception(
+            &service,
+            credential,
+            &power,
+            &store,
+            &updates,
+            async |mut status| {
                 receipt_received.await.unwrap();
                 status
                     .wait_for(|status| *status == DeliveryStatus::Ready)
@@ -204,10 +185,9 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
                 assert!(second.arrival.order > first.arrival.order);
                 assert_eq!(first.source_time, second.source_time);
                 assert_eq!(updates.inbox.lock().unwrap().latest(), None);
-                end.send(()).unwrap();
-            }
-        );
-    })
+            },
+        ),
+    )
     .await
     .unwrap();
     block_authentication.join().unwrap();

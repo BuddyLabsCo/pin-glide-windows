@@ -12,17 +12,21 @@ pub struct DeliveryObserver {
 
 impl Commands {
     pub fn begin_delivery(self: &Arc<Self>) -> Option<DeliveryObserver> {
+        let observer = self.reserve_delivery()?;
+        observer.publish(DeliveryStatus::Unregistered);
+        Some(observer)
+    }
+
+    pub(super) fn reserve_delivery(self: &Arc<Self>) -> Option<DeliveryObserver> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
             return None;
         }
         state.delivery_generation = state.delivery_generation.wrapping_add(1);
-        let observer = DeliveryObserver {
+        Some(DeliveryObserver {
             commands: self.clone(),
             generation: state.delivery_generation,
-        };
-        self.set_delivery(state, DeliveryStatus::Unregistered);
-        Some(observer)
+        })
     }
 
     pub(super) fn set_delivery(&self, mut state: MutexGuard<'_, State>, status: DeliveryStatus) {
@@ -35,6 +39,12 @@ impl Commands {
 }
 
 impl DeliveryObserver {
+    pub(super) fn is_current(&self, commands: &Arc<Commands>) -> bool {
+        Arc::ptr_eq(&self.commands, commands)
+            && self.commands.state.lock().unwrap().delivery_generation == self.generation
+            && !*self.commands.stopping.borrow()
+    }
+
     pub(super) fn refresh_registration(&self) {
         let mut state = self.commands.state.lock().unwrap();
         if state.delivery_generation == self.generation && !*self.commands.stopping.borrow() {
@@ -65,10 +75,19 @@ impl DeliveryObserver {
     }
 
     pub fn publish(&self, status: DeliveryStatus) {
+        self.publish_changed(status);
+    }
+
+    pub(super) fn publish_changed(&self, status: DeliveryStatus) -> bool {
         let state = self.commands.state.lock().unwrap();
-        if state.delivery_generation == self.generation && !*self.commands.stopping.borrow() {
+        if state.delivery_generation == self.generation
+            && !*self.commands.stopping.borrow()
+            && state.snapshot.delivery != status
+        {
             self.commands.set_delivery(state, status);
+            return true;
         }
+        false
     }
 }
 

@@ -6,22 +6,22 @@ use super::{
 };
 use crate::{DeliveryStatus, delivery::Inbox, registration::RegistrationStore};
 
-pub struct Reception<'a> {
-    service: &'a Service,
+pub struct Reception {
+    service: Service,
     credential: ReceiverCredential,
     connections: ConnectionLoop,
     test_code: fn() -> Option<&'static str>,
 }
 
-impl<'a> Reception<'a> {
+impl Reception {
     pub fn new(
-        service: &'a Service,
+        service: &Service,
         credential: ReceiverCredential,
         connectivity: ConnectivityEvents,
         test_code: fn() -> Option<&'static str>,
     ) -> Self {
         Self {
-            service,
+            service: service.clone(),
             credential,
             connections: ConnectionLoop::new(connectivity),
             test_code,
@@ -34,7 +34,7 @@ impl<'a> Reception<'a> {
         status: impl Fn(DeliveryStatus),
     ) -> Result<DeliveryConnection, SubscriptionError> {
         self.connections
-            .open(true, || self.credential.connect(self.service), status)
+            .open(true, || self.credential.connect(&self.service), status)
             .await
     }
 
@@ -55,18 +55,18 @@ impl<'a> Reception<'a> {
             self.credential.receiver_id(),
             inbox,
             target,
-            Some((self.service, &self.credential)),
+            Some((&self.service, &self.credential)),
             self.test_code,
         );
         let mut stopping = std::pin::pin!(stopping);
         let receive = async {
             if let Some(socket) = first {
                 self.connections
-                    .receive_authenticated(self.service, &self.credential, socket, host, queue)
+                    .receive_authenticated(&self.service, &self.credential, socket, host, queue)
                     .await;
             } else {
                 self.connections
-                    .receive_registered(self.service, &self.credential, host, queue)
+                    .receive_registered(&self.service, &self.credential, host, queue)
                     .await;
             }
         };

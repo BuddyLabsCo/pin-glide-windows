@@ -105,9 +105,9 @@ within 500 lines.
   controls and attempts each Receipt before decryption. Core checks both the
   Pairing and Sender IDs before removing a known association, and checks the
   authenticated Receiver ID before accepting revocation. Registered startup
-  schedules the reception task on Core. The enrollment caller hands the first
-  authenticated socket to the same reception path after promotion. Windows
-  receives typed status and registration notifications. The Core worker
+  schedules the reception task on Core. After promotion, the enrollment caller
+  transfers its authenticated socket to Core for the same tracked reception.
+  Windows receives typed status and registration notifications. The Core worker
   authenticates and resolves the Sender, then submits the targeted original
   event to Core's event receiver for the host to display.
   The worker handles the first authenticated connection after enrollment and
@@ -160,8 +160,8 @@ within 500 lines.
   Disabling AI, losing authority and stopping Core cancel outstanding work.
   Disabling AI invalidates queued and buffered loading events. The delivery
   worker joins its extraction tasks before returning. Core stops and joins
-  registered reception, including authentication and reconciliation, before
-  flushing accepted cleanup intents on exit.
+  reception from startup or enrollment, including authentication and
+  reconciliation, before flushing accepted cleanup intents on exit.
   Dismissal, expiry and eviction cancel their own work. Session lock closes
   the view and allows extraction to finish. Only an independent nonempty
   result can update the latest OTP, ordered by source time and arrival sequence.

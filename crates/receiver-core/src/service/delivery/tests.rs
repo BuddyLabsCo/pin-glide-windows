@@ -14,6 +14,7 @@ use tokio_tungstenite::{
 use super::*;
 mod extraction;
 mod fixtures;
+mod managed;
 mod policy_close;
 mod processing;
 mod readiness;
@@ -336,84 +337,6 @@ async fn a_stalled_receipt_write_ends_at_the_write_deadline() {
     });
     assert_eq!(loss.status, DeliveryStatus::Heartbeat);
     assert_eq!(started.elapsed(), WRITE_LIMIT);
-}
-
-#[test]
-fn stopping_core_closes_a_stalled_receipt_and_joins_pending_authentication() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let fixtures::PausedAuthentication {
-        directory: _directory,
-        core,
-        entered,
-        release,
-    } = fixtures::PausedAuthentication::new();
-    let published = Arc::new(AtomicUsize::new(0));
-    let observed = published.clone();
-    let mut worker = DeliveryWorker::default();
-    let cancellation = worker.cancellation();
-    core.run(async {
-        let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
-        let queue = worker.start_authenticated(
-            core.registration(),
-            "receiver",
-            inbox.clone(),
-            OriginalTarget::Host(Arc::new(move |_| {
-                observed.fetch_add(1, Ordering::SeqCst);
-            })),
-            None,
-            || None,
-        );
-        let (client, peer) = tokio::io::duplex(4096);
-        let (blocked, receipt_blocked) = tokio::sync::oneshot::channel();
-        let client = DelayedWrite {
-            stream: client,
-            blocked: Some(blocked),
-            delay: Box::pin(tokio::time::sleep(WRITE_LIMIT * 2)),
-        };
-        let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
-        let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
-        let mut state = TestHost;
-        let (loss, (), ()) = timeout(WRITE_LIMIT, async {
-            tokio::join!(
-                async {
-                    Transport::new(socket, &TestHost, queue)
-                        .run(&mut state)
-                        .await
-                },
-                async {
-                    core.stopped().await;
-                    cancellation.cancel();
-                },
-                async {
-                    peer.send(fixtures::encrypted_original()).await.unwrap();
-                    receipt_blocked.await.unwrap();
-                    entered.await.unwrap();
-                    core.stop();
-                },
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!(loss.status, DeliveryStatus::Disconnected);
-        assert!(matches!(
-            timeout(Duration::from_secs(1), peer.next()).await.unwrap(),
-            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
-        ));
-        assert!(
-            timeout(
-                Duration::from_millis(50),
-                worker.finish(std::future::pending())
-            )
-            .await
-            .is_err()
-        );
-        release.send(()).unwrap();
-        timeout(WRITE_LIMIT, worker.finish(std::future::pending()))
-            .await
-            .unwrap();
-    });
-    assert_eq!(published.load(Ordering::SeqCst), 0);
-    assert!(core.next_event().is_none());
 }
 
 fn delivery_frame(id: &str) -> Message {
