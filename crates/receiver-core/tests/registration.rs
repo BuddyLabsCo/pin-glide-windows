@@ -21,6 +21,9 @@ mod platform;
 use enrollment::stage_enrollment;
 use platform::storage;
 
+#[path = "registration/add_sender.rs"]
+mod add_sender;
+
 const UNKNOWN_JOURNAL: &str = r#"[{"Revoked":{"receiver_id":"other","generation":2}}]"#;
 
 #[test]

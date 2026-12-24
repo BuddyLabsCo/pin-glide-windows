@@ -17,6 +17,7 @@ use crate::{
     storage::replace_json,
 };
 
+mod add_sender;
 mod diagnostics;
 pub use diagnostics::DeliveryRejection;
 mod changes;
@@ -199,54 +200,7 @@ impl RegistrationStore {
         if !adding_sender {
             return self.stage_enrollment_key(pairing);
         }
-        self.update(|next| {
-            if next.enrollment.is_some() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            next.validate_new_sender(&pairing)?;
-            next.provisional_pairing = Some(pairing);
-            Ok::<(), io::Error>(())
-        })?;
-        self.remember_pairing_sender(reference);
-        Ok(())
-    }
-
-    pub fn finish_add_sender(
-        &self,
-        session_id: &str,
-        receiver_id: &str,
-        completed: bool,
-    ) -> io::Result<Option<String>> {
-        let result = self.update(|next| -> io::Result<Option<String>> {
-            if next.enrollment.is_some() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            let pairing = next
-                .provisional_pairing
-                .take()
-                .filter(|pairing| {
-                    pairing.session_id == session_id && pairing.receiver_id == receiver_id
-                })
-                .ok_or(io::ErrorKind::NotFound)?;
-            if !completed {
-                return Ok(None);
-            }
-            next.validate_new_sender(&pairing)?;
-            let pairing_id = pairing.pairing_id;
-            next.active_pairings.insert(
-                pairing_id.clone(),
-                ProtectedPairing {
-                    sender_id: pairing.sender_id,
-                    protected_key: pairing.protected_key,
-                    name: Some(next.first_available_name()),
-                },
-            );
-            Ok(Some(pairing_id))
-        })?;
-        if result.is_some() {
-            self.changed();
-        }
-        Ok(result)
+        self.stage_add_sender(pairing)
     }
 
     pub fn receive(
@@ -345,17 +299,20 @@ impl RegistrationStore {
     }
 
     pub fn delete_unreadable_pairing(&self, pairing_id: &str) -> io::Result<()> {
-        self.update(|next| -> io::Result<()> {
-            let pairing = next
-                .active_pairings
-                .get(pairing_id)
-                .ok_or(io::ErrorKind::NotFound)?;
-            if pairing.key(&self.storage).is_some() {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            next.active_pairings.remove(pairing_id);
-            Ok(())
-        })?;
+        self.update(
+            |next| -> io::Result<()> {
+                let pairing = next
+                    .active_pairings
+                    .get(pairing_id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if pairing.key(&self.storage).is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                next.active_pairings.remove(pairing_id);
+                Ok(())
+            },
+            |_, ()| {},
+        )?;
         self.changed();
         Ok(())
     }
@@ -367,6 +324,7 @@ impl RegistrationStore {
     fn update<Value, Error>(
         &self,
         change: impl FnOnce(&mut Registration) -> Result<Value, Error>,
+        after_commit: impl FnOnce(&Registration, &Value),
     ) -> Result<Value, Error>
     where
         Error: From<io::Error>,
@@ -380,6 +338,7 @@ impl RegistrationStore {
         let value = change(&mut next)?;
         next.version = CURRENT_VERSION;
         replace_json(&self.path, &next)?;
+        after_commit(&next, &value);
         Ok(value)
     }
 
@@ -465,23 +424,6 @@ impl Registration {
             return Err(io::ErrorKind::NotFound.into());
         };
         ReceiverCredential::recover(storage, id, protected)
-    }
-
-    fn validate_new_sender(&self, pairing: &ProvisionalPairing) -> io::Result<()> {
-        if self.receiver_id.as_ref() != Some(&pairing.receiver_id)
-            || self.protected_receiver_token.is_none()
-        {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        if self.active_pairings.contains_key(&pairing.pairing_id)
-            || self
-                .active_pairings
-                .values()
-                .any(|active| active.sender_id == pairing.sender_id)
-        {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        Ok(())
     }
 }
 

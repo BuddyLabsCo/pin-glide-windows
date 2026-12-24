@@ -5,21 +5,25 @@ use std::{
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
-use super::{PairingReference, RegistrationStore};
+use super::{Registration, RegistrationStore};
+use crate::delivery::Inbox;
 
 type Senders = BTreeMap<String, String>;
-static WATCHED: LazyLock<Mutex<BTreeMap<PathBuf, Weak<PairingSenders>>>> =
+static WATCHED: LazyLock<Mutex<BTreeMap<PathBuf, Vec<PairingWatch>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-pub struct PairingSenders {
+struct PairingWatch {
     receiver_id: String,
-    senders: Mutex<Senders>,
+    inbox: Weak<Mutex<Inbox>>,
+    senders: Weak<PairingSenders>,
 }
+
+pub struct PairingSenders(Mutex<Senders>);
 
 impl PairingSenders {
     pub fn matches(&self, pairing_id: &str, sender_id: &str) -> io::Result<Option<bool>> {
         let senders = self
-            .senders
+            .0
             .lock()
             .map_err(|_| io::Error::other("Pairing sender identities are unavailable"))?;
         Ok(senders.get(pairing_id).map(|sender| sender == sender_id))
@@ -27,43 +31,78 @@ impl PairingSenders {
 }
 
 impl RegistrationStore {
-    pub fn watch_pairing_senders(&self, receiver_id: &str) -> io::Result<Arc<PairingSenders>> {
+    pub fn watch_pairing_senders(
+        &self,
+        receiver_id: &str,
+        inbox: &Arc<Mutex<Inbox>>,
+    ) -> io::Result<Arc<PairingSenders>> {
         let mut watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
-        let registration = self.read()?;
-        let mut senders = Senders::new();
-        if registration.receiver_id.as_deref() == Some(receiver_id) {
-            senders.extend(
-                registration
-                    .active_pairings
-                    .into_iter()
-                    .map(|(id, pairing)| (id, pairing.sender_id)),
-            );
-            if let Some(pairing) = registration.provisional_pairing
-                && pairing.receiver_id == receiver_id
-            {
-                senders
-                    .entry(pairing.pairing_id)
-                    .or_insert(pairing.sender_id);
-            }
-        }
-        let view = Arc::new(PairingSenders {
-            receiver_id: receiver_id.into(),
-            senders: Mutex::new(senders),
+        watched.retain(|_, watches| {
+            watches.retain(|watch| watch.inbox.strong_count() != 0);
+            !watches.is_empty()
         });
-        watched.retain(|_, view| view.strong_count() > 0);
-        watched.insert(self.path.clone(), Arc::downgrade(&view));
-        Ok(view)
+        let watches = watched.entry(self.path.clone()).or_default();
+        let inbox = Arc::downgrade(inbox);
+        watches.retain(|watch| watch.receiver_id != receiver_id || !watch.inbox.ptr_eq(&inbox));
+        // Popup sources can outlive both the socket and its Sender index.
+        watches.push(PairingWatch {
+            receiver_id: receiver_id.into(),
+            inbox,
+            senders: Weak::new(),
+        });
+        let senders = Arc::new(PairingSenders(Mutex::new(
+            self.read()?.pairing_senders(receiver_id),
+        )));
+        watches.last_mut().unwrap().senders = Arc::downgrade(&senders);
+        Ok(senders)
     }
 
-    pub(super) fn remember_pairing_sender(&self, reference: &PairingReference<'_>) {
+    pub(super) fn refresh_pairing_watch(
+        &self,
+        registration: &Registration,
+        receiver_id: &str,
+        retired: Option<&str>,
+    ) {
         let watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(view) = watched.get(&self.path).and_then(Weak::upgrade)
-            && view.receiver_id == reference.receiver_id
+        for watch in watched
+            .get(&self.path)
+            .into_iter()
+            .flatten()
+            .filter(|watch| watch.receiver_id == receiver_id)
         {
-            view.senders
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(reference.pairing_id.into(), reference.sender_id.into());
+            if let Some(senders) = watch.senders.upgrade() {
+                *senders.0.lock().unwrap_or_else(PoisonError::into_inner) =
+                    registration.pairing_senders(receiver_id);
+            }
+            if let Some(pairing_id) = retired
+                && let Some(inbox) = watch.inbox.upgrade()
+            {
+                inbox
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove_pairing(pairing_id.to_owned());
+            }
         }
+    }
+}
+
+impl Registration {
+    fn pairing_senders(&self, receiver_id: &str) -> Senders {
+        if self.receiver_id.as_deref() != Some(receiver_id) {
+            return Senders::new();
+        }
+        let mut senders: Senders = self
+            .active_pairings
+            .iter()
+            .map(|(id, pairing)| (id.clone(), pairing.sender_id.clone()))
+            .collect();
+        if let Some(pairing) = &self.provisional_pairing
+            && pairing.receiver_id == receiver_id
+        {
+            senders
+                .entry(pairing.pairing_id.clone())
+                .or_insert_with(|| pairing.sender_id.clone());
+        }
+        senders
     }
 }

@@ -87,8 +87,8 @@ fn delivery_controls_reject_mismatched_identities_without_cancelling_or_removing
     });
     let saved = r#"{"version":4,"receiver_id":"receiver","active_pairings":{"pair":{"sender_id":"sender","protected_key":[1],"name":"Fixture"}}}"#;
     std::fs::write(store.path(), saved).unwrap();
-    let senders = store.watch_pairing_senders("receiver").unwrap();
-    let inbox = std::sync::Mutex::new(crate::delivery::Inbox::default());
+    let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
+    let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
     let worker = DeliveryWorker::default();
     for (kind, payload) in [
         (
@@ -154,7 +154,7 @@ fn removal_answers_ping_while_authentication_is_delayed_and_discards_the_origina
     let mut worker = DeliveryWorker::default();
     let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
     core.run(async {
-        let senders = core.registration().watch_pairing_senders("receiver").unwrap();
+        let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
         let queue = worker.start_authenticated(core.registration(), "receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), || None);
         let (client, peer) = tokio::io::duplex(4096);
         let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
