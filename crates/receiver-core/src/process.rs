@@ -119,22 +119,11 @@ impl Commands {
                 return Ok(());
             }
             Command::SessionLocked => {
-                if state.session.lock()
-                    && let Some(inbox) = &state.delivery_inbox
-                {
-                    inbox.lock().unwrap().unlock_popup = None;
-                }
-                for (_, target) in state.popups.drain() {
-                    if let Some(closed) = target.upgrade() {
-                        closed.send_replace(Some(PopupClose::Locked));
-                    }
-                }
-                state.pending.retain(Event::is_current);
+                self.apply_session(state, None);
                 return Ok(());
             }
             Command::SessionUnlocked { epoch } => {
-                state.session.unlock(epoch);
-                self.release_unlock_popup(state);
+                self.apply_session(state, Some(epoch));
                 return Ok(());
             }
             Command::PopupClosed { order, reason } => {

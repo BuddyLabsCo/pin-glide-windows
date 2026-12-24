@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     ffi::c_void,
     ptr::{null, null_mut},
     sync::atomic::{AtomicU64, Ordering},
@@ -23,6 +24,10 @@ mod tests;
 
 static POPUP_EPOCH: AtomicU64 = AtomicU64::new(0);
 static CONNECTIVITY_RANK: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static CONFIRMED_UNLOCKED: Cell<Option<bool>> = const { Cell::new(None) };
+}
 
 pub(super) struct SessionNotifications {
     window: HWND,
@@ -100,17 +105,23 @@ unsafe extern "system" fn network_changed(_: *const c_void, hint: NL_NETWORK_CON
 }
 
 pub(super) fn session_changed(unlocked: bool) {
-    use receiver_core::Command;
-
-    let core = crate::application::current_core();
-    if !unlocked && let Some(core) = &core {
-        let _ = core.commands.submit(Command::SessionLocked);
+    CONFIRMED_UNLOCKED.set(Some(unlocked));
+    if let Some(core) = crate::application::current_core() {
+        core.commands.update_session(|| {
+            let epoch = set_popup_epoch(unlocked);
+            unlocked.then_some(epoch)
+        });
+    } else {
+        set_popup_epoch(unlocked);
     }
-    let epoch = set_popup_epoch(unlocked);
     if !unlocked {
         crate::ui::close_sms();
-    } else if let Some(core) = core {
-        let _ = core.commands.submit(Command::SessionUnlocked { epoch });
+    }
+}
+
+pub(crate) fn synchronize_session() {
+    if let Some(unlocked) = CONFIRMED_UNLOCKED.get() {
+        session_changed(unlocked);
     }
 }
 
@@ -123,6 +134,7 @@ fn reconcile_session() {
 }
 
 fn hide_until_session_known() {
+    CONFIRMED_UNLOCKED.set(None);
     set_popup_epoch(false);
     crate::ui::close_sms();
 }

@@ -97,6 +97,7 @@ impl Process {
             show_original: ui::show_original,
             retiring: Vec::new(),
         }));
+        platform::synchronize_session();
         Ok(Self)
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::{Arc, MutexGuard, Weak};
 
-use super::{Commands, State};
-use crate::delivery::Arrival;
+use super::{Commands, Event, State};
+use crate::delivery::{Arrival, PopupClose};
 
 #[derive(Default)]
 pub(super) struct Session {
@@ -17,10 +17,14 @@ impl Session {
         if self.locked {
             return false;
         }
-        self.generation = self.generation.wrapping_add(1);
+        self.reset_pending();
         self.locked = true;
-        self.pending = 0;
         true
+    }
+
+    fn reset_pending(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = 0;
     }
 
     pub(super) fn unlock(&mut self, epoch: u64) {
@@ -56,6 +60,36 @@ impl Drop for LockedDelivery {
 }
 
 impl Commands {
+    /// Publish the host session state and apply it before another Delivery can be classified.
+    /// The callback returns the unlocked epoch, or `None` for a confirmed lock. It must not reenter Core.
+    pub fn update_session(&self, publish_epoch: impl FnOnce() -> Option<u64>) {
+        let state = self.state.lock().unwrap();
+        let epoch = publish_epoch();
+        if *self.stopping.borrow() {
+            return;
+        }
+        self.apply_session(state, epoch);
+    }
+
+    pub(super) fn apply_session(&self, mut state: MutexGuard<'_, State>, epoch: Option<u64>) {
+        if let Some(epoch) = epoch {
+            state.session.unlock(epoch);
+            self.release_unlock_popup(state);
+            return;
+        }
+        if state.session.lock()
+            && let Some(inbox) = &state.delivery_inbox
+        {
+            inbox.lock().unwrap().unlock_popup = None;
+        }
+        for (_, target) in state.popups.drain() {
+            if let Some(closed) = target.upgrade() {
+                closed.send_replace(Some(PopupClose::Locked));
+            }
+        }
+        state.pending.retain(Event::is_current);
+    }
+
     pub(crate) fn capture_delivery(
         self: &Arc<Self>,
         unlocked_epoch: impl FnOnce() -> Option<u64>,
@@ -71,9 +105,8 @@ impl Commands {
         let locked = (extraction_revision == Some(revision)).then(|| {
             // Work canceled by an earlier consent change cannot hold the popup back.
             if session.pending_revision != revision {
-                session.generation = session.generation.wrapping_add(1);
+                session.reset_pending();
                 session.pending_revision = revision;
-                session.pending = 0;
             }
             session.pending += 1;
             LockedDelivery {

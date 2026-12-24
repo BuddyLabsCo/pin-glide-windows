@@ -1,5 +1,17 @@
 use super::*;
 
+fn start(
+    store: crate::registration::RegistrationStore,
+) -> (Core, Arc<Mutex<Inbox>>, mpsc::UnboundedReceiver<Call>) {
+    let core = Core::start_with_registration(store, true, || {}).unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
+    let calls = provider::control(&core);
+    core.set_extraction_enabled(true).unwrap();
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    (core, inbox, calls)
+}
+
 fn lock(core: &Core) {
     core.commands.submit(Command::SessionLocked).unwrap();
 }
@@ -44,12 +56,8 @@ async fn unlock_popup(core: &Core, epoch: u64, body: &str, code: &str) -> PopupS
 
 #[test]
 fn unlock_waits_for_locked_work_while_fresh_sms_keeps_its_own_result() {
-    let (directory, core) = delivery_fixture::extraction_core();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
-    assert!(matches!(core.next_event(), Some(Event::State(_))));
+    let (directory, store) = delivery_fixture::extraction_store();
+    let (core, inbox, mut calls) = start(store);
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         lock(&core);
         complete_locked(&core, peer, &mut calls, (1, "Replaced 4444", "4444")).await;
@@ -59,10 +67,42 @@ fn unlock_waits_for_locked_work_while_fresh_sms_keeps_its_own_result() {
         let waiting = acquire(&mut calls).await;
         assert!(core.next_event().is_none());
 
-        unlock(&core, 2);
+        let (published, publication) = oneshot::channel();
+        let (sent, frame_sent) = std::sync::mpsc::channel();
+        let (receipt, acknowledged) = std::sync::mpsc::channel();
+        let commands = core.commands.clone();
+        let transition = tokio::task::spawn_blocking(move || {
+            commands.update_session(|| {
+                published.send(()).unwrap();
+                frame_sent.recv_timeout(WRITE_LIMIT).unwrap();
+                assert_eq!(
+                    acknowledged.recv_timeout(Duration::from_millis(150)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                );
+                Some(2)
+            });
+        });
+        publication.await.unwrap();
+        peer.send(delivery_fixture::extraction_message(
+            5,
+            "Fresh 3333",
+            false,
+            true,
+        ))
+        .await
+        .unwrap();
+        sent.send(()).unwrap();
+        assert_receipt(peer.next().await.unwrap().unwrap(), "5");
+        let _ = receipt.send(());
+        transition.await.unwrap();
         assert_eq!(core.latest_otp().unwrap().code(), "AB07");
-        assert!(core.next_event().is_none());
-        let fresh = original(&core, peer, 5, "Fresh 3333", false, true).await;
+        let Event::Original(fresh) = next_sms_event(&core).await else {
+            panic!("expected the fresh original during the unlock wait");
+        };
+        assert_eq!(fresh.original.body, "Fresh 3333");
+        assert_eq!(fresh.original.arrival.unlocked_epoch, Some(2));
+        assert_eq!(fresh.display_epoch, Some(2));
+        let fresh = fresh.source;
         update(&core, &fresh, ExtractionState::Pending).await;
         acquire(&mut calls).await.send(Ok(())).unwrap();
         inference(&mut calls, "Fresh 3333")
@@ -91,6 +131,7 @@ fn unlock_waits_for_locked_work_while_fresh_sms_keeps_its_own_result() {
             .send(Ok(Some("0192".into())))
             .unwrap();
         let locked = unlock_popup(&core, 2, "Locked AB07", "AB07").await;
+        assert_ne!(locked.order(), fresh.order());
         core.commands
             .submit(Command::PopupClosed {
                 order: locked.order(),
@@ -129,12 +170,8 @@ fn unlock_waits_for_locked_work_while_fresh_sms_keeps_its_own_result() {
 #[test]
 fn unlock_during_acquisition_or_inference_keeps_the_original_deadline() {
     for in_inference in [false, true] {
-        let (directory, core) = delivery_fixture::extraction_core();
-        let inbox = Arc::new(Mutex::new(Inbox::default()));
-        core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-        let mut calls = provider::control(&core);
-        core.set_extraction_enabled(true).unwrap();
-        core.next_event();
+        let (directory, store) = delivery_fixture::extraction_store();
+        let (core, inbox, mut calls) = start(store);
         let clock = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
@@ -183,12 +220,7 @@ fn authentication_after_unlock_preserves_the_session_at_arrival() {
         let (entered, paused) = oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
         store.before_parse = Some(super::races::pause_once(entered, wait));
-        let core = Core::start_with_registration(store, true, || {}).unwrap();
-        let inbox = Arc::new(Mutex::new(Inbox::default()));
-        core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-        let mut calls = provider::control(&core);
-        core.set_extraction_enabled(true).unwrap();
-        core.next_event();
+        let (core, inbox, mut calls) = start(store);
         core.run(with_delivery(&core, &inbox, async |peer, _| {
             if arrived_locked {
                 lock(&core);
@@ -218,11 +250,8 @@ fn authentication_after_unlock_preserves_the_session_at_arrival() {
 
 #[test]
 fn disabling_ai_releases_the_completed_candidate_and_cancels_pending_work() {
-    let (_directory, core) = delivery_fixture::extraction_core();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (_directory, store) = delivery_fixture::extraction_store();
+    let (core, inbox, mut calls) = start(store);
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         lock(&core);
         complete_locked(&core, peer, &mut calls, (1, "Completed AB07", "AB07")).await;
@@ -243,13 +272,22 @@ fn disabling_ai_releases_the_completed_candidate_and_cancels_pending_work() {
 
 #[test]
 fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
-    for interruption in ["removal", "revocation", "relock", "exit"] {
-        let (_directory, core) = delivery_fixture::extraction_core();
-        let inbox = Arc::new(Mutex::new(Inbox::default()));
-        core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-        let mut calls = provider::control(&core);
-        core.set_extraction_enabled(true).unwrap();
-        core.next_event();
+    #[derive(Debug, Clone, Copy)]
+    enum Interruption {
+        Removal,
+        Revocation,
+        Relock,
+        Exit,
+    }
+
+    for interruption in [
+        Interruption::Removal,
+        Interruption::Revocation,
+        Interruption::Relock,
+        Interruption::Exit,
+    ] {
+        let (_directory, store) = delivery_fixture::extraction_store();
+        let (core, inbox, mut calls) = start(store);
         core.run(with_delivery(&core, &inbox, async |peer, worker| {
             let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
             lock(&core);
@@ -260,15 +298,15 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
             unlock(&core, 2);
             assert!(core.next_event().is_none());
             match interruption {
-                "removal" => assert_eq!(worker.apply_control(
+                Interruption::Removal => assert_eq!(worker.apply_control(
                     core.registration(), "receiver", Some(&senders), &inbox, "pairing_removed",
                     r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
                 ), Ok(true)),
-                "revocation" => assert_eq!(worker.apply_control(
+                Interruption::Revocation => assert_eq!(worker.apply_control(
                     core.registration(), "receiver", Some(&senders), &inbox, "device_revoked",
                     r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                 ), Err(DeliveryStatus::Revoked)),
-                "relock" => {
+                Interruption::Relock => {
                     lock(&core);
                     unlock(&core, 4);
                     assert_eq!(core.latest_otp().unwrap().code(), "AB07");
@@ -278,8 +316,7 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
                     assert!(core.next_event().is_none());
                     return;
                 }
-                "exit" => core.stop(),
-                _ => unreachable!(),
+                Interruption::Exit => core.stop(),
             }
             assert!(core.latest_otp().is_none());
             while !pending.is_closed() { tokio::task::yield_now().await; }
@@ -287,7 +324,7 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
         }));
         assert!(
             core.next_event().is_none(),
-            "stale popup after {interruption}"
+            "stale popup after {interruption:?}"
         );
     }
 }

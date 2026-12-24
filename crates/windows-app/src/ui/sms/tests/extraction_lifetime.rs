@@ -300,21 +300,60 @@ fn disabling_extraction_invalidates_progress_buffered_before_display() {
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_duration() {
     with_desktop_delivery(false, |directory, tray, service, send, _, _| {
+        signal_session(tray, WTS_SESSION_LOCK);
         let _process = application::Process::start(Some(service)).unwrap();
         let core = application::current_core().unwrap();
         core.set_extraction_enabled(true).unwrap();
         let mut calls = provider::control(&core);
         let operation = application::start_operation(PairingStart::Registered).unwrap();
         let settings = crate::ui::settings::test_window(&directory.join("settings.json"));
-        settings.invoke_apply_popup_duration("5".into());
+        settings.invoke_apply_popup_duration("1".into());
         platform::set_language(crate::storage::settings::Language::Chinese);
         platform::CAPTURED_WRITES.set(Some(Vec::new()));
         slint::spawn_local(async move {
+            let locked_at_start = "Locked at startup 5555";
+            send.send(locked_at_start).unwrap();
+            infer(&mut calls, locked_at_start)
+                .await
+                .send(Ok(Some("5555".into())))
+                .unwrap();
+            until(Duration::from_secs(2), || core.latest_otp().is_some()).await;
+            super::pause(1_100).await;
+            assert_eq!(popup_count(), 0);
+            assert!(platform::copy_latest_otp(tray).is_none());
+            let before_appearance = Instant::now();
+            signal_session(tray, WTS_SESSION_UNLOCK);
+            assert!(platform::copy_latest_otp(tray).is_some());
+            let window = find_popup(locked_at_start).await;
+            assert_eq!(window.get_otp(), "5555");
+            let hwnd = super::handle(&window);
+            let id = STACK.with_borrow(|stack| {
+                *stack
+                    .visible
+                    .iter()
+                    .find(|(_, popup)| popup.hwnd == hwnd)
+                    .unwrap()
+                    .0
+            });
+            let startup_popup =
+                super::timeout::TimedPopup::displayed(window, id, before_appearance);
+            startup_popup.assert_expiry(1).await;
+            assert!(!startup_popup.window.window().is_visible());
+            assert!(
+                startup_popup.window.get_sms().is_empty()
+                    && startup_popup.window.get_otp().is_empty()
+            );
+            assert_eq!(popup_count(), 0);
+
+            settings.invoke_apply_popup_duration("5".into());
             let (before, reply) = pending(&send, &mut calls, "Before lock 4444").await;
             signal_session(tray, WTS_SESSION_LOCK);
             assert!(!before.window().is_visible());
             reply.send(Ok(Some("4444".into()))).unwrap();
-            until(Duration::from_secs(2), || core.latest_otp().is_some()).await;
+            until(Duration::from_secs(2), || {
+                core.latest_otp().unwrap().code() == "4444"
+            })
+            .await;
             assert!(platform::copy_latest_otp(tray).is_none());
 
             let locked = "【鸮信】这是一条测试短信，验证码 482913。请勿用于真实登录。";
@@ -368,7 +407,7 @@ fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_dura
             assert!(!fresh.window().is_visible());
             assert_eq!(
                 platform::CAPTURED_WRITES.take().unwrap(),
-                ["482913", "3333", "482913", "3333"]
+                ["5555", "482913", "3333", "482913", "3333"]
             );
             drop(send);
             slint::quit_event_loop().unwrap();

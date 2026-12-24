@@ -12,13 +12,22 @@ use super::{
     LayoutMotion, Popup, PopupClose, PopupSource, STACK, WorkArea, clear, dismiss, expiry, now,
 };
 
+#[derive(Clone, Copy)]
+struct PopupDisplay {
+    order: u64,
+    epoch: Option<u64>,
+}
+
 pub(crate) fn receive(message: ReceivedSms) {
     let _ = slint::invoke_from_event_loop(move || show_original(message));
 }
 
 pub(crate) fn show_original(message: ReceivedSms) {
-    let order = message.original.arrival.order;
-    let epoch = message.display_epoch;
+    let identity = PopupDisplay {
+        order: message.original.arrival.order,
+        epoch: message.display_epoch,
+    };
+    let order = identity.order;
     let source = message.source.clone();
     STACK.with_borrow_mut(|stack| stack.displaying.insert(order, None));
     let display = async move {
@@ -29,8 +38,7 @@ pub(crate) fn show_original(message: ReceivedSms) {
             },
             message.sender_name,
             platform::chinese(),
-            order,
-            epoch,
+            identity,
             Some(message.source),
         )
         .await;
@@ -43,26 +51,27 @@ pub(crate) fn show_original(message: ReceivedSms) {
                 show_update(update);
             }
         } else if source.is_active() {
-            report_undisplayed(order, epoch);
+            report_undisplayed(identity);
         }
         result
     };
     if slint::spawn_local(display).is_err() {
         STACK.with_borrow_mut(|stack| stack.displaying.remove(&order));
-        report_undisplayed(order, epoch);
+        report_undisplayed(identity);
     }
 }
 
-fn report_undisplayed(order: u64, epoch: Option<u64>) {
+fn report_undisplayed(identity: PopupDisplay) {
     if let Some(core) = crate::application::current_core() {
-        let reason = if !platform::without_ui() && platform::popup_epoch() != epoch {
+        let reason = if !platform::without_ui() && platform::popup_epoch() != identity.epoch {
             PopupClose::Locked
         } else {
             PopupClose::Evicted
         };
-        let _ = core
-            .commands
-            .submit(receiver_core::Command::PopupClosed { order, reason });
+        let _ = core.commands.submit(receiver_core::Command::PopupClosed {
+            order: identity.order,
+            reason,
+        });
     }
 }
 
@@ -194,8 +203,10 @@ pub async fn show_sms(
         sms,
         sender_name,
         chinese,
-        arrival.order,
-        arrival.unlocked_epoch,
+        PopupDisplay {
+            order: arrival.order,
+            epoch: arrival.unlocked_epoch,
+        },
         None,
     )
     .await
@@ -205,13 +216,13 @@ async fn show_sms_for_session(
     sms: Sms,
     sender_name: String,
     chinese: bool,
-    id: u64,
-    epoch: Option<u64>,
+    identity: PopupDisplay,
     source: Option<PopupSource>,
 ) -> Result<Option<SmsWindow>, PlatformError> {
-    let Some(epoch) = epoch else {
+    let Some(epoch) = identity.epoch else {
         return Ok(None);
     };
+    let id = identity.order;
     let eligible = || eligible(epoch, source.as_ref());
     if !eligible() {
         return Ok(None);
