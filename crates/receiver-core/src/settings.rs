@@ -1,4 +1,8 @@
-use std::{fs, io, path::PathBuf, sync::Mutex};
+use std::{
+    fs, io,
+    path::PathBuf,
+    sync::{Arc, Mutex, RwLock},
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -140,6 +144,22 @@ impl SettingsFile {
             custom: self.custom.as_ref().map(SavedCustom::model),
         }
     }
+
+    fn extraction_model(&self) -> Option<ExtractionModel> {
+        if !self.enabled {
+            return None;
+        }
+        match self.source {
+            ModelSource::BuiltIn => Some(ExtractionModel::BuiltIn),
+            ModelSource::Custom => {
+                let custom = self.custom.as_ref()?;
+                let model = custom.model();
+                model
+                    .is_configured()
+                    .then(|| ExtractionModel::Custom(model, custom.protected_api_key.clone()))
+            }
+        }
+    }
 }
 
 struct State {
@@ -151,6 +171,14 @@ pub(crate) struct SettingsStore {
     path: PathBuf,
     state: Mutex<State>,
     canceled: watch::Sender<u64>,
+    extraction: RwLock<Option<ExtractionSettings>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ExtractionSettings {
+    pub(crate) model: Arc<ExtractionModel>,
+    pub(crate) canceled: watch::Receiver<u64>,
+    pub(crate) revision: u64,
 }
 
 pub(crate) enum ExtractionModel {
@@ -161,13 +189,16 @@ pub(crate) enum ExtractionModel {
 impl SettingsStore {
     pub(crate) fn open(path: PathBuf) -> Self {
         let saved = SettingsFile::read(&path).ok();
+        let canceled = watch::Sender::new(0);
+        let extraction = Self::published_extraction(saved.as_ref(), &canceled);
         Self {
             path,
             state: Mutex::new(State {
                 saved,
                 stopped: false,
             }),
-            canceled: watch::channel(0).0,
+            canceled,
+            extraction: RwLock::new(extraction),
         }
     }
 
@@ -193,16 +224,23 @@ impl SettingsStore {
             self.canceled
                 .send_modify(|revision| *revision = revision.wrapping_add(1));
         }
-        let mut next = match &state.saved {
-            Some(saved) => saved.clone(),
-            None => SettingsFile::read(&self.path)?,
-        };
-        change(&mut next)?;
-        #[cfg(any(test, feature = "test-support"))]
-        hold_test_save(&self.path)?;
-        replace_json(&self.path, &next)?;
-        state.saved = Some(next);
-        Ok(())
+        let result = (|| {
+            let mut next = match &state.saved {
+                Some(saved) => saved.clone(),
+                None => SettingsFile::read(&self.path)?,
+            };
+            change(&mut next)?;
+            #[cfg(any(test, feature = "test-support"))]
+            hold_test_save(&self.path)?;
+            replace_json(&self.path, &next)?;
+            state.saved = Some(next);
+            Ok(())
+        })();
+        if result.is_ok() || cancel {
+            *self.extraction.write().unwrap() =
+                Self::published_extraction(state.saved.as_ref(), &self.canceled);
+        }
+        result
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) -> io::Result<()> {
@@ -281,26 +319,23 @@ impl SettingsStore {
         Ok(zeroize::Zeroizing::new(key.to_owned()))
     }
 
-    pub(crate) fn extraction(&self) -> Option<(ExtractionModel, watch::Receiver<u64>, u64)> {
-        let state = self.state.lock().unwrap();
-        let saved = state
-            .saved
-            .as_ref()
-            .filter(|saved| saved.enabled && !state.stopped)?;
-        let model = match saved.source {
-            ModelSource::BuiltIn => ExtractionModel::BuiltIn,
-            ModelSource::Custom => {
-                let custom = saved.custom.as_ref()?;
-                if custom.protected_api_key.is_empty()
-                    || custom.model_name.trim().is_empty()
-                    || !CustomModel::valid_base_url(&custom.base_url)
-                {
-                    return None;
-                }
-                ExtractionModel::Custom(custom.model(), custom.protected_api_key.clone())
-            }
-        };
-        Some((model, self.cancellations(), *self.canceled.borrow()))
+    pub(crate) fn extraction(&self) -> Option<ExtractionSettings> {
+        self.extraction.read().unwrap().clone()
+    }
+
+    fn published_extraction(
+        saved: Option<&SettingsFile>,
+        canceled: &watch::Sender<u64>,
+    ) -> Option<ExtractionSettings> {
+        Some(ExtractionSettings {
+            model: Arc::new(saved?.extraction_model()?),
+            canceled: canceled.subscribe(),
+            revision: *canceled.borrow(),
+        })
+    }
+
+    pub(crate) fn extraction_revision(&self) -> u64 {
+        *self.canceled.borrow()
     }
 
     pub(crate) fn cancellations(&self) -> watch::Receiver<u64> {
@@ -313,6 +348,7 @@ impl SettingsStore {
             state.stopped = true;
             self.canceled
                 .send_modify(|revision| *revision = revision.wrapping_add(1));
+            *self.extraction.write().unwrap() = None;
         }
     }
 }

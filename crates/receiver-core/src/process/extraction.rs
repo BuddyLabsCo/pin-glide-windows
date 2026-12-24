@@ -5,16 +5,17 @@ use std::{
 };
 
 use futures_util::future::BoxFuture;
-use tokio::{sync::watch, time::timeout};
+use tokio::{sync::watch, task::JoinSet, time::timeout};
 
-use super::{Commands, Event, State};
+use super::{Commands, Event, QueuedEvent, State};
 use crate::{
     CustomModel,
     delivery::{
         ExtractionState, Inbox, Original, PopupClose, PopupSource, PopupUpdate, ReceivedSms,
     },
     registration::{ExtractionFailure as Failure, ModelAuthority, RegistrationStore},
-    settings::ExtractionModel,
+    service::delivery::DeliveryCancellation,
+    settings::{ExtractionModel, ExtractionSettings},
 };
 
 const STAGE_LIMIT: Duration = Duration::from_secs(3);
@@ -49,8 +50,8 @@ struct Work {
     receiver_id: String,
     sender_id: String,
     authority: ModelAuthority,
-    canceled: watch::Receiver<u64>,
-    revision: u64,
+    settings: ExtractionSettings,
+    delivery_cancelled: DeliveryCancellation,
 }
 
 fn eligible(text: &str) -> bool {
@@ -63,13 +64,17 @@ impl Commands {
         &self,
         mut state: MutexGuard<'_, State>,
         message: ReceivedSms,
-        extracting: bool,
-    ) -> io::Result<()> {
+        extraction: Option<&ExtractionSettings>,
+    ) -> io::Result<bool> {
         if *self.stopping.borrow() || !message.source.is_active() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let revision = extraction.map(|settings| settings.canceled.borrow());
+        let pending = extraction
+            .map(|settings| settings.revision)
+            .filter(|captured| revision.as_deref() == Some(captured));
         if message.original.arrival.unlocked_epoch.is_none() {
-            return Ok(());
+            return Ok(pending.is_some());
         }
         let order = message.original.arrival.order;
         if message.source.order() != order {
@@ -80,21 +85,26 @@ impl Commands {
         }
         let source = message.source.clone();
         state.popups.insert(order, Arc::downgrade(&source.closed));
-        if extracting {
+        if let Some(captured) = pending {
             let wake = state.pending.is_empty();
-            state.pending.push_back(Event::Original(message));
-            state.pending.push_back(Event::PopupUpdate(PopupUpdate {
-                source,
-                state: ExtractionState::Pending,
-            }));
+            state.pending.push_back(Event::Original(message).into());
+            state.pending.push_back(QueuedEvent {
+                event: Event::PopupUpdate(PopupUpdate {
+                    source,
+                    state: ExtractionState::Pending,
+                }),
+                extraction_revision: Some(captured),
+            });
+            drop(revision);
             drop(state);
             if wake {
                 (self.wake)();
             }
         } else {
+            drop(revision);
             self.enqueue(state, Event::Original(message));
         }
-        Ok(())
+        Ok(pending.is_some())
     }
 
     pub(crate) fn receive_authenticated(
@@ -103,13 +113,17 @@ impl Commands {
         inbox: &Arc<Mutex<Inbox>>,
         store: &RegistrationStore,
         (receiver_id, sender_id, authority): (&str, &str, Option<ModelAuthority>),
+        (settings, delivery_cancelled, tasks): (
+            Option<ExtractionSettings>,
+            &DeliveryCancellation,
+            &mut JoinSet<()>,
+        ),
     ) {
-        let Some((model, canceled, revision)) = self
-            .settings
-            .extraction()
+        let Some(settings) = settings
+            .filter(|settings| *settings.canceled.borrow() == settings.revision)
             .filter(|_| eligible(&message.original.body))
         else {
-            let _ = self.enqueue_original(self.state.lock().unwrap(), message, false);
+            let _ = self.enqueue_original(self.state.lock().unwrap(), message, None);
             return;
         };
         let registration_changes = store.watch_changes();
@@ -120,7 +134,7 @@ impl Commands {
                 .as_ref()
                 == Some(authority)
         }) else {
-            let _ = self.enqueue_original(self.state.lock().unwrap(), message, false);
+            let _ = self.enqueue_original(self.state.lock().unwrap(), message, None);
             return;
         };
         let work = Work {
@@ -131,26 +145,27 @@ impl Commands {
             receiver_id: receiver_id.into(),
             sender_id: sender_id.into(),
             authority,
-            canceled,
-            revision,
+            settings,
+            delivery_cancelled: delivery_cancelled.clone(),
         };
-        if self
-            .enqueue_original(self.state.lock().unwrap(), message, true)
-            .is_err()
-        {
+        if !matches!(
+            self.enqueue_original(self.state.lock().unwrap(), message, Some(&work.settings)),
+            Ok(true)
+        ) {
             return;
         }
         let commands = self.clone();
         let provider = self.provider.lock().unwrap().clone();
-        tokio::spawn(async move {
-            let mut canceled = work.canceled.clone();
+        tasks.spawn(async move {
+            let mut canceled = work.settings.canceled.clone();
             let mut closed = work.source.closed.subscribe();
             let result = tokio::select! {
                 biased;
                 _ = canceled.changed() => Ok(None),
+                () = work.delivery_cancelled.cancelled() => Ok(None),
                 _ = closed.wait_for(|reason| reason.is_some_and(PopupClose::cancels_extraction)) => return,
                 () = work.authority_lost(registration_changes, inbox_changes) => Ok(None),
-                result = work.extract(model, provider.as_deref()) => result,
+                result = work.extract(provider.as_deref()) => result,
             };
             commands.finish_extraction(work, result);
         });
@@ -167,8 +182,11 @@ impl Commands {
         if !inbox.accepts(&work.original.pairing_id) {
             return;
         }
-        let current = work.canceled.borrow();
-        let result = if authorized && *current == work.revision {
+        let current = work.settings.canceled.borrow();
+        let result = if authorized
+            && *current == work.settings.revision
+            && !work.delivery_cancelled.is_cancelled()
+        {
             result
         } else {
             Ok(None)
@@ -183,10 +201,13 @@ impl Commands {
         let wake = state.pending.is_empty();
         let visible = state.popups.contains_key(&work.source.order());
         if visible {
-            state.pending.push_back(Event::PopupUpdate(PopupUpdate {
-                source: work.source,
-                state: ExtractionState::Finished(code),
-            }));
+            state.pending.push_back(
+                Event::PopupUpdate(PopupUpdate {
+                    source: work.source,
+                    state: ExtractionState::Finished(code),
+                })
+                .into(),
+            );
         }
         drop(inbox);
         drop(current);
@@ -222,7 +243,8 @@ impl Work {
                 .source
                 .closed()
                 .is_some_and(PopupClose::cancels_extraction)
-            && *self.canceled.borrow() == self.revision
+            && *self.settings.canceled.borrow() == self.settings.revision
+            && !self.delivery_cancelled.is_cancelled()
     }
 
     async fn authority_lost(
@@ -240,7 +262,6 @@ impl Work {
 
     async fn extract(
         &self,
-        model: ExtractionModel,
         provider: Option<&dyn ExtractionProvider>,
     ) -> Result<Option<String>, Failure> {
         // Provider adapters are installed by the outbound model integrations.
@@ -248,7 +269,7 @@ impl Work {
             return Ok(None);
         };
         let body = &self.original.body;
-        match model {
+        match self.settings.model.as_ref() {
             ExtractionModel::BuiltIn => {
                 let infer = timeout(STAGE_LIMIT, provider.acquire())
                     .await
@@ -260,7 +281,7 @@ impl Work {
                 infer_before_deadline(infer(body)).await
             }
             ExtractionModel::Custom(model, protected_key) => {
-                let key = (self.store.storage().unprotect)(&protected_key)
+                let key = (self.store.storage().unprotect)(protected_key)
                     .map_err(|_| Failure::InferenceFailed)?;
                 let key = std::str::from_utf8(&key)
                     .ok()
@@ -269,7 +290,7 @@ impl Work {
                 if !self.can_continue() {
                     return Ok(None);
                 }
-                infer_before_deadline(provider.infer_custom(&model, key, body)).await
+                infer_before_deadline(provider.infer_custom(model, key, body)).await
             }
         }
     }

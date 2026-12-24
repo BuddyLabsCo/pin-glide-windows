@@ -54,6 +54,7 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
             let mut calls = provider::control(&core);
             let operation = application::start_operation(PairingStart::Registered).unwrap();
             slint::spawn_local(async move {
+                assert!(receive_call(&mut calls, 50).await.is_none());
                 let (completed, reply) = pending(&send, &mut calls, "First AB07").await;
                 reply.send(Ok(Some("AB07".into()))).unwrap();
                 until(Duration::from_secs(2), || completed.get_otp() == "AB07").await;
@@ -72,7 +73,9 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
                 )
                 .unwrap();
                 send.send("Disabled 038271").unwrap();
-                let Call::Custom(body, model, key, reply) = calls.recv().await.unwrap() else {
+                let Call::Custom(body, model, key, reply) =
+                    expect_call(&mut calls, "Custom inference").await
+                else {
                     panic!("expected Custom inference")
                 };
                 assert_eq!(
@@ -109,16 +112,30 @@ async fn pending(
     text: &'static str,
 ) -> (SmsWindow, oneshot::Sender<Result<Option<String>, ()>>) {
     send.send(text).unwrap();
-    let Call::Acquire(key) = calls.recv().await.unwrap() else {
+    let Call::Acquire(key) = expect_call(calls, "acquisition").await else {
         panic!("expected acquisition")
     };
     let popup = pending_popup(text).await;
     key.send(Ok(())).unwrap();
-    let Call::Infer(original, reply) = calls.recv().await.unwrap() else {
+    let Call::Infer(original, reply) = expect_call(calls, "inference").await else {
         panic!("expected inference")
     };
     assert_eq!(original, text);
     (popup, reply)
+}
+
+async fn receive_call(calls: &mut UnboundedReceiver<Call>, limit_ms: u64) -> Option<Call> {
+    tokio::select! {
+        biased;
+        call = calls.recv() => call,
+        () = super::pause(limit_ms) => None,
+    }
+}
+
+async fn expect_call(calls: &mut UnboundedReceiver<Call>, stage: &str) -> Call {
+    receive_call(calls, 2_000)
+        .await
+        .unwrap_or_else(|| panic!("missing provider {stage}"))
 }
 
 async fn pending_popup(text: &str) -> SmsWindow {

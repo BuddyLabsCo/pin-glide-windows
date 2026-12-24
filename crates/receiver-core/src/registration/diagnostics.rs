@@ -49,12 +49,17 @@ impl RegistrationStore {
     }
 
     pub(crate) fn record_extraction_failure(&self, failure: ExtractionFailure) -> io::Result<()> {
-        self.record_diagnostic(match failure {
+        let result = self.record_diagnostic(match failure {
             ExtractionFailure::AcquisitionFailed => "ModelAcquisitionFailed",
             ExtractionFailure::AcquisitionTimedOut => "ModelAcquisitionTimedOut",
             ExtractionFailure::InferenceFailed => "ModelInferenceFailed",
             ExtractionFailure::InferenceTimedOut => "ModelInferenceTimedOut",
-        })
+        });
+        #[cfg(test)]
+        if let Some(attempt) = &self.extraction_diagnostic {
+            let _ = attempt.send(result.is_ok());
+        }
+        result
     }
 
     fn record_diagnostic(&self, category: &'static str) -> io::Result<()> {

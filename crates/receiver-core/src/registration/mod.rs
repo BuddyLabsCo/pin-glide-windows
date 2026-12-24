@@ -42,6 +42,10 @@ pub struct RegistrationStore {
     changes: changes::RegistrationChanges,
     #[cfg(test)]
     pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) before_model_authority: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) extraction_diagnostic: Option<tokio::sync::mpsc::UnboundedSender<bool>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -173,6 +177,10 @@ impl RegistrationStore {
             changes: changes::for_path(&path),
             #[cfg(test)]
             before_parse: None,
+            #[cfg(test)]
+            before_model_authority: None,
+            #[cfg(test)]
+            extraction_diagnostic: None,
             path,
             storage,
         }
@@ -294,6 +302,10 @@ impl RegistrationStore {
         pairing_id: &str,
         sender_id: &str,
     ) -> Option<ModelAuthority> {
+        #[cfg(test)]
+        if let Some(pause) = &self.before_model_authority {
+            pause();
+        }
         let mut stored = self.read().ok()?;
         if stored.receiver_revoked || stored.receiver_id.as_deref() != Some(receiver_id) {
             return None;

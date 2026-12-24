@@ -5,10 +5,14 @@ use crate::{
     registration::DeliveryRejection,
 };
 
+#[path = "../../../../tests/support/extraction_delivery.rs"]
+mod delivery_fixture;
 #[path = "../../../../tests/support/extraction.rs"]
 mod provider;
 use provider::Call;
 use tokio::sync::{mpsc, oneshot};
+
+mod races;
 
 type Peer = WebSocketStream<DuplexStream>;
 
@@ -69,7 +73,7 @@ async fn original(
     test: bool,
     other: bool,
 ) -> PopupSource {
-    peer.send(fixtures::extraction_message(id, body, test, other))
+    peer.send(delivery_fixture::extraction_message(id, body, test, other))
         .await
         .unwrap();
     assert_receipt(peer.next().await.unwrap().unwrap(), &id.to_string());
@@ -112,7 +116,7 @@ async fn inference(
 
 #[test]
 fn eligible_authenticated_delivery_publishes_one_pending_event_for_the_original() {
-    let (_directory, core) = fixtures::extraction_core();
+    let (_directory, core) = delivery_fixture::extraction_core();
     let mut calls = provider::control(&core);
     core.run(with_delivery(
         &core,
@@ -167,7 +171,7 @@ fn eligible_authenticated_delivery_publishes_one_pending_event_for_the_original(
 
 #[test]
 fn concurrent_extractions_keep_separate_acquisition_and_inference_deadlines() {
-    let (directory, core) = fixtures::extraction_core();
+    let (directory, core) = delivery_fixture::extraction_core();
     let mut calls = provider::control(&core);
     core.set_extraction_enabled(true).unwrap();
     let clock = tokio::runtime::Builder::new_current_thread()
@@ -210,7 +214,7 @@ fn concurrent_extractions_keep_separate_acquisition_and_inference_deadlines() {
 
 #[test]
 fn saved_custom_configuration_survives_edits_and_disable_preserves_completed_results() {
-    let (directory, core) = fixtures::extraction_core();
+    let (directory, core) = delivery_fixture::extraction_core();
     core.set_extraction_enabled(true).unwrap();
     core.set_model_source(ModelSource::Custom).unwrap();
     core.save_custom_model(
@@ -321,10 +325,11 @@ fn saved_custom_configuration_survives_edits_and_disable_preserves_completed_res
 #[test]
 fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
     for shutdown in [false, true] {
-        let (_directory, core) = fixtures::extraction_core();
+        let (_directory, core) = delivery_fixture::extraction_core();
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let mut calls = provider::control(&core);
         core.set_extraction_enabled(true).unwrap();
+        let mut shutdown_request = None;
         core.run(with_delivery(&core, &inbox, async |peer, worker| {
             let survivor = original(&core, peer, 1, "Tablet 0192", true, true).await;
             update(&core, &survivor, ExtractionState::Pending).await;
@@ -368,6 +373,8 @@ fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
             assert!(survivor.is_active() && !tablet.is_closed());
             if shutdown {
                 core.stop();
+                shutdown_request = Some(tablet);
+                return;
             } else {
                 assert_eq!(
                     worker.apply_control(
@@ -386,12 +393,25 @@ fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
             assert!(inbox.lock().unwrap().latest().is_none());
             assert!(core.next_event().is_none());
         }));
+        if let Some(request) = shutdown_request {
+            assert!(
+                request.is_closed(),
+                "the delivery worker returned before releasing inference"
+            );
+            assert!(request.send(Ok(Some("0192".into()))).is_err());
+            assert!(inbox.lock().unwrap().latest().is_none());
+            assert!(core.next_event().is_none());
+        }
     }
 }
 
 #[test]
 fn processing_diagnostics_share_the_delivery_limit_and_survive_write_failure() {
-    let (directory, core) = fixtures::extraction_core();
+    let (directory, mut store) = delivery_fixture::extraction_store();
+    let (attempts, mut attempted) = mpsc::unbounded_channel();
+    store.extraction_diagnostic = Some(attempts);
+    let core = Core::start_with_registration(store, true, || {}).unwrap();
+    let markers = ["PRIVATE_SYNTHETIC_BODY", "AB07", "fixture-receiver-secret"];
     let log = directory.path().join("diagnostics.log");
     std::fs::write(&log, vec![b'x'; 16 * 1024 - 37]).unwrap();
     core.registration()
@@ -413,20 +433,24 @@ fn processing_diagnostics_share_the_delivery_limit_and_survive_write_failure() {
                 .send(if id == 3 { Ok(code.clone()) } else { Err(()) })
                 .unwrap();
             update(&core, &source, ExtractionState::Finished(code)).await;
+            if id < 3 {
+                assert_eq!(
+                    timeout(WRITE_LIMIT, attempted.recv()).await.unwrap(),
+                    Some(id == 1)
+                );
+            }
             if id == 1 {
-                timeout(WRITE_LIMIT, async {
-                    loop {
-                        if let Ok(content) = std::fs::read_to_string(&log)
-                            && content.ends_with(" ModelInferenceFailed\n")
-                        {
-                            assert_eq!(content.lines().count(), 1);
-                            break;
-                        }
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
+                let content = std::fs::read_to_string(&log).unwrap();
+                let (timestamp, category) =
+                    content.strip_suffix('\n').unwrap().split_once(' ').unwrap();
+                let timestamp = time::OffsetDateTime::parse(
+                    timestamp,
+                    &time::format_description::well_known::Rfc3339,
+                )
                 .unwrap();
+                assert_eq!(timestamp.offset(), time::UtcOffset::UTC);
+                assert_eq!(category, "ModelInferenceFailed");
+                assert!(markers.iter().all(|marker| !content.contains(marker)));
                 std::fs::remove_file(&log).unwrap();
                 std::fs::create_dir(&log).unwrap();
             }
@@ -439,7 +463,7 @@ fn processing_diagnostics_share_the_delivery_limit_and_survive_write_failure() {
         .unwrap();
     for entry in std::fs::read_dir(directory.path()).unwrap() {
         let content = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        for marker in ["PRIVATE_SYNTHETIC_BODY", "AB07", "fixture-receiver-secret"] {
+        for marker in markers {
             assert!(!content.contains(marker));
         }
     }

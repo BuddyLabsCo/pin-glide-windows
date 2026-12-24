@@ -53,6 +53,7 @@ pub struct Snapshot {
 }
 
 mod events;
+use events::QueuedEvent;
 pub use events::{Command, Event};
 
 struct State {
@@ -60,7 +61,7 @@ struct State {
     delivery_generation: u64,
     qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
-    pending: VecDeque<Event>,
+    pending: VecDeque<QueuedEvent>,
     popups: HashMap<u64, Weak<watch::Sender<Option<PopupClose>>>>,
     #[cfg(feature = "test-support")]
     popup_closes: HashMap<u64, usize>,
@@ -105,7 +106,7 @@ pub struct Commands {
     stopping: watch::Sender<bool>,
     state: Mutex<State>,
     wake: Box<dyn Fn() + Send + Sync>,
-    settings: Arc<SettingsStore>,
+    pub(crate) settings: Arc<SettingsStore>,
     provider: Mutex<Option<Arc<dyn extraction::ExtractionProvider>>>,
 }
 
@@ -135,7 +136,7 @@ impl Commands {
                         closed.send_replace(Some(PopupClose::Locked));
                     }
                 }
-                state.pending.retain(Event::is_current);
+                state.pending.retain(QueuedEvent::is_current);
                 return Ok(());
             }
             Command::PopupClosed { order, reason } => {
@@ -150,11 +151,11 @@ impl Commands {
                 {
                     target.send_replace(Some(reason));
                 }
-                state.pending.retain(Event::is_current);
+                state.pending.retain(QueuedEvent::is_current);
                 return Ok(());
             }
             Command::Refresh => {
-                state.pending.retain(Event::is_current);
+                state.pending.retain(QueuedEvent::is_current);
                 Event::Refresh
             }
             Command::Delivery(delivery) => {
@@ -162,7 +163,7 @@ impl Commands {
                 return Ok(());
             }
             Command::Received(message) => {
-                return self.enqueue_original(state, message, false);
+                return self.enqueue_original(state, message, None).map(|_| ());
             }
             Command::PopupUpdate(update) => {
                 if !update.source.is_active()
@@ -182,7 +183,7 @@ impl Commands {
 
     fn enqueue(&self, mut state: std::sync::MutexGuard<'_, State>, event: Event) {
         let wake = state.pending.is_empty();
-        state.pending.push_back(event);
+        state.pending.push_back(event.into());
         drop(state);
         if wake {
             (self.wake)();
@@ -203,9 +204,9 @@ impl Commands {
         }
         state.qr = None;
         state.snapshot.pairing = Some(status);
-        state
-            .pending
-            .retain(|event| !matches!(event, Event::State(snapshot) if snapshot.pairing.is_some()));
+        state.pending.retain(
+            |queued| !matches!(&queued.event, Event::State(snapshot) if snapshot.pairing.is_some()),
+        );
         let snapshot = state.snapshot;
         self.enqueue(state, Event::State(snapshot));
         Some(PairingObserver {
@@ -374,7 +375,7 @@ impl Core {
                 delivery_generation: 0,
                 qr: None,
                 snapshot,
-                pending: VecDeque::from([Event::State(snapshot)]),
+                pending: VecDeque::from([Event::State(snapshot).into()]),
                 popups: HashMap::new(),
                 #[cfg(feature = "test-support")]
                 popup_closes: HashMap::new(),
@@ -437,13 +438,20 @@ impl Core {
 
     pub fn next_event(&self) -> Option<Event> {
         let mut state = self.commands.state.lock().unwrap();
-        while let Some(mut event) = state.pending.pop_front() {
+        while let Some(QueuedEvent {
+            mut event,
+            extraction_revision,
+        }) = state.pending.pop_front()
+        {
             if let Event::State(snapshot) = &mut event
                 && matches!(snapshot.pairing, Some(PairingStatus::Waiting { .. }))
             {
                 snapshot.pairing = state.snapshot().pairing;
             }
-            if event.is_current() {
+            if extraction_revision
+                .is_none_or(|revision| revision == self.settings.extraction_revision())
+                && event.is_current()
+            {
                 return Some(event);
             }
         }
