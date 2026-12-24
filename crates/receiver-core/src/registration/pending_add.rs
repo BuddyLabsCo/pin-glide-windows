@@ -10,6 +10,7 @@ pub(crate) struct PendingAdd {
     receiver_id: String,
     sender_id: String,
     pairing_id: String,
+    pub(crate) removed: bool,
 }
 
 type PendingAdds = BTreeMap<PathBuf, PendingAdd>;
@@ -29,7 +30,7 @@ pub(crate) fn current_pending_add(store: &RegistrationStore) -> Option<PendingAd
     PENDING.borrow().get(store.path()).cloned()
 }
 
-pub fn track_pending_add(store: &RegistrationStore, reference: &PairingReference<'_>) {
+pub(crate) fn track_pending_add(store: &RegistrationStore, reference: &PairingReference<'_>) {
     PENDING.send_modify(|pending| {
         pending.insert(
             store.path().to_owned(),
@@ -38,6 +39,7 @@ pub fn track_pending_add(store: &RegistrationStore, reference: &PairingReference
                 receiver_id: reference.receiver_id.into(),
                 sender_id: reference.sender_id.into(),
                 pairing_id: reference.pairing_id.into(),
+                removed: false,
             },
         );
     });
@@ -50,6 +52,48 @@ impl AddSenderGuard {
             session_id: session_id.into(),
         }
     }
+
+    pub(crate) async fn retired(&self) {
+        let mut pending = watch_pending_adds();
+        let _ = pending
+            .wait_for(|entries| {
+                entries
+                    .get(&self.path)
+                    .is_none_or(|entry| entry.session_id != self.session_id || entry.removed)
+            })
+            .await;
+    }
+}
+
+pub(super) fn finish_pending_add(store: &RegistrationStore, session_id: &str) {
+    PENDING.send_if_modified(|pending| {
+        if pending
+            .get(store.path())
+            .is_some_and(|entry| entry.session_id == session_id && !entry.removed)
+        {
+            pending.remove(store.path());
+            return true;
+        }
+        false
+    });
+}
+
+pub(crate) fn remove_pending_add(
+    store: &RegistrationStore,
+    receiver: &str,
+    sender: &str,
+    pairing: &str,
+) {
+    PENDING.send_if_modified(|pending| {
+        let Some(entry) = pending.get_mut(store.path()) else {
+            return false;
+        };
+        if !entry.matches(receiver, sender, pairing) || entry.removed {
+            return false;
+        }
+        entry.removed = true;
+        true
+    });
 }
 
 impl PendingAdd {

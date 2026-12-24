@@ -14,6 +14,7 @@ use tokio_tungstenite::{
 use super::*;
 mod extraction;
 mod fixtures;
+mod policy_close;
 mod processing;
 mod readiness;
 

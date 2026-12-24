@@ -67,11 +67,7 @@ pub(super) fn spawn(
                     return core;
                 };
                 let Ok(credential) = store.receiver_credential() else {
-                    updates.delivery_status(if store.receiver_revoked() {
-                        DeliveryStatus::Revoked
-                    } else {
-                        DeliveryStatus::MissingCredential
-                    });
+                    updates.delivery_status(store.receiver_authorization_failure().unwrap_or(DeliveryStatus::MissingCredential));
                     return core;
                 };
                 Some((store, credential))

@@ -99,6 +99,31 @@ fn disabling_while_authority_is_paused_keeps_the_original_without_progress() {
 }
 
 #[test]
+fn rejecting_the_receiver_credential_cancels_extraction_and_preserves_originals() {
+    let (_directory, core) = delivery_fixture::extraction_core();
+    let credential = core.registration().receiver_credential().unwrap();
+    let mut calls = provider::control(&core);
+    core.set_extraction_enabled(true).unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    core.run(with_delivery(&core, &inbox, async |peer, _| {
+        let source = original(&core, peer, 1, "Extracting AB07", false, false).await;
+        update(&core, &source, ExtractionState::Pending).await;
+        acquire(&mut calls).await.send(Ok(())).unwrap();
+        let request = inference(&mut calls, "Extracting AB07").await;
+
+        credential.reject();
+
+        update(&core, &source, ExtractionState::Finished(None)).await;
+        assert!(request.is_closed());
+        assert!(source.is_active());
+        original(&core, peer, 2, "Still delivered 0192", false, false).await;
+        assert!(core.next_event().is_none());
+        assert!(calls.try_recv().is_err());
+        assert!(inbox.lock().unwrap().latest().is_none());
+    }));
+}
+
+#[test]
 fn disabling_discards_queued_loading_and_preserves_originals_and_completed_results() {
     let (_directory, core) = delivery_fixture::extraction_core();
     let mut calls = provider::control(&core);

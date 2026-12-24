@@ -1,5 +1,5 @@
 use std::{
-    fs, os::windows::fs::OpenOptionsExt, path::PathBuf, process::Command, sync::mpsc, thread,
+    fs, io::BufReader, os::windows::fs::OpenOptionsExt, process::Command, sync::mpsc, thread,
     time::Duration,
 };
 
@@ -8,7 +8,7 @@ use slint::{ComponentHandle, Model};
 #[cfg(debug_assertions)]
 use std::sync::OnceLock;
 use tokio_tungstenite::tungstenite::Message;
-use windows_app::{service::DeliveryStatus, set_animation_preference_override, ui};
+use windows_app::{PairingStage, service::DeliveryStatus, set_animation_preference_override, ui};
 
 #[cfg(debug_assertions)]
 #[path = "mod.rs"]
@@ -17,14 +17,116 @@ mod support;
 use super::sms_windows;
 use crate::{
     add_sender_desktop::{dpapi, evidence, registration, wait_for},
+    click,
     fixture::*,
-    main_capture::{capture_rgb, write_ppm},
     select_backend,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::GetWindowRect,
 };
+
+#[test]
+#[ignore = "requires an unlocked Windows desktop"]
+fn denied_receiver_credential_opens_explicit_replacement_from_main() {
+    if !desktop_child("denied_receiver_credential_opens_explicit_replacement_from_main") {
+        return;
+    }
+    select_backend();
+    set_animation_preference_override(Some(false));
+    slint::spawn_local(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registration.json");
+        let saved = registration(
+            Some(dpapi::protect(RECEIVER_TOKEN.as_bytes())),
+            &[("我的设备", "sender-1")],
+        )
+        .to_string();
+        fs::write(&path, &saved).unwrap();
+        let (listener, service) = listen();
+        let (creation, requested) = mpsc::channel();
+        let (finish, finishing) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let tls = acceptor();
+            let mut upgrade = BufReader::new(accept(&tls, &listener));
+            assert_eq!(
+                read_request_parts(&mut upgrade).0,
+                "GET /v2/receiver/events HTTP/1.1\r\n"
+            );
+            write_response(
+                upgrade.get_mut(),
+                "401 Unauthorized",
+                &json!({"code":"credential_invalid"}),
+            );
+            let mut replacement = BufReader::new(accept(&tls, &listener));
+            let (request, headers, body) = read_request_parts(&mut replacement);
+            assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+            assert!(
+                headers
+                    .iter()
+                    .all(|header| !header.to_ascii_lowercase().starts_with("authorization:"))
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["mode"],
+                "new_receiver"
+            );
+            creation.send(()).unwrap();
+            finishing.recv_timeout(Duration::from_secs(10)).unwrap();
+            write_response(replacement.get_mut(), "503 Service Unavailable", &json!({}));
+        });
+        let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
+            .unwrap()
+            .unwrap();
+        wait_for(
+            || ui::delivery_status() == DeliveryStatus::Credential,
+            "the Service rejected R",
+        )
+        .await;
+        assert!(main.get_receiver_credential_missing());
+        assert!(!main.get_receiver_revoked());
+        assert_eq!(main.get_sender_devices().row_count(), 0);
+        evidence(main.window(), "main-rejected-r");
+        click(main.window(), 200.0, 188.0);
+        let pairing = ui::visible_pairing().unwrap();
+        assert!(!pairing.get_adding_device());
+        assert_eq!(pairing.get_stage(), PairingStage::Preparing);
+        evidence(pairing.window(), "pair-rejected-r-preparing");
+        wait_for(
+            || requested.try_recv().is_ok(),
+            "replacement starts without the denied R",
+        )
+        .await;
+        finish.send(()).unwrap();
+        server.join().unwrap();
+        wait_for(
+            || pairing.get_stage() == PairingStage::CreateFailed,
+            "replacement failure reached the UI",
+        )
+        .await;
+        wait_for(
+            || {
+                fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .is_some_and(|saved| saved["receiver_credential_rejected"] == true)
+            },
+            "the rejection marker reached the registration file",
+        )
+        .await;
+        let stored: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let initial: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(stored["receiver_credential_rejected"], true);
+        assert_eq!(
+            stored["protected_receiver_token"],
+            initial["protected_receiver_token"]
+        );
+        assert_eq!(stored["active_pairings"], initial["active_pairings"]);
+        ui::close();
+        slint::quit_event_loop().unwrap();
+    })
+    .unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+}
 
 #[cfg(debug_assertions)]
 #[test]
@@ -147,17 +249,7 @@ fn check_hidden_delivery(socket: &mut Socket) {
 #[test]
 #[ignore = "requires an unlocked Windows desktop"]
 fn removal_and_revocation_refresh_the_live_windows() {
-    const CHILD: &str = "PIN_GLIDE_RECOVERY_DESKTOP_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "removal_and_revocation_refresh_the_live_windows",
-                "--ignored",
-            ])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(child.success());
+    if !desktop_child("removal_and_revocation_refresh_the_live_windows") {
         return;
     }
     select_backend();
@@ -165,6 +257,23 @@ fn removal_and_revocation_refresh_the_live_windows() {
     slint::spawn_local(exercise()).unwrap();
     slint::run_event_loop_until_quit().unwrap();
 }
+
+fn desktop_child(test: &str) -> bool {
+    const CHILD: &str = "PIN_GLIDE_RECOVERY_DESKTOP_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return true;
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([test, "--ignored"])
+        .env(CHILD, test)
+        .status()
+        .unwrap();
+    assert!(child.success(), "{test}");
+    false
+}
+
+const REMOVED_SMS: &str = "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。";
+const SURVIVING_SMS: &str = "【鹊信】您的包裹已送达前台。\n请于 20:00 前领取。";
 
 async fn exercise() {
     let directory = tempfile::tempdir().unwrap();
@@ -191,7 +300,7 @@ async fn exercise() {
             ("synthetic", 7),
             json!({
                 "type": "verification_message",
-                "smsText": "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。",
+                "smsText": REMOVED_SMS,
             }),
         );
         assert_receipt(&mut socket, "sender-1", "synthetic");
@@ -204,7 +313,7 @@ async fn exercise() {
             ("parcel", 8),
             json!({
                 "type": "verification_message",
-                "smsText": "【鹊信】您的包裹已送达前台。\n请于 20:00 前领取。",
+                "smsText": SURVIVING_SMS,
             }),
         );
         assert_receipt(&mut socket, "sender-2", "parcel");
@@ -240,7 +349,15 @@ async fn exercise() {
         .map(|&handle| window_bounds(handle).bottom)
         .max()
         .unwrap();
-    capture_popup_stack(&before, bottom, "scoped-popups-before").await;
+    #[cfg(debug_assertions)]
+    {
+        capture_popup(removed_window, REMOVED_SMS, "scoped-popups-before-removed");
+        capture_popup(
+            *before.iter().find(|&&hwnd| hwnd != removed_window).unwrap(),
+            SURVIVING_SMS,
+            "scoped-popups-before-survivor",
+        );
+    }
     advance.send(()).unwrap();
     wait_for(
         || main.get_sender_devices().row_count() == 1 && sms_windows().len() == 1,
@@ -256,7 +373,8 @@ async fn exercise() {
         .unwrap();
     assert_eq!(remaining, [survivor]);
     assert_eq!(window_bounds(remaining[0]).bottom, bottom);
-    capture_popup_stack(&remaining, bottom, "scoped-popups-after").await;
+    #[cfg(debug_assertions)]
+    capture_popup(survivor, SURVIVING_SMS, "scoped-popups-after");
     assert_eq!(
         main.get_sender_devices().row_data(0).unwrap().name,
         "备用设备"
@@ -314,42 +432,13 @@ fn window_bounds(window: HWND) -> RECT {
     rect
 }
 
-async fn capture_popup_stack(windows: &[HWND], bottom: i32, name: &str) {
-    let Some(folder) = std::env::var_os("PIN_GLIDE_ADD_EVIDENCE").map(PathBuf::from) else {
-        return;
-    };
-    wait_for(
-        || {
-            windows.iter().all(|&window| {
-                let bounds = window_bounds(window);
-                capture_rgb(
-                    std::ptr::null_mut(),
-                    (bounds.left + 200, bounds.top + 12),
-                    (1, 1),
-                )
-                .into_iter()
-                .all(|channel| channel > 245)
-            })
-        },
-        "both layered popups have rendered on the desktop",
-    )
-    .await;
-    let (width, height) = (404, 340);
-    let mut image = [232, 240, 237].repeat(width * height);
-    for &window in windows {
-        let bounds = window_bounds(window);
-        let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-        assert_eq!(size.0, 380);
-        let pixels = capture_rgb(std::ptr::null_mut(), (bounds.left, bounds.top), size);
-        let top = height as i32 - 12 + bounds.top - bottom;
-        for (row, pixels) in pixels.as_chunks::<{ 380 * 3 }>().0.iter().enumerate() {
-            let offset = ((top as usize + row) * width + 12) * 3;
-            image[offset..offset + pixels.len()].copy_from_slice(pixels);
-        }
-    }
-    write_ppm(
-        &folder.join(format!("{name}.ppm")),
-        (width as i32, height as i32),
-        &image,
-    );
+#[cfg(debug_assertions)]
+fn capture_popup(hwnd: HWND, body: &str, name: &str) {
+    let (_, popup) = ui::synthetic_popup_windows()
+        .into_iter()
+        .find(|(id, _)| *id == hwnd as usize)
+        .unwrap();
+    assert_eq!(popup.get_sms(), body);
+    assert!(popup.get_otp().is_empty());
+    evidence(popup.window(), name);
 }

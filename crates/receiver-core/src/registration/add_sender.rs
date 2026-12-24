@@ -1,10 +1,16 @@
 use std::io;
 
-use super::{ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore};
+use super::{
+    PairingReference, ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore,
+    pending_add,
+};
 
 impl RegistrationStore {
-    pub(super) fn stage_add_sender(&self, pairing: ProvisionalPairing) -> io::Result<()> {
-        let receiver_id = pairing.receiver_id.clone();
+    pub(super) fn stage_add_sender(
+        &self,
+        reference: &PairingReference<'_>,
+        pairing: ProvisionalPairing,
+    ) -> io::Result<()> {
         self.update(
             |next| {
                 if next.enrollment.is_some() {
@@ -14,7 +20,10 @@ impl RegistrationStore {
                 next.provisional_pairing = Some(pairing);
                 Ok(())
             },
-            |committed, ()| self.refresh_pairing_watch(committed, &receiver_id, None),
+            |committed, ()| {
+                pending_add::track_pending_add(self, reference);
+                self.refresh_pairing_watch(committed, reference.receiver_id, None);
+            },
         )
     }
 
@@ -28,6 +37,7 @@ impl RegistrationStore {
             |next| next.finish_add_sender(session_id, receiver_id, completed),
             |committed, (pairing_id, replaced)| {
                 self.refresh_pairing_watch(committed, receiver_id, replaced.as_deref());
+                pending_add::finish_pending_add(self, session_id);
                 if pairing_id.is_some() {
                     self.changed();
                 }

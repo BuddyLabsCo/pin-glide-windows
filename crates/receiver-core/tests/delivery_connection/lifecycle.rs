@@ -4,6 +4,170 @@ use super::*;
 mod retry;
 use retry::fail_then_deny;
 
+#[test]
+fn cross_account_add_sender_denial_preserves_registration() {
+    use receiver_core::{PairingStatus, pairing::PairingOutcome, service::PairingTarget};
+
+    let (directory, core) = registered_core();
+    let path = directory.path().join("registration.json");
+    let saved = fs::read(&path).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let server = thread::spawn(move || {
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let (request, headers, body) = socket::read_request_parts(&mut stream);
+        assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+        assert!(headers.iter().any(|header| {
+            header.eq_ignore_ascii_case("Authorization: Bearer other-account-r\r\n")
+        }));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"mode":"add_sender","receiverId":"fixture-receiver"})
+        );
+        let problem = json!({
+            "type":"/problems/resource_not_found", "code":"resource_not_found",
+            "title":"Resource not found", "detail":"The Receiver is unavailable.",
+            "status":404, "requestId":"cross-account-fixture",
+        })
+        .to_string();
+        write!(stream.get_mut(), "HTTP/1.1 404 Not Found\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{problem}", problem.len()).unwrap();
+    });
+    let wrong =
+        receiver_core::registration::ReceiverCredential::new("fixture-receiver", "other-account-r")
+            .unwrap();
+    core.run(async {
+        let result = timeout(
+            Duration::from_secs(5),
+            core.pair(
+                &service,
+                PairingTarget::AddSender(&wrong),
+                std::future::pending::<()>(),
+                |_| {},
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(PairingOutcome::CreateFailed)));
+    });
+    server.join().unwrap();
+    assert_eq!(
+        core.snapshot().pairing,
+        Some(PairingStatus::Finished(PairingOutcome::CreateFailed))
+    );
+    assert!(core.observe_pairing().unwrap().qr().is_none());
+    assert_eq!(fs::read(path).unwrap(), saved);
+}
+
+#[test]
+fn truncated_add_sender_denial_blocks_r_while_delivery_still_answers() {
+    use receiver_core::{pairing::PairingOutcome, service::PairingTarget};
+
+    let (directory, core) = registered_core();
+    let saved = fs::read(core.registration().path()).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (ping, pinging) = mpsc::channel();
+    let (pong, ponged) = tokio::sync::oneshot::channel();
+    let server = thread::spawn(move || {
+        let tls = tls::acceptor();
+        let accept = || tls.accept(tls::accept_loopback(&listener)).unwrap();
+        let mut delivery = socket::accept_socket(accept(), "/v2/receiver/events", FIXTURE_TOKEN);
+        let mut request = BufReader::new(accept());
+        let (line, headers, _) = socket::read_request_parts(&mut request);
+        assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+        assert!(headers.iter().any(|line| {
+            line.eq_ignore_ascii_case(&format!("Authorization: Bearer {FIXTURE_TOKEN}\r\n"))
+        }));
+        let problem = r#"{"code":"credential_invalid"}"#;
+        write!(
+            request.get_mut(),
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{problem}",
+            problem.len() + 32
+        )
+        .unwrap();
+        request.get_mut().flush().unwrap();
+        drop(request);
+        pinging.recv_timeout(Duration::from_secs(5)).unwrap();
+        delivery.send(Message::Ping(vec![33].into())).unwrap();
+        assert_eq!(delivery.read().unwrap(), Message::Pong(vec![33].into()));
+        pong.send(()).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    });
+    let credential = core.registration().receiver_credential().unwrap();
+    core.run(async {
+        let power = ConnectivitySource::default();
+        let mut state = power.subscribe();
+        let (queue, _deliveries) = DeliveryQueue::channel();
+        let delivery = credential.connect(&service).await.unwrap();
+        let host = SyntheticDisplay(&core);
+        timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                loss = delivery.run(&host, &mut state, &queue) => panic!("live socket ended: {loss:?}"),
+                () = async {
+                    for _ in 0..2 {
+                        let result = core.pair(&service, PairingTarget::AddSender(&credential), std::future::pending::<()>(), |_| {}).await;
+                        assert!(matches!(result, Err(PairingOutcome::CreateFailed)));
+                    }
+                    assert!(core.registration().receiver_credential().is_err());
+                    assert!(matches!(credential.connect(&service).await, Err(SubscriptionError::CredentialUnavailable)));
+                    ping.send(()).unwrap();
+                    ponged.await.unwrap();
+                } => {}
+            }
+        }).await.unwrap();
+    });
+    server.join().unwrap();
+    assert_rejected_after_restart(&directory, core, &saved, &credential, &service);
+}
+
+#[test]
+fn delivery_policy_close_stops_using_r_and_preserves_registration() {
+    let (directory, core) = registered_core();
+    let path = directory.path().join("registration.json");
+    let saved = fs::read(&path).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let server = thread::spawn(move || {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut socket = socket::accept_socket(stream, "/v2/receiver/events", FIXTURE_TOKEN);
+        socket
+            .close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "policy_violation".into(),
+            }))
+            .unwrap();
+        assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+    });
+    let credential = core.registration().receiver_credential().unwrap();
+    core.run(async {
+        let power = ConnectivitySource::default();
+        let mut connection = ConnectionLoop::new(power.subscribe());
+        let (queue, _deliveries) = DeliveryQueue::channel();
+        let socket = credential.connect(&service).await.unwrap();
+        timeout(
+            Duration::from_secs(5),
+            connection.receive(socket, &SyntheticDisplay(&core), &queue, || async {
+                panic!("policy close reused the rejected Receiver credential")
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    server.join().unwrap();
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Credential);
+    assert_rejected_after_restart(&directory, core, &saved, &credential, &service);
+}
+
 #[tokio::test(start_paused = true)]
 async fn network_improvement_interrupts_a_wait_for_retry() {
     let source = ConnectivitySource::default();

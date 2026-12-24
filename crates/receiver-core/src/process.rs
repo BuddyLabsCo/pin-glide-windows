@@ -17,7 +17,7 @@ use crate::{
 
 mod delivery_status;
 mod extraction;
-pub use delivery_status::DeliveryObserver;
+pub use delivery_status::{DeliveryObserver, DeliveryStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use extraction::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
 
@@ -28,22 +28,6 @@ pub enum PairingStatus {
     Confirming,
     Registering,
     Finished(PairingOutcome),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryStatus {
-    Unregistered,
-    Connecting,
-    Ready,
-    Disconnected,
-    Occupied,
-    Protocol,
-    Heartbeat,
-    Suspended,
-    Credential,
-    MissingCredential,
-    Revoked,
-    Unconfigured,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

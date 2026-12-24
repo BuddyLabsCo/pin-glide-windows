@@ -15,7 +15,7 @@ use super::{Service, SubscriptionError, websocket::Socket};
 use crate::{
     DeliveryStatus,
     delivery::{Arrival, usable_correlation},
-    registration::ReceiverCredential,
+    registration::{CredentialRejection, ReceiverCredential},
     settings::{ExtractionSettings, SettingsStore},
 };
 
@@ -282,6 +282,7 @@ struct EventHeader {
 
 pub struct DeliveryConnection {
     socket: Socket,
+    credential: Option<CredentialRejection>,
 }
 
 impl ReceiverCredential {
@@ -289,16 +290,34 @@ impl ReceiverCredential {
         &self,
         service: &Service,
     ) -> Result<DeliveryConnection, SubscriptionError> {
-        DeliveryConnection::open(service, &self.token).await
+        match self.is_unavailable() {
+            Ok(true) => return Err(SubscriptionError::CredentialUnavailable),
+            Ok(false) => {}
+            Err(_) => return Err(SubscriptionError::Transport),
+        }
+        let result = DeliveryConnection::open(service, &self.token).await;
+        if matches!(
+            result,
+            Err(SubscriptionError::Rejected {
+                status: 401 | 403,
+                ..
+            })
+        ) {
+            self.reject();
+        }
+        result.map(|mut connection| {
+            connection.credential = self.rejection();
+            connection
+        })
     }
 }
 
 impl DeliveryConnection {
     pub async fn open(service: &Service, token: &str) -> Result<Self, SubscriptionError> {
-        service
-            .delivery_events(token)
-            .await
-            .map(|socket| Self { socket })
+        service.delivery_events(token).await.map(|socket| Self {
+            socket,
+            credential: None,
+        })
     }
 
     pub async fn run(
@@ -307,7 +326,9 @@ impl DeliveryConnection {
         power: &mut impl Power,
         queue: &DeliveryQueue,
     ) -> ConnectionLoss {
-        Transport::new(self.socket, host, queue).run(power).await
+        let mut transport = Transport::new(self.socket, host, queue);
+        transport.credential = self.credential;
+        transport.run(power).await
     }
 }
 

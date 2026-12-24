@@ -40,6 +40,7 @@ impl Service {
             .websocket(
                 &format!("/v2/pairing-sessions/{session_id}/events"),
                 &session.pairing_token,
+                |_| false,
             )
             .await?;
         Ok(PairingEvents {

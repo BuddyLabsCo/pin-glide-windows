@@ -106,6 +106,16 @@ within 500 lines.
   changes and successful authentication following an unavailable key check,
   without delaying socket control frames. Cancellation and connectivity use
   portable Core operations.
+  HTTP 401 or 403 on Delivery upgrade or add-Sender creation, and Delivery
+  Close 1008, reject the R that authorized the request. Accept the rejection
+  when the status or close frame arrives, before reading an HTTP error body
+  or writing a close reply. Journal it against the protected credential,
+  preserve registration and Pairings, and
+  require explicit replacement. An already admitted Delivery connection can
+  still drain originals. Rejecting its credential cancels model work that
+  depends on that credential. A temporary registration read failure affects
+  readiness and can recover on that connection. A verified `device_revoked`
+  for the authenticated Receiver applies permanent revocation.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
@@ -143,6 +153,8 @@ within 500 lines.
   through one writer. Main reads a registration snapshot with status, Pairing
   IDs, local names and repair flags. Rename by Pairing ID and display the
   committed name only after replacement succeeds.
+  Deleting a Pairing whose key is unreadable also invalidates its popup
+  sources and clears its latest code after the deletion commits.
   Stage and flush the new file before replacing the current
   one. Keep the previous committed data on failure. Read supported older
   formats and leave unreadable or newer unsupported files intact.
@@ -184,7 +196,9 @@ within 500 lines.
   authenticated delivery upgrade. Version 4 adds the local Sender name to
   each active Pairing. Commit the first available default name on promotion
   so reception and crash recovery do not depend on the naming window. Read
-  versions 1 through 3 and migrate them on the next successful write.
+  versions 1 through 4 and migrate them on the next successful write.
+  Version 5 records whether the saved Receiver credential was rejected.
+  A replacement clears that flag when it promotes its own credential.
 - Stage new-Receiver enrollment in `registration.pending.json`. A successful
   authenticated delivery upgrade promotes that record atomically. An explicit
   replacement can recover malformed registration data. A failed replacement

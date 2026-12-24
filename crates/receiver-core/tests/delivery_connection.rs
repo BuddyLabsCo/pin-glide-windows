@@ -122,6 +122,7 @@ fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
         let saved = fs::read(&path).unwrap();
         let (listener, origin) = tls::listen("localhost");
         let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+        let (release, body_stalled) = mpsc::channel();
         let server = thread::spawn(move || {
             let stream = tls::acceptor()
                 .accept(tls::accept_loopback(&listener))
@@ -133,8 +134,13 @@ fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
                 header.eq_ignore_ascii_case(&format!("Authorization: Bearer {FIXTURE_TOKEN}\r\n"))
             }));
             assert!(body.is_empty());
-            let problem = r#"{"code":"credential_invalid"}"#;
-            write!(stream.get_mut(), "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{problem}", problem.len()).unwrap();
+            write!(stream.get_mut(), "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{").unwrap();
+            stream.get_mut().flush().unwrap();
+            body_stalled.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
         });
         let credential = core.registration().receiver_credential().unwrap();
         let _power = ConnectivitySource::default();
@@ -157,13 +163,84 @@ fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
                 matches!(result, Err(SubscriptionError::Rejected { status, .. }) if status == code)
             );
         });
-        server.join().unwrap();
         assert_eq!(core.snapshot().delivery, DeliveryStatus::Credential);
         assert!(
             std::iter::from_fn(|| core.next_event()).all(|event| matches!(event, Event::State(_)))
         );
-        assert_eq!(fs::read(path).unwrap(), saved);
+        assert_rejected_after_restart(&directory, core, &saved, &credential, &service);
+        release.send(()).unwrap();
+        server.join().unwrap();
     }
+}
+
+fn assert_rejected_after_restart(
+    directory: &tempfile::TempDir,
+    core: Core,
+    saved: &[u8],
+    cached: &receiver_core::registration::ReceiverCredential,
+    service: &Service,
+) {
+    drop(core);
+    let restarted = Core::start(platform::storage(directory), true, || {}).unwrap();
+    let store = restarted.registration();
+    assert!(store.receiver_credential().is_err());
+    assert_eq!(
+        store.receiver_authorization_failure(),
+        Some(DeliveryStatus::Credential)
+    );
+    assert!(!store.receiver_revoked());
+    let initial: serde_json::Value = serde_json::from_slice(saved).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+    assert_eq!(stored["active_pairings"], initial["active_pairings"]);
+    assert_eq!(
+        stored["protected_receiver_token"],
+        initial["protected_receiver_token"]
+    );
+    restarted.run(async {
+        assert!(matches!(
+            cached.connect(service).await,
+            Err(SubscriptionError::CredentialUnavailable)
+        ));
+    });
+
+    let replacement = receiver_core::registration::PairingReference {
+        session_id: "replacement",
+        receiver_id: "fixture-receiver",
+        sender_id: "next-sender",
+        pairing_id: "next-pairing",
+    };
+    store
+        .commit_provisional(&replacement, &[42; 32], false)
+        .unwrap();
+    let protected = |bytes| (store.storage().protect)(bytes).unwrap();
+    let enrollment = receiver_core::registration::Enrollment::new(
+        service.origin().into(),
+        replacement.session_id.into(),
+        replacement.receiver_id.into(),
+        "replacement".into(),
+        std::time::SystemTime::now() + Duration::from_secs(60),
+        protected(b"replacement-b"),
+    );
+    store
+        .save_enrollment(&enrollment, &enrollment.phase)
+        .unwrap();
+    store
+        .save_enrollment(
+            &enrollment,
+            &receiver_core::pairing::EnrollmentPhase::Issued(protected(b"replacement-r")),
+        )
+        .unwrap();
+    store.finish_enrollment("replacement", true).unwrap();
+    assert!(store.receiver_credential().is_ok());
+    assert_eq!(store.receiver_authorization_failure(), None);
+    assert_eq!(store.snapshot().unwrap().pairings.len(), 2);
+    restarted.run(async {
+        assert!(matches!(
+            cached.connect(service).await,
+            Err(SubscriptionError::CredentialUnavailable)
+        ));
+    });
 }
 
 struct ClosedDisplay;

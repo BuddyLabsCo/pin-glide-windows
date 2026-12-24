@@ -1,6 +1,6 @@
 use std::sync::{Arc, MutexGuard};
 
-use super::{Commands, DeliveryStatus, Event, State};
+use super::{Commands, Event, State};
 
 pub struct DeliveryObserver {
     commands: Arc<Commands>,
@@ -38,4 +38,21 @@ impl DeliveryObserver {
             self.commands.set_delivery(state, status);
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryStatus {
+    Unregistered,
+    Connecting,
+    Ready,
+    Disconnected,
+    Occupied,
+    Protocol,
+    Heartbeat,
+    Suspended,
+    Credential,
+    MissingCredential,
+    RegistrationUnavailable,
+    Revoked,
+    Unconfigured,
 }

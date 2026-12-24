@@ -1,6 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness};
@@ -32,7 +33,7 @@ pub fn hold_pending_delivery(
         && let Ok(address) = serde_json::from_str::<DeliveryAddress>(text)
         && address.receiver_id == receiver_id
     {
-        return pending.matches(receiver_id, sender, &address.pairing_id);
+        return !pending.removed && pending.matches(receiver_id, sender, &address.pairing_id);
     }
     false
 }
@@ -64,6 +65,10 @@ impl DeliveryWorker {
                 match senders.matches(&event.pairing_id, &event.sender_id) {
                     Ok(Some(true)) => {}
                     Ok(Some(false)) => return Err(DeliveryStatus::Protocol),
+                    Ok(None)
+                        if pending_add::current_pending_add(store).is_some_and(|entry| {
+                            entry.matches(receiver_id, &event.sender_id, &event.pairing_id)
+                        }) => {}
                     Ok(None) => return Ok(false),
                     Err(_) => return Err(DeliveryStatus::Disconnected),
                 }
@@ -73,9 +78,15 @@ impl DeliveryWorker {
                     .remove_pairing(event.pairing_id.clone());
                 store.record_cleanup(Cleanup::PairingRemoved {
                     receiver_id: receiver_id.to_owned(),
-                    pairing_id: event.pairing_id,
-                    sender_id: event.sender_id,
+                    pairing_id: event.pairing_id.clone(),
+                    sender_id: event.sender_id.clone(),
                 });
+                pending_add::remove_pending_add(
+                    store,
+                    receiver_id,
+                    &event.sender_id,
+                    &event.pairing_id,
+                );
                 Ok(true)
             }
             "device_revoked" => {
@@ -117,6 +128,13 @@ impl DeliveryWorker {
             receiver_id,
             settings,
             move |mut queued, sender, envelope, cancelled, tasks| {
+                if queued.held()
+                    && inbox
+                        .lock()
+                        .is_ok_and(|inbox| !inbox.accepts(envelope.pairing_id))
+                {
+                    return Ok(());
+                }
                 let arrival = queued.arrival();
                 let (original, sender_name, authority) = worker_store.receive_authenticated(
                     &worker_receiver,
@@ -199,6 +217,11 @@ impl DeliveryWorker {
             let mut tasks = JoinSet::new();
             // A denied reconnect closes input, but a pending Sender can still be promoted.
             let mut drained = false;
+            let mut retry_read = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                Duration::from_secs(1),
+            );
+            retry_read.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             while !drained || !held.is_empty() {
                 let queued = tokio::select! {
                     biased;
@@ -209,6 +232,10 @@ impl DeliveryWorker {
                         None
                     },
                     _ = requested.changed(), if !drained => {
+                        refresh(&mut changes, &mut requested);
+                        None
+                    },
+                    _ = retry_read.tick(), if !drained && ready.borrow().2 == DeliveryStatus::RegistrationUnavailable => {
                         refresh(&mut changes, &mut requested);
                         None
                     },
@@ -252,8 +279,8 @@ impl DeliveryWorker {
                         }
                     };
                 let snapshot = pending.borrow_and_update().get(store.path()).cloned();
-                let is_pending = |delivery: &Delivery| {
-                    snapshot.as_ref().is_some_and(|entry| {
+                let matching_add = |delivery: &Delivery| {
+                    snapshot.as_ref().filter(|entry| {
                         entry.matches(
                             &delivery.receiver_id,
                             &delivery.sender_id,
@@ -263,10 +290,10 @@ impl DeliveryWorker {
                 };
                 for _ in 0..held.len() {
                     let (queued, delivery) = held.pop_front().unwrap();
-                    if is_pending(&delivery) {
-                        held.push_back((queued, delivery));
-                    } else {
-                        process_one(queued, Ok(delivery));
+                    match matching_add(&delivery) {
+                        Some(entry) if entry.removed => {}
+                        Some(_) => held.push_back((queued, delivery)),
+                        None => process_one(queued, Ok(delivery)),
                     }
                 }
                 let Some(queued) = queued else { continue };
@@ -274,10 +301,11 @@ impl DeliveryWorker {
                     Ok(delivery) if delivery.receiver_id != receiver_id => {
                         process_one(queued, Err(DeliveryRejection::ReceiverMismatch));
                     }
-                    Ok(delivery) if queued.held() && is_pending(&delivery) => {
-                        held.push_back((queued, delivery));
-                    }
-                    Ok(delivery) => process_one(queued, Ok(delivery)),
+                    Ok(delivery) => match matching_add(&delivery) {
+                        Some(entry) if entry.removed => {}
+                        Some(_) if queued.held() => held.push_back((queued, delivery)),
+                        _ => process_one(queued, Ok(delivery)),
+                    },
                     Err(_) => process_one(queued, Err(DeliveryRejection::InvalidEnvelope)),
                 }
             }

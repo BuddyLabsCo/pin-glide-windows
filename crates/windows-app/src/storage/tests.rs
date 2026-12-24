@@ -147,7 +147,7 @@ fn verify_denied_rename(version: u32) {
 
     store.rename_sender("phone", &draft).unwrap();
     let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(current["version"], 4);
+    assert_eq!(current["version"], 5);
     saved["active_pairings"]["phone"]["name"] = json!("Office");
     for field in ["receiver_id", "protected_receiver_token", "active_pairings"] {
         assert_eq!(current[field], saved[field]);

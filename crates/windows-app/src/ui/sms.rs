@@ -27,6 +27,18 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::popup_count;
 
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn synthetic_popup_windows() -> Vec<(usize, SmsWindow)> {
+    STACK.with_borrow(|stack| {
+        stack
+            .visible
+            .values()
+            .map(|popup| (popup.hwnd as usize, popup.window.clone_strong()))
+            .collect()
+    })
+}
+
 thread_local! {
     static STACK: RefCell<Stack> = RefCell::default();
 }

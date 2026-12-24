@@ -12,10 +12,7 @@ use super::{
 use crate::{
     PairingStatus,
     pairing::PairingOutcome,
-    registration::{
-        PairingReference,
-        pending_add::{AddSenderGuard, track_pending_add},
-    },
+    registration::{PairingReference, pending_add::AddSenderGuard},
 };
 
 impl ClaimedPairing {
@@ -38,6 +35,12 @@ impl ClaimedPairing {
                     biased;
                     _ = &mut stopping => (PairingOutcome::Canceled, true),
                     _ = self.cancelled() => (PairingOutcome::Canceled, true),
+                    () = async {
+                        match &pending_add {
+                            Some(add) => add.retired().await,
+                            None => std::future::pending().await,
+                        }
+                    } => (PairingOutcome::Canceled, true),
                     outcome = self.report_confirmation() => (outcome, false),
                 },
             },
@@ -90,11 +93,7 @@ impl ClaimedPairing {
         let adding = self.session.adding_sender();
         self.attempt.save_at(PairingStatus::Confirming, || {
             self.store
-                .commit_provisional(&reference, key.as_bytes(), adding)?;
-            if adding {
-                track_pending_add(&self.store, &reference);
-            }
-            Ok(())
+                .commit_provisional(&reference, key.as_bytes(), adding)
         })
     }
 

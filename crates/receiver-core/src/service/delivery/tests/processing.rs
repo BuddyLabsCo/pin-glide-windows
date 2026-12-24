@@ -67,6 +67,84 @@ async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_
     timeout(WRITE_LIMIT, worker.finish(async {})).await.unwrap();
 }
 
+#[tokio::test]
+async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = RegistrationStore::from_storage(crate::Storage {
+        directory: directory.path().into(),
+        protect: |bytes| Ok(bytes.to_vec()),
+        unprotect: |bytes| Ok(zeroize::Zeroizing::new(bytes.to_vec())),
+    });
+    let core = crate::Core::start_with_registration(store.clone(), true, || {}).unwrap();
+    std::fs::write(store.path(), r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{"pair":{"sender_id":"sender","protected_key":[1]}}}"#).unwrap();
+    let pending = |session_id, pairing_id, sender_id| PairingReference {
+        session_id,
+        receiver_id: "receiver",
+        sender_id,
+        pairing_id,
+    };
+    let old = pending("old-session", "old-pairing", "old-sender");
+    let old_confirmation = pending_add::AddSenderGuard::new(&store, old.session_id);
+    store.commit_provisional(&old, &[1; 32], true).unwrap();
+    let mut worker = DeliveryWorker::default();
+    let inbox = Arc::new(Mutex::new(Default::default()));
+    let (send, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let queue = worker.start_ordered(&store, "receiver", None, move |_, _, envelope, _, _| {
+        send.send(envelope.pairing_id.to_owned()).unwrap();
+        Ok(())
+    });
+    let host = ControlHost {
+        core: &core,
+        worker: &worker,
+        senders: store.watch_pairing_senders("receiver", &inbox).unwrap(),
+        inbox,
+    };
+    let (client, peer) = tokio::io::duplex(4096);
+    let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut power = TestHost;
+    let delivery = |id, pairing, sender| {
+        Message::text(serde_json::json!({
+        "type":"delivery", "version":2, "receiverId":"receiver", "messageId":id,
+        "senderId":sender, "pairingId":pairing, "cryptoVersion":1, "nonce":"fixture", "ciphertext":"fixture",
+    }).to_string())
+    };
+    timeout(WRITE_LIMIT, async {
+        tokio::select! {
+            loss = async { Transport::new(socket, &host, queue).run(&mut power).await } => panic!("connection ended: {loss:?}"),
+            () = async {
+                for _ in 0..super::super::MAX_HELD_DELIVERIES {
+                    peer.send(delivery("held", "old-pairing", "old-sender")).await.unwrap();
+                    assert_receipt(peer.next().await.unwrap().unwrap(), "held");
+                }
+                peer.send(delivery("before", "pair", "sender")).await.unwrap();
+                assert_receipt(peer.next().await.unwrap().unwrap(), "before");
+                assert_eq!(observed.recv().await.unwrap(), "pair");
+                peer.send(Message::text(r#"{"type":"pairing_removed","version":2,"pairingId":"old-pairing","senderId":"old-sender"}"#)).await.unwrap();
+                old_confirmation.retired().await;
+                peer.send(delivery("after", "pair", "sender")).await.unwrap();
+                assert_receipt(peer.next().await.unwrap().unwrap(), "after");
+                assert_eq!(observed.recv().await.unwrap(), "pair");
+                assert!(observed.try_recv().is_err());
+                assert_eq!(queue.hold_capacity.available_permits(), super::super::MAX_HELD_DELIVERIES);
+                let replacement = pending("next-session", "next-pairing", "next-sender");
+                let _next_confirmation = pending_add::AddSenderGuard::new(&store, replacement.session_id);
+                store.commit_provisional(&replacement, &[2; 32], true).unwrap();
+                peer.send(delivery("new", "next-pairing", "next-sender")).await.unwrap();
+                assert_receipt(peer.next().await.unwrap().unwrap(), "new");
+                drop(_next_confirmation);
+            } => {}
+        }
+    }).await.unwrap();
+    drop(old_confirmation);
+    timeout(WRITE_LIMIT, worker.finish(std::future::pending()))
+        .await
+        .unwrap();
+    tokio::task::spawn_blocking(move || drop(core))
+        .await
+        .unwrap();
+}
+
 struct PendingHost<'a>(&'a RegistrationStore);
 
 impl DeliveryHost for PendingHost<'_> {
@@ -122,6 +200,82 @@ struct ControlHost<'a> {
     inbox: Arc<Mutex<crate::delivery::Inbox>>,
 }
 
+#[test]
+fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
+    use crate::registration::Cleanup;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = RegistrationStore::from_storage(crate::Storage {
+        directory: directory.path().into(),
+        protect: |_| unreachable!(),
+        unprotect: |bytes| Ok(zeroize::Zeroizing::new(bytes.to_vec())),
+    });
+    std::fs::write(store.path(), r#"{"version":4,"receiver_id":"receiver","active_pairings":{"first":{"sender_id":"one","protected_key":[1]},"second":{"sender_id":"two","protected_key":[2]}}}"#).unwrap();
+    let core = crate::Core::start_with_registration(store.clone(), true, || {}).unwrap();
+    std::fs::write(
+        store.path().with_extension("cleanup.json"),
+        serde_json::to_vec(&[Cleanup::PairingRemoved {
+            receiver_id: "receiver".into(),
+            pairing_id: "first".into(),
+            sender_id: "one".into(),
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let (deleting, delete_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let cleanup = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            store
+                .flush_cleanup_with(|path| {
+                    deleting.send(()).unwrap();
+                    let _ = released.recv_timeout(WRITE_LIMIT);
+                    std::fs::remove_file(path)
+                })
+                .unwrap()
+        }
+    });
+    delete_started.recv_timeout(WRITE_LIMIT).unwrap();
+
+    let worker = DeliveryWorker::default();
+    let inbox = Arc::new(Mutex::new(Default::default()));
+    let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
+    core.run(async {
+        let (queue, _deliveries) = DeliveryQueue::channel();
+        let host = ControlHost { core: &core, worker: &worker, senders, inbox: inbox.clone() };
+        let (client, peer) = tokio::io::duplex(4096);
+        let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+        let mut transport = Transport::new(socket, &host, &queue);
+        let mut power = TestHost;
+        timeout(WRITE_LIMIT / 2, async {
+            tokio::select! {
+                loss = transport.run(&mut power) => panic!("connection ended: {loss:?}"),
+                () = async {
+                    peer.send(Message::text(r#"{"type":"pairing_removed","version":2,"pairingId":"second","senderId":"two"}"#)).await.unwrap();
+                    peer.send(Message::Ping(vec![27].into())).await.unwrap();
+                    assert_eq!(peer.next().await.unwrap().unwrap(), Message::Pong(vec![27].into()));
+                    assert!(!inbox.lock().unwrap().accepts("second"));
+                    assert!(store.snapshot().unwrap().pairings.is_empty());
+                    release.send(()).unwrap();
+                } => {}
+            }
+        }).await.unwrap();
+    });
+    cleanup.join().unwrap();
+    drop(core);
+    let reopened = crate::Core::start_with_registration(store, true, || {}).unwrap();
+    assert!(
+        reopened
+            .registration()
+            .snapshot()
+            .unwrap()
+            .pairings
+            .is_empty()
+    );
+}
+
 impl DeliveryHost for ControlHost<'_> {
     fn unlocked_epoch(&self) -> Option<u64> {
         Some(1)
@@ -143,8 +297,8 @@ impl DeliveryHost for ControlHost<'_> {
         )?;
         Ok(())
     }
-    fn hold(&self, _: &str, _: Option<&str>) -> bool {
-        false
+    fn hold(&self, text: &str, sender: Option<&str>) -> bool {
+        hold_pending_delivery(self.core.registration(), "receiver", text, sender)
     }
 }
 

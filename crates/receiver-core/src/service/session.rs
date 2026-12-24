@@ -78,9 +78,10 @@ impl Core {
             let result = match target {
                 PairingTarget::NewReceiver => service.new_receiver().await,
                 PairingTarget::AddSender(credential) => {
-                    service
-                        .add_sender(credential.receiver_id().into(), &credential.token)
-                        .await
+                    if credential.is_unavailable().unwrap_or(true) {
+                        return Err(PairingOutcome::CreateFailed);
+                    }
+                    service.add_sender(credential).await
                 }
             };
             result
