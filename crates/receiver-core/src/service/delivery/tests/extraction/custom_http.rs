@@ -58,16 +58,37 @@ async fn pending_custom(
     (source, request(listener, KEY).await.0)
 }
 
+async fn seed_latest_code(
+    core: &Core,
+    peer: &mut Peer,
+    listener: &TcpListener,
+    inbox: &Mutex<Inbox>,
+) {
+    let (source, mut stream) = pending_custom(
+        core,
+        peer,
+        listener,
+        1,
+        "G-038271 is your Google verification code.",
+    )
+    .await;
+    respond(&mut stream, "200 OK", &reply(r#"{"otp":"038271"}"#)).await;
+    update(
+        core,
+        &source,
+        ExtractionState::Finished(Some("038271".into())),
+    )
+    .await;
+    assert_eq!(inbox.lock().unwrap().latest(), Some("038271"));
+}
+
 #[test]
 fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code() {
     let (_directory, core) = delivery_fixture::extraction_core();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         let listener = configure(&core, "").await;
-        let (google, mut stream) =
-            pending_custom(&core, peer, &listener, 1, "G-038271 is your Google verification code.").await;
-        respond(&mut stream, "200 OK", &reply(r#"{"otp":"038271"}"#)).await;
-        update(&core, &google, ExtractionState::Finished(Some("038271".into()))).await;
+        seed_latest_code(&core, peer, &listener, &inbox).await;
 
         let choice = json!({
             "finish_reason": "stop",
@@ -130,12 +151,13 @@ fn custom_logs_malformed_numeric_otp_and_accepts_null_without_a_failure() {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         core.run(with_delivery(&core, &inbox, async |peer, _| {
             let listener = configure(&core, "").await;
+            seed_latest_code(&core, peer, &listener, &inbox).await;
             let (source, mut stream) =
-                pending_custom(&core, peer, &listener, 1, "Example 1234 and reference 0192").await;
+                pending_custom(&core, peer, &listener, 2, "Example 1234 and reference 0192").await;
             respond(&mut stream, "200 OK", &reply(content)).await;
             update(&core, &source, ExtractionState::Finished(None)).await;
             assert!(source.is_active());
-            assert_eq!(inbox.lock().unwrap().latest(), None);
+            assert_eq!(inbox.lock().unwrap().latest(), Some("038271"));
         }));
         let log = std::fs::read_to_string(directory.path().join("diagnostics.log"));
         if malformed {
@@ -161,13 +183,15 @@ fn custom_rejects_responses_over_sixty_four_kibibytes() {
             pending_custom(&core, peer, &listener, 1, "Example ABCD or 0192").await;
         respond(&mut stream, "200 OK", &exactly).await;
         update(&core, &source, ExtractionState::Finished(Some("ABCD".into()))).await;
+        assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
 
+        let alternate = exactly.replace("ABCD", "AB07");
         for (id, response) in [
-            (2, response("200 OK", &format!("{exactly} "))),
-            (3, chunked_response(&exactly, " ")),
+            (2, response("200 OK", &format!("{alternate} "))),
+            (3, chunked_response(&alternate, " ")),
         ] {
             let (source, mut stream) =
-                pending_custom(&core, peer, &listener, id, "Example ABCD or 0192").await;
+                pending_custom(&core, peer, &listener, id, "Example AB07 or 0192").await;
             send_allowing_disconnect(&mut stream, &response).await;
             update(&core, &source, ExtractionState::Finished(None)).await;
             assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
@@ -180,6 +204,7 @@ fn custom_rejects_responses_over_sixty_four_kibibytes() {
         assert_disconnected(&mut stream).await;
         assert!(started.elapsed() < Duration::from_secs(3), "oversized Content-Length must be rejected before the inference deadline");
         update(&core, &source, ExtractionState::Finished(None)).await;
+        assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
         assert!(core.next_event().is_none());
         assert_no_request(&listener).await;
     }));
@@ -191,16 +216,18 @@ fn custom_distinguishes_a_truncated_response_from_a_body_that_times_out() {
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         let listener = configure(&core, "").await;
-        let (source, mut stream) = pending_custom(&core, peer, &listener, 1, "Example AB07").await;
+        seed_latest_code(&core, peer, &listener, &inbox).await;
+        let (source, mut stream) = pending_custom(&core, peer, &listener, 2, "Example AB07").await;
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n{\"choices\":[")
             .await
             .unwrap();
         drop(stream);
         update(&core, &source, ExtractionState::Finished(None)).await;
+        assert_eq!(inbox.lock().unwrap().latest(), Some("038271"));
 
         let started = std::time::Instant::now();
-        let (source, mut stream) = pending_custom(&core, peer, &listener, 2, "Example AB07").await;
+        let (source, mut stream) = pending_custom(&core, peer, &listener, 3, "Example AB07").await;
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n{\"choices\":[")
             .await
@@ -208,7 +235,7 @@ fn custom_distinguishes_a_truncated_response_from_a_body_that_times_out() {
         update(&core, &source, ExtractionState::Finished(None)).await;
         assert!((Duration::from_secs(3)..Duration::from_secs(4)).contains(&started.elapsed()));
         assert_disconnected(&mut stream).await;
-        assert_eq!(inbox.lock().unwrap().latest(), None);
+        assert_eq!(inbox.lock().unwrap().latest(), Some("038271"));
         assert!(core.next_event().is_none());
         assert_no_request(&listener).await;
     }));
