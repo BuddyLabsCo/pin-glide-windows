@@ -12,6 +12,7 @@ use tokio_tungstenite::{
 };
 
 use super::*;
+mod extraction;
 mod fixtures;
 mod processing;
 mod readiness;

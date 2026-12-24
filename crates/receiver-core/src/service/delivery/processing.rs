@@ -5,7 +5,7 @@ use std::{
 
 use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness};
 use crate::{
-    Command, Commands, DeliveryStatus,
+    Commands, DeliveryStatus,
     delivery::{Arrival, Envelope, Inbox, ReceivedSms},
     registration::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add},
 };
@@ -40,20 +40,6 @@ pub fn hold_pending_delivery(
 pub enum OriginalTarget {
     Events(Arc<Commands>),
     Host(Arc<dyn Fn(ReceivedSms) + Send + Sync>),
-}
-
-impl OriginalTarget {
-    fn publish(&self, message: ReceivedSms) {
-        if message.original.arrival.unlocked_epoch.is_none() || !message.source.is_active() {
-            return;
-        }
-        match self {
-            Self::Events(commands) => {
-                let _ = commands.submit(Command::Received(message));
-            }
-            Self::Host(notify) => notify(message),
-        }
-    }
 }
 
 impl DeliveryWorker {
@@ -125,8 +111,13 @@ impl DeliveryWorker {
             store,
             receiver_id,
             move |arrival, sender, envelope, cancelled| {
-                let (original, sender_name) =
-                    worker_store.receive(&worker_receiver, sender, arrival, envelope, &inbox)?;
+                let (original, sender_name, authority) = worker_store.receive_authenticated(
+                    &worker_receiver,
+                    sender,
+                    arrival,
+                    envelope,
+                    &inbox,
+                )?;
                 if cancelled.is_cancelled() {
                     return Ok(());
                 }
@@ -137,7 +128,20 @@ impl DeliveryWorker {
                         .record_code(&original, code);
                 }
                 if !cancelled.is_cancelled() {
-                    target.publish(original.from_sender(sender_name, &inbox));
+                    let message = original.from_sender(sender_name, &inbox);
+                    match &target {
+                        OriginalTarget::Events(commands) => commands.receive_authenticated(
+                            message,
+                            &inbox,
+                            &worker_store,
+                            (&worker_receiver, sender, authority),
+                        ),
+                        OriginalTarget::Host(notify) => {
+                            if arrival.unlocked_epoch.is_some() && message.source.is_active() {
+                                notify(message);
+                            }
+                        }
+                    }
                 }
                 Ok(())
             },

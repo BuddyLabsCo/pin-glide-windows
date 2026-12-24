@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     sync::{
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::SystemTime,
@@ -11,6 +11,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use time::{OffsetDateTime, ext::SystemTimeExt, format_description::well_known::Rfc3339};
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,7 @@ impl Arrival {
     }
 }
 
+#[derive(Clone)]
 pub struct Original {
     pub arrival: Arrival,
     pub source_time: SystemTime,
@@ -52,6 +54,12 @@ pub enum PopupClose {
     Locked,
 }
 
+impl PopupClose {
+    pub(crate) fn cancels_extraction(self) -> bool {
+        self != Self::Locked
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub enum ExtractionState {
     Pending,
@@ -69,7 +77,7 @@ pub struct PopupSource {
     order: u64,
     pairing_id: String,
     inbox: Weak<Mutex<Inbox>>,
-    pub(crate) closed: Arc<OnceLock<PopupClose>>,
+    pub(crate) closed: Arc<watch::Sender<Option<PopupClose>>>,
 }
 
 impl PopupSource {
@@ -78,7 +86,7 @@ impl PopupSource {
     }
 
     pub fn closed(&self) -> Option<PopupClose> {
-        self.closed.get().copied()
+        *self.closed.borrow()
     }
 
     pub fn is_active(&self) -> bool {
@@ -100,7 +108,7 @@ impl Original {
             order: self.arrival.order,
             pairing_id: self.pairing_id.clone(),
             inbox: Arc::downgrade(inbox),
-            closed: Arc::default(),
+            closed: Arc::new(watch::Sender::new(None)),
         };
         ReceivedSms {
             original: self,
@@ -146,6 +154,7 @@ pub struct Inbox {
     latest_order: Option<(SystemTime, u64)>,
     removed: HashSet<String>,
     revoked: bool,
+    authority_changes: Option<watch::Sender<()>>,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +208,12 @@ impl Inbox {
         !self.revoked && !self.removed.contains(pairing_id)
     }
 
+    pub(crate) fn watch_authority(&mut self) -> watch::Receiver<()> {
+        self.authority_changes
+            .get_or_insert_with(|| watch::Sender::new(()))
+            .subscribe()
+    }
+
     pub fn remove_pairing(&mut self, pairing_id: String) {
         if self
             .latest
@@ -208,13 +223,19 @@ impl Inbox {
             self.latest = None;
         }
         self.removed.insert(pairing_id);
+        if let Some(changes) = &self.authority_changes {
+            changes.send_replace(());
+        }
     }
 
     pub fn revoke(&mut self) {
-        *self = Self {
-            revoked: true,
-            ..Self::default()
-        };
+        self.latest = None;
+        self.latest_order = None;
+        self.removed.clear();
+        self.revoked = true;
+        if let Some(changes) = &self.authority_changes {
+            changes.send_replace(());
+        }
     }
 }
 

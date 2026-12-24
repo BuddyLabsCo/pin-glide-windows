@@ -38,18 +38,29 @@ pub(crate) fn show_original(message: ReceivedSms) {
             if let Some(state) = buffered {
                 show_update(PopupUpdate { source, state });
             }
-        } else if source.is_active()
-            && let Some(core) = crate::application::current_core()
-        {
-            let _ = core.commands.popup_undisplayable(arrival.order);
+        } else if source.is_active() {
+            report_undisplayed(arrival);
         }
         result
     };
     if slint::spawn_local(display).is_err() {
         STACK.with_borrow_mut(|stack| stack.displaying.remove(&arrival.order));
-        if let Some(core) = crate::application::current_core() {
-            let _ = core.commands.popup_undisplayable(arrival.order);
-        }
+        report_undisplayed(arrival);
+    }
+}
+
+fn report_undisplayed(arrival: Arrival) {
+    if let Some(core) = crate::application::current_core() {
+        let reason = if !platform::without_ui() && platform::popup_epoch() != arrival.unlocked_epoch
+        {
+            PopupClose::Locked
+        } else {
+            PopupClose::Evicted
+        };
+        let _ = core.commands.submit(receiver_core::Command::PopupClosed {
+            order: arrival.order,
+            reason,
+        });
     }
 }
 

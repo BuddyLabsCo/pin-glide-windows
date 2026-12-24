@@ -111,9 +111,15 @@ within 500 lines.
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
   arrival time and the unlocked session epoch, if any. Preserve a usable UTC
   `receivedAt` or fall back to arrival time. A targeted original event carries
-  this metadata, the text and the local Sender name. The popup initially
-  displays only the original. Only an independent nonempty result can update
-  the latest OTP, ordered by source time and then arrival sequence.
+  this metadata, the text and the local Sender name. Core captures committed
+  model settings and screens the authenticated original once when AI is on
+  and configured. A maximal run of 4–8 ASCII alphanumerics with a digit makes
+  the message eligible. Eligible originals carry targeted progress and finish
+  once. Credential acquisition and inference each have a three-second limit.
+  Disabling AI, losing authority and stopping Core cancel outstanding work.
+  Dismissal, expiry and eviction cancel their own work. Session lock closes
+  the view and allows extraction to finish. Only an independent nonempty
+  result can update the latest OTP, ordered by source time and arrival sequence.
 - Slint renders state and emits actions. Rust owns popup copy and shortcut
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.

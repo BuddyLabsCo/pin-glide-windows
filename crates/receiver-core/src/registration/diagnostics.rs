@@ -13,6 +13,14 @@ use super::RegistrationStore;
 const MAX_LOG_BYTES: u64 = 16 * 1024;
 static LOG_WRITER: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy)]
+pub(crate) enum ExtractionFailure {
+    AcquisitionFailed,
+    AcquisitionTimedOut,
+    InferenceFailed,
+    InferenceTimedOut,
+}
+
 pub enum DeliveryRejection {
     InvalidEnvelope,
     ReceiverMismatch,
@@ -37,6 +45,19 @@ impl DeliveryRejection {
 
 impl RegistrationStore {
     pub fn record_delivery_rejection(&self, rejection: DeliveryRejection) -> io::Result<()> {
+        self.record_diagnostic(rejection.category())
+    }
+
+    pub(crate) fn record_extraction_failure(&self, failure: ExtractionFailure) -> io::Result<()> {
+        self.record_diagnostic(match failure {
+            ExtractionFailure::AcquisitionFailed => "ModelAcquisitionFailed",
+            ExtractionFailure::AcquisitionTimedOut => "ModelAcquisitionTimedOut",
+            ExtractionFailure::InferenceFailed => "ModelInferenceFailed",
+            ExtractionFailure::InferenceTimedOut => "ModelInferenceTimedOut",
+        })
+    }
+
+    fn record_diagnostic(&self, category: &'static str) -> io::Result<()> {
         let _writer = LOG_WRITER
             .lock()
             .map_err(|_| io::Error::other("diagnostic writer unavailable"))?;
@@ -45,7 +66,7 @@ impl RegistrationStore {
             .map_err(io::Error::other)?
             .format(&Rfc3339)
             .map_err(io::Error::other)?;
-        let record = format!("{timestamp} {}\n", rejection.category());
+        let record = format!("{timestamp} {category}\n");
         let path = self.path.with_file_name("diagnostics.log");
         let mut log = OpenOptions::new().create(true).append(true).open(&path)?;
         if log.metadata()?.len() > MAX_LOG_BYTES - record.len() as u64 {
