@@ -8,7 +8,7 @@ use pin_glide_http::models::{ModelConfiguration, ModelCredential, ModelProviderK
 use reqwest::{StatusCode, Url};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::{AbortHandle, JoinSet},
     time::Instant,
 };
@@ -22,11 +22,19 @@ use crate::registration::{
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 pub(crate) const STAGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-type Acquisition = BoxFuture<'static, Result<Option<Arc<Credential>>, ExtractionFailure>>;
+type AcquisitionResult = Result<Option<Arc<Credential>>, ExtractionFailure>;
+type Acquisition = BoxFuture<'static, AcquisitionResult>;
 
 pub(crate) enum Access {
     Cached(Arc<Credential>),
-    Acquiring(Instant, Shared<Acquisition>),
+    Acquiring(Instant, watch::Sender<bool>, Shared<Acquisition>),
+}
+
+struct PendingAcquisition {
+    consent_revision: u64,
+    deadline: Instant,
+    start: watch::Sender<bool>,
+    request: WeakShared<Acquisition>,
 }
 
 pub(crate) struct BuiltInAccess {
@@ -48,7 +56,7 @@ impl Drop for AbortQueued {
 struct Cache {
     revision: u64,
     entry: Option<Arc<Credential>>,
-    acquiring: Option<(u64, Instant, WeakShared<Acquisition>)>,
+    acquiring: Option<PendingAcquisition>,
 }
 
 pub(crate) struct Credential {
@@ -89,29 +97,38 @@ impl BuiltInAccess {
         if let Some(entry) = &cache.entry {
             return (cache.revision, Access::Cached(entry.clone()));
         }
-        if let Some((consent, deadline, pending)) = &cache.acquiring
-            && *consent == consent_revision
-            && let Some(pending) = pending.upgrade()
+        if let Some(pending) = &cache.acquiring
+            && pending.consent_revision == consent_revision
+            && let Some(request) = pending.request.upgrade()
         {
-            return (cache.revision, Access::Acquiring(*deadline, pending));
+            let entry = (
+                cache.revision,
+                Access::Acquiring(pending.deadline, pending.start.clone(), request),
+            );
+            drop(cache);
+            #[cfg(test)]
+            if let Some(joined) = &self.service.model_acquisition_joined {
+                joined();
+            }
+            return entry;
         }
         let deadline = Instant::now() + STAGE_LIMIT;
         let access = self.clone();
-        let pending = async move {
-            let result = access.acquire(protect).await;
-            if Instant::now() >= deadline {
-                return Err(ExtractionFailure::AcquisitionTimedOut);
-            }
-            result.map_err(|()| ExtractionFailure::AcquisitionFailed)
-        }
-        .boxed()
-        .shared();
+        let (start, started) = watch::channel(false);
+        let revision = cache.revision.wrapping_add(1);
+        let pending = access
+            .acquire_before_deadline(revision, deadline, started, protect)
+            .boxed()
+            .shared();
         // The waiters own the request. Dropping the last waiter drops the HTTP future.
-        cache.revision = cache.revision.wrapping_add(1);
-        cache.acquiring = pending
-            .downgrade()
-            .map(|pending| (consent_revision, deadline, pending));
-        (cache.revision, Access::Acquiring(deadline, pending))
+        cache.revision = revision;
+        cache.acquiring = Some(PendingAcquisition {
+            consent_revision,
+            deadline,
+            start: start.clone(),
+            request: pending.downgrade().expect("new acquisition is pending"),
+        });
+        (revision, Access::Acquiring(deadline, start, pending))
     }
 
     pub(crate) fn publish(
@@ -157,6 +174,36 @@ impl BuiltInAccess {
         if !store.has_model_receiver(&self.receiver) {
             self.cache.lock().unwrap().clear();
         }
+    }
+
+    async fn acquire_before_deadline(
+        self: Arc<Self>,
+        revision: u64,
+        deadline: Instant,
+        mut started: watch::Receiver<bool>,
+        protect: fn(&[u8]) -> io::Result<Vec<u8>>,
+    ) -> AcquisitionResult {
+        let result = tokio::time::timeout_at(deadline, async {
+            started
+                .wait_for(|started| *started)
+                .await
+                .map_err(|_| ExtractionFailure::AcquisitionFailed)?;
+            if Instant::now() >= deadline {
+                return Err(ExtractionFailure::AcquisitionTimedOut);
+            }
+            self.acquire(protect)
+                .await
+                .map_err(|()| ExtractionFailure::AcquisitionFailed)
+        })
+        .await;
+        let result = match result {
+            Ok(result) if Instant::now() < deadline => result,
+            _ => Err(ExtractionFailure::AcquisitionTimedOut),
+        };
+        if !matches!(result, Ok(Some(_))) {
+            self.invalidate(revision);
+        }
+        result
     }
 
     async fn acquire(

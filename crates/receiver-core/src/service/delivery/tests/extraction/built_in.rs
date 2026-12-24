@@ -52,6 +52,36 @@ async fn infer(
         .expect_built_in(expected_body, expected_configuration)
 }
 
+async fn collect_replies<const N: usize>(
+    calls: &mut mpsc::UnboundedReceiver<Call>,
+    bodies: [&'static str; N],
+) -> std::collections::HashMap<&'static str, oneshot::Sender<Result<Option<String>, ()>>> {
+    let mut replies = std::collections::HashMap::new();
+    let deadline = std::time::Instant::now() + WRITE_LIMIT;
+    for _ in bodies {
+        let call = loop {
+            if let Ok(call) = calls.try_recv() {
+                break call;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing inference");
+            tokio::task::yield_now().await;
+        };
+        let Call::BuiltIn { original, .. } = &call else {
+            panic!("expected Built-in inference");
+        };
+        let body = bodies
+            .into_iter()
+            .find(|body| *body == original)
+            .expect("unexpected SMS");
+        let reply = call.expect_built_in(body, (BASE_URL, MODEL, KEY));
+        assert!(
+            replies.insert(body, reply).is_none(),
+            "duplicate inference for {body}"
+        );
+    }
+    replies
+}
+
 fn clock(second: u8) -> OffsetDateTime {
     OffsetDateTime::parse("2026-12-24T10:09:00Z", &Rfc3339).unwrap()
         + time::Duration::seconds(i64::from(second))
@@ -108,16 +138,7 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             let concurrent = original(&core, peer, 7, "Concurrent 0192", false, true).await;
             update(&core, &concurrent, ExtractionState::Pending).await;
             reply.send(()).unwrap();
-            let mut replies = std::collections::HashMap::new();
-            for _ in 0..2 {
-                let call = call(&mut calls).await;
-                let Call::BuiltIn { original, .. } = &call else {
-                    panic!("expected Built-in inference");
-                };
-                let original = original.clone();
-                let response = call.expect_built_in(&original, (BASE_URL, MODEL, KEY));
-                assert!(replies.insert(original, response).is_none());
-            }
+            let mut replies = collect_replies(&mut calls, ["First AB07", "Concurrent 0192"]).await;
             replies
                 .remove("Concurrent 0192")
                 .unwrap()

@@ -1,51 +1,5 @@
+use super::http_fixture::{REPLACEMENT_KEY, REPLACEMENT_R, replace_receiver};
 use super::*;
-use crate::{
-    pairing::EnrollmentPhase,
-    registration::{Enrollment, PairingReference},
-};
-
-const REPLACEMENT_R: &str = "replacement-receiver-token";
-const REPLACEMENT_KEY: &str = "replacement-provider-key";
-
-fn replace_receiver(store: &RegistrationStore, service: &Service) {
-    store
-        .commit_provisional(
-            &PairingReference {
-                session_id: "replacement-session",
-                receiver_id: "receiver",
-                pairing_id: "replacement-pairing",
-                sender_id: "replacement-sender",
-            },
-            &[8; 32],
-            false,
-        )
-        .unwrap();
-    let protect = store.storage().protect;
-    let enrollment = Enrollment::new(
-        service.origin().into(),
-        "replacement-session".into(),
-        "receiver".into(),
-        "replacement-operation".into(),
-        std::time::SystemTime::now() + Duration::from_secs(60),
-        protect(b"replacement-pairing-token").unwrap(),
-    );
-    store
-        .save_enrollment(&enrollment, &enrollment.phase)
-        .unwrap();
-    store
-        .save_enrollment(
-            &enrollment,
-            &EnrollmentPhase::Issued(protect(REPLACEMENT_R.as_bytes()).unwrap()),
-        )
-        .unwrap();
-    assert_eq!(
-        store
-            .finish_enrollment(&enrollment.operation_id, true)
-            .unwrap()
-            .as_deref(),
-        Some("replacement-pairing")
-    );
-}
 
 #[test]
 fn replacing_registration_cancels_each_stage_and_requires_fresh_access() {
@@ -98,7 +52,7 @@ fn replacing_registration_cancels_each_stage_and_requires_fresh_access() {
                 let old = original(&core, peer, 1, "Old AB07", false, false).await;
                 update(&core, &old, ExtractionState::Pending).await;
                 requested.await.unwrap();
-                replace_receiver(core.registration(), &service);
+                replace_receiver(core.registration(), service.origin());
                 update(&core, &old, ExtractionState::Finished(None)).await;
                 closed.await.unwrap();
                 assert!(inbox.lock().unwrap().latest().is_none());

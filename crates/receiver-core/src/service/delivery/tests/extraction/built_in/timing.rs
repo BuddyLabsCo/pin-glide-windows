@@ -54,26 +54,9 @@ fn late_waiters_inherit_the_first_deadline_and_inference_gets_a_full_budget() {
                 update(&core, &late, ExtractionState::Pending).await;
                 if succeeds {
                     release.send(()).unwrap();
-                    let mut replies = std::collections::HashMap::new();
-                    let wall_deadline = std::time::Instant::now() + WRITE_LIMIT;
-                    for _ in 0..3 {
-                        let call = loop {
-                            if let Ok(call) = calls.try_recv() {
-                                break call;
-                            }
-                            assert!(
-                                std::time::Instant::now() < wall_deadline,
-                                "missing inference"
-                            );
-                            tokio::task::yield_now().await;
-                        };
-                        let Call::BuiltIn { original, .. } = &call else {
-                            panic!("expected Built-in inference");
-                        };
-                        let original = original.clone();
-                        let response = call.expect_built_in(&original, (BASE_URL, MODEL, KEY));
-                        assert!(replies.insert(original, response).is_none());
-                    }
+                    let mut replies =
+                        collect_replies(&mut calls, ["First AB07", "Second 0192", "Late 0421"])
+                            .await;
                     tokio::time::advance(Duration::from_millis(2900)).await;
                     assert_eq!(start.elapsed(), Duration::from_millis(5700));
                     for (source, body, otp) in [

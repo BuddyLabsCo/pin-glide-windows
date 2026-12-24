@@ -417,19 +417,26 @@ impl Work {
         let (revision, entry) = access.access(self.settings.revision, self.store.storage().protect);
         match entry {
             Access::Cached(entry) => Ok(Some((revision, entry))),
-            Access::Acquiring(deadline, pending) => {
+            Access::Acquiring(deadline, start, pending) => {
                 let entry = timeout_at(deadline, async {
-                    if !self.can_continue().await || !access.is_current_revision(revision) {
-                        return Ok(None);
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(Failure::AcquisitionTimedOut);
-                    }
-                    let entry = pending.clone().await?;
-                    if entry.is_some() && self.can_continue().await {
-                        Ok(entry)
-                    } else {
-                        Ok(None)
+                    // A peer's failure must end this message even during a blocking authority read.
+                    let failure = async {
+                        match pending.clone().await {
+                            Ok(Some(_)) => std::future::pending().await,
+                            result => result,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        result = failure => result,
+                        result = async {
+                            if !self.can_continue().await || !access.is_current_revision(revision) {
+                                return Ok(None);
+                            }
+                            start.send_if_modified(|started| !std::mem::replace(started, true));
+                            let entry = pending.clone().await?;
+                            Ok(if self.can_continue().await { entry } else { None })
+                        } => result,
                     }
                 })
                 .await

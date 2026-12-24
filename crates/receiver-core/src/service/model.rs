@@ -55,12 +55,20 @@ impl ModelClient {
                     .map_err(|()| BuiltInFailure::Request)?;
                 let error: Value =
                     serde_json::from_slice(&body).map_err(|_| BuiltInFailure::Request)?;
-                let code = error.get("code").or_else(|| error.pointer("/error/code"));
-                return Err(match code.and_then(Value::as_str) {
-                    Some(
-                        "ApiKeyExpired" | "ExpiredApiKey" | "api_key_expired" | "TokenExpired",
-                    ) => BuiltInFailure::RejectedKey,
-                    _ => BuiltInFailure::Request,
+                let expired = [error.get("code"), error.pointer("/error/code")]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|code| {
+                        matches!(
+                            code,
+                            "ApiKeyExpired" | "ExpiredApiKey" | "api_key_expired" | "TokenExpired"
+                        )
+                    });
+                return Err(if expired {
+                    BuiltInFailure::RejectedKey
+                } else {
+                    BuiltInFailure::Request
                 });
             }
             _ => {}

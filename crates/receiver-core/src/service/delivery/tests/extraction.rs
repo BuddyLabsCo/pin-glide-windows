@@ -9,6 +9,8 @@ use crate::{
 mod delivery_fixture;
 #[path = "../../../../tests/support/extraction.rs"]
 mod provider;
+#[path = "../../../../tests/support/model_replies.rs"]
+mod reply_cases;
 use provider::Call;
 use tokio::sync::{mpsc, oneshot};
 
