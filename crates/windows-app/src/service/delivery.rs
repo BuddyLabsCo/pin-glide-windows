@@ -1,23 +1,8 @@
-use super::{DeliveryStatus, pairing_operation::ProgressUpdates};
+#[cfg(windows)]
 use crate::storage::RegistrationStore;
-use receiver_core::service::delivery::DeliveryHost;
 
 #[cfg(test)]
 mod tests;
-
-impl DeliveryHost for ProgressUpdates {
-    fn unlocked_epoch(&self) -> Option<u64> {
-        (self.unlocked_epoch)()
-    }
-
-    fn delivery_status(&self, status: DeliveryStatus) {
-        self.delivery_status(status);
-    }
-
-    fn registration_changed(&self) {
-        self.refresh_delivery();
-    }
-}
 
 #[cfg(windows)]
 pub(super) fn sender_label(

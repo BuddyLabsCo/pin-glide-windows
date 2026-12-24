@@ -5,13 +5,12 @@ use crate::{
     Core,
     registration::RegistrationStore,
     registration_fixture::{TOKEN, store_with},
-    service::tests::{socket, tls},
+    service::tests::tls,
 };
 use processing::StateHost;
 use tokio::sync::oneshot;
 
-#[path = "../../../../tests/support/pairing_snapshot.rs"]
-mod pairing_snapshot;
+use crate::pairing_fixture::pairing_snapshot;
 
 const SURVIVOR: &str = r#"{"items":[{"pairingId":"pair","senderId":"sender"}]}"#;
 const OLDER_REPAIR: &str = r#"{"items":[{"pairingId":"pair","senderId":"sender"},{"pairingId":"remote-only","senderId":"removed-sender"}]}"#;
@@ -164,7 +163,7 @@ fn assert_only_survivor(store: &RegistrationStore) {
 #[cfg(windows)]
 #[test]
 fn an_immediate_upgrade_serves_delivery_while_a_startup_journal_delays_the_first_query() {
-    use crate::registration::Cleanup;
+    use crate::{registration::Cleanup, service::tests::socket};
     use std::{fs, io, os::windows::fs::OpenOptionsExt};
 
     let directory = tempfile::tempdir().unwrap();

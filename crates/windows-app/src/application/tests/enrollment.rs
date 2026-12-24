@@ -285,7 +285,7 @@ fn application_exit_resumes_redemption_and_then_the_saved_receiver_credential() 
             .unwrap()
             .unwrap();
         assert_eq!(saved.operation_id, operation_id);
-        retire(operation);
+        drop(operation);
         drop(process);
         assert!(original_core.upgrade().is_none());
         drop(first);
@@ -441,7 +441,7 @@ fn reject_with_locked_file(lock_pending: bool) {
         if !lock_pending {
             assert_eq!(fs::read(&marker).unwrap(), previous);
         }
-        retire(operation);
+        drop(operation);
         drop(process);
         drop(blocked);
 
@@ -463,7 +463,7 @@ fn reject_with_locked_file(lock_pending: bool) {
         let fresh = start_operation(PairingStart::Fresh).unwrap();
         let (mut next, _) = first_redemption(&listener, &fresh, "next");
         assert_ne!(assert_redeem(&mut next, "next", 0), rejected_id);
-        retire(fresh);
+        drop(fresh);
         drop(process);
     });
 }

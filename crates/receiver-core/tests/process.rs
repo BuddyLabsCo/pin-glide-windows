@@ -41,18 +41,7 @@ fn process_owns_state_and_disables_queued_events_on_shutdown() {
     core.commands
         .submit(Command::Delivery(DeliveryStatus::Connecting))
         .unwrap();
-    std::thread::scope(|scope| {
-        let (started, running) = mpsc::channel();
-        let worker = &core;
-        scope.spawn(move || {
-            worker.run(async {
-                started.send(()).unwrap();
-                worker.stopped().await;
-            })
-        });
-        running.recv_timeout(Duration::from_secs(2)).unwrap();
-        core.stop();
-    });
+    core.stop();
     assert!(core.next_event().is_none());
     assert_eq!(
         core.commands

@@ -3,7 +3,7 @@ use receiver_core::{delivery::Inbox, registration::Cleanup};
 use super::*;
 
 #[test]
-fn recovered_receiver_ignores_an_old_workers_late_status_on_the_same_core() {
+fn recovery_retires_the_old_socket_before_starting_a_new_session() {
     in_test_process(|directory| {
         crate::startup_tests::select_test_backend().unwrap();
         let (path, saved) = seed_old_receiver(directory, true);
@@ -39,6 +39,7 @@ fn recovered_receiver_ignores_an_old_workers_late_status_on_the_same_core() {
                 .unwrap(),
         });
         let recovery = start_operation(PairingStart::RecoverReceiver).unwrap();
+        assert_peer_left(&mut old_socket);
         issue_recovery(&tls, &listener, &recovery, true);
         let mut new_socket =
             accept_delivery(accept_request(&tls, &listener, Duration::from_secs(5)));
@@ -57,23 +58,13 @@ fn recovered_receiver_ignores_an_old_workers_late_status_on_the_same_core() {
         ui::open();
         assert_recovery_views(&core, &path, true, DeliveryStatus::Ready);
 
-        assert_ne!(old.delivery_status(), DeliveryStatus::Credential);
-        old_socket
-            .close(Some(CloseFrame {
-                code: CloseCode::Policy,
-                reason: "credential_invalid".into(),
-            }))
-            .unwrap();
-        wait_for(
-            || old.delivery_status() == DeliveryStatus::Credential,
-            "old worker submitted its late denial",
-        );
         old.shutdown();
         dispatch();
         assert_eq!(platform::delivery_status(), DeliveryStatus::Ready);
         assert_recovery_views(&core, &path, true, DeliveryStatus::Ready);
 
         recovery.shutdown();
+        core.stop_reception();
         assert_peer_left(&mut new_socket);
         drop(process);
     });

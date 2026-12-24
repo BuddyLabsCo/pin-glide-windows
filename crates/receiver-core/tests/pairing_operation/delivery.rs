@@ -5,11 +5,10 @@ use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode
 
 use receiver_core::{Core, Event};
 use std::fs;
-use windows_app::service::PairingOperation;
 
 use super::{
     fixture::{Socket, assert_receipt, send_event},
-    support,
+    wait_for,
 };
 
 pub(super) fn assert_delivery_receipts(delivery: &mut Socket, key: &[u8]) {
@@ -67,9 +66,9 @@ pub(super) fn assert_delivery_receipts(delivery: &mut Socket, key: &[u8]) {
     ));
 }
 
-pub(super) fn assert_original(operation: &PairingOperation, core: &Core, path: &std::path::Path) {
+pub(super) fn assert_original(core: &Core, path: &std::path::Path) {
     let log = path.with_file_name("diagnostics.log");
-    support::wait_for(
+    wait_for(
         || fs::read(&log).is_ok_and(|diagnostics| diagnostics.ends_with(b" InvalidPlaintext\n")),
         "the delivery worker did not finish processing the fixture messages",
     );
@@ -84,7 +83,7 @@ pub(super) fn assert_original(operation: &PairingOperation, core: &Core, path: &
     assert_eq!(message.sender_name, "未命名设备");
     assert!(message.source.is_active());
     assert!(originals.next().is_none());
-    assert!(operation.latest_otp().is_none());
+    assert!(core.latest_otp().is_none());
     assert_eq!(
         fs::read_to_string(log)
             .unwrap()

@@ -61,7 +61,7 @@ fn registered_startup_reconciles_while_delivery_is_offline() {
             .unwrap(),
         ReceptionStartup::Registered
     );
-    core.run(async {
+    runtime::run(async {
         timeout(Duration::from_secs(8), async {
             wait_for(|| pairings(&core).len() == 1).await;
             let snapshot = core.registration().snapshot().unwrap();
@@ -126,7 +126,7 @@ fn run_registered(
     verify: impl Future<Output = ()>,
 ) {
     let credential = core.registration().receiver_credential().unwrap();
-    core.run(async {
+    runtime::run(async {
         let mut worker = DeliveryWorker::default();
         let queue = worker.start_authenticated(
             core.registration(),

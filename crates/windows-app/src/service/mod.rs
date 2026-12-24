@@ -1,5 +1,4 @@
 mod delivery;
-mod enrollment;
 pub(crate) mod pairing_operation;
 mod reconnect;
 pub(crate) use delivery::test_code;

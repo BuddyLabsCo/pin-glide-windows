@@ -18,7 +18,7 @@ fn replacing_an_in_flight_report_discards_the_staged_key() {
             ..
         } = old_peer.claim(&core, EXPIRY);
         let old = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 assert_eq!(
                     claim.confirm(std::future::pending::<()>()).await.err(),
                     Some(PairingOutcome::Canceled)
@@ -57,7 +57,7 @@ fn a_late_claim_completion_cannot_replace_the_refreshed_qr() {
             qr,
         } = peer.claim(&core, EXPIRY);
         let old = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 assert_eq!(
                     claim.confirm(std::future::pending::<()>()).await.err(),
                     Some(PairingOutcome::Canceled)
@@ -124,7 +124,7 @@ fn abandoning_the_waiting_future_or_claim_clears_the_active_attempt() {
     thread::scope(|scope| {
         let (stop, abandon) = tokio::sync::oneshot::channel::<()>();
         let worker = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 tokio::select! {
                     _ = abandon => {}
                     _ = core.pair(&peer.service, PairingTarget::NewReceiver,
@@ -227,7 +227,7 @@ fn a_replacement_invalidates_a_waiting_notification_paused_in_wake() {
     let (notify, notifications) = mpsc::channel();
     thread::scope(|scope| {
         let first = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 let _ = core
                     .pair(
                         &peer.service,
@@ -282,7 +282,7 @@ fn a_claim_cannot_finish_after_expiry() {
         events: _events,
         ..
     } = peer.claim(&core, &expiry.format(&Rfc3339).unwrap());
-    core.run(async {
+    runtime::run(async {
         assert_eq!(
             claim.confirm(std::future::pending::<()>()).await.err(),
             Some(PairingOutcome::Expired)

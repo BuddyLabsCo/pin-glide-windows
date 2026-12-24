@@ -38,7 +38,7 @@ fn cross_account_add_sender_denial_preserves_registration() {
     let wrong =
         receiver_core::registration::ReceiverCredential::new("fixture-receiver", "other-account-r")
             .unwrap();
-    core.run(async {
+    runtime::run(async {
         let result = timeout(
             Duration::from_secs(5),
             core.pair(
@@ -102,7 +102,7 @@ fn truncated_add_sender_denial_blocks_r_while_delivery_still_answers() {
         stopped.recv_timeout(Duration::from_secs(5)).unwrap();
     });
     let credential = core.registration().receiver_credential().unwrap();
-    core.run(async {
+    runtime::run(async {
         let power = ConnectivitySource::default();
         let mut state = power.subscribe();
         let (queue, _deliveries) = DeliveryQueue::channel();
@@ -152,7 +152,7 @@ fn delivery_policy_close_stops_using_r_and_preserves_registration() {
         assert!(matches!(socket.read().unwrap(), Message::Close(_)));
     });
     let credential = core.registration().receiver_credential().unwrap();
-    core.run(async {
+    runtime::run(async {
         let power = ConnectivitySource::default();
         let mut connection = ConnectionLoop::new(power.subscribe());
         let (queue, _deliveries) = DeliveryQueue::channel();

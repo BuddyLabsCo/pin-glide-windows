@@ -242,6 +242,23 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
 #[cfg(debug_assertions)]
 #[test]
 fn startup_view_reopens_and_retries_an_unreadable_pending_enrollment() {
+    retry_unreadable_pending_enrollment(None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn explicit_replacement_retries_the_pending_enrollment_after_unlocking_storage() {
+    retry_unreadable_pending_enrollment(Some(crate::service::PairingStart::Fresh));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn explicit_recovery_retries_the_pending_enrollment_after_unlocking_storage() {
+    retry_unreadable_pending_enrollment(Some(crate::service::PairingStart::RecoverReceiver));
+}
+
+#[cfg(debug_assertions)]
+fn retry_unreadable_pending_enrollment(explicit_start: Option<crate::service::PairingStart>) {
     use std::{fs, os::windows::fs::OpenOptionsExt};
 
     use crate::{application::Process, fixture as peer, startup_tests::wait_for};
@@ -252,17 +269,22 @@ fn startup_view_reopens_and_retries_an_unreadable_pending_enrollment() {
         listener.set_nonblocking(true).unwrap();
         let path = crate::registration_fixture::issued(directory, &listener);
         let pending = path.with_extension("pending.json");
+        let saved = fs::read(&pending).unwrap();
         let blocked = fs::OpenOptions::new()
             .write(true)
             .share_mode(0)
             .open(&pending)
             .unwrap();
         let process = Process::start(Some(service)).unwrap();
-        assert!(ui::start_receiver());
-        super::resume_pairing().unwrap();
-        assert!(ui::visible_pairing().is_none());
-        ui::open();
-        let window = ui::visible_pairing().unwrap();
+        let window = if let Some(start) = explicit_start {
+            super::open_from_main(false, std::rc::Rc::new(super::start_operation), start).unwrap()
+        } else {
+            assert!(ui::start_receiver());
+            super::resume_pairing().unwrap();
+            assert!(ui::visible_pairing().is_none());
+            ui::open();
+            ui::visible_pairing().unwrap()
+        };
         wait_for(
             || {
                 ui::refresh_progress();
@@ -279,7 +301,10 @@ fn startup_view_reopens_and_retries_an_unreadable_pending_enrollment() {
 
         drop(blocked);
         window.invoke_refresh();
-        let mut delivery = peer::accept_delivery(peer::accept(&peer::acceptor(), &listener));
+        let first = peer::accept_request(&peer::acceptor(), &listener, Duration::from_secs(5));
+        assert!(!first.is_pairing_snapshot());
+        assert_eq!(fs::read(&pending).unwrap(), saved);
+        let mut delivery = peer::accept_delivery(first);
         wait_for(
             || {
                 ui::refresh_progress();
@@ -360,5 +385,50 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
         assert!(
             matches!(process_listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_pairing_view_can_refresh_after_worker_creation_fails() {
+    use crate::{
+        application::{Process, current_core},
+        fixture as peer,
+        startup_tests::wait_for,
+    };
+    use receiver_core::{PairingStatus, pairing::PairingOutcome};
+
+    peer::in_test_process(|_| {
+        select_test_backend().unwrap();
+        let (listener, service) = listen();
+        let process = Process::start(Some(service)).unwrap();
+        let core = current_core().unwrap();
+        core.fail_next_pairing_spawn_for_test();
+        super::open(false).unwrap();
+        let window = super::visible_pairing().unwrap();
+        assert_eq!(window.get_stage(), PairingStage::CreateFailed);
+        assert_eq!(
+            core.snapshot().pairing,
+            Some(PairingStatus::Finished(PairingOutcome::CreateFailed))
+        );
+        window.invoke_refresh();
+        let tls = acceptor();
+        let waiting = snapshot("after-spawn-failure", "awaiting_authorization", 30);
+        accept_creation(accept(&tls, &listener), &waiting);
+        let mut events = accept_events(accept(&tls, &listener), "after-spawn-failure");
+        send_state(&mut events, &waiting);
+        wait_for(
+            || {
+                ui::refresh_progress();
+                window.get_stage() == PairingStage::Waiting
+            },
+            "refresh showed a QR after the failed spawn",
+        );
+        peer::cancel(&mut events, peer::claim(waiting));
+        wait_for(
+            || matches!(core.snapshot().pairing, Some(PairingStatus::Finished(_))),
+            "peer cancels the fixture",
+        );
+        drop(process);
     });
 }

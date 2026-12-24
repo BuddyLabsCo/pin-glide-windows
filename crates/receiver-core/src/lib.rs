@@ -5,6 +5,9 @@ extern crate self as receiver_core;
 
 pub mod delivery;
 pub mod pairing;
+#[cfg(test)]
+#[path = "../tests/support/pairing_peer.rs"]
+mod pairing_fixture;
 mod process;
 pub mod registration;
 #[cfg(test)]
@@ -18,7 +21,8 @@ pub mod storage;
 pub use process::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
 pub use process::{
     Command, Commands, Core, DeliveryObserver, DeliveryStatus, Event, LatestOtp, PairingObserver,
-    PairingStatus, ReceptionStartup, Snapshot,
+    PairingOperation, PairingProgress, PairingSettings, PairingStart, PairingStatus,
+    ReceptionStartup, Snapshot,
 };
 pub use settings::{CustomModel, ModelSource, SettingsSnapshot};
 pub use storage::Storage;

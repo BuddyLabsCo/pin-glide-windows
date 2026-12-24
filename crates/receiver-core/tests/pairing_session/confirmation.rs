@@ -15,7 +15,7 @@ fn report(
     thread::scope(|scope| {
         let result = scope.spawn(|| {
             let mut outcome = None;
-            core.run(async {
+            runtime::run(async {
                 outcome = Some(match claim.confirm(std::future::pending::<()>()).await {
                     Ok(handoff) => {
                         assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
@@ -225,7 +225,7 @@ fn peer_mismatch_and_failed_provisional_storage_never_report_confirmation() {
         } = peer.claim(&core, EXPIRY);
         thread::scope(|scope| {
             let result = scope.spawn(|| {
-                core.run(async {
+                runtime::run(async {
                     assert_eq!(
                         claim.confirm(std::future::pending::<()>()).await.err(),
                         Some(PairingOutcome::Failed)
@@ -386,7 +386,7 @@ fn early_credential_ready_still_requires_a_valid_receiver_report() {
     } = peer.claim(&core, EXPIRY);
     thread::scope(|scope| {
         let worker = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 assert_eq!(
                     claim.confirm(std::future::pending::<()>()).await.err(),
                     Some(PairingOutcome::Failed)

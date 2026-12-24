@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use zeroize::Zeroizing;
 
-use super::{Commands, Core, Event, State};
+use super::{Commands, Core, Event, PairingObserver, State};
 use crate::delivery::Inbox;
 
 pub struct DeliveryObserver {
@@ -22,11 +22,26 @@ impl Commands {
         if *self.stopping.borrow() {
             return None;
         }
+        Some(self.reserve_delivery_generation(&mut state))
+    }
+
+    pub(super) fn reserve_delivery_generation(
+        self: &Arc<Self>,
+        state: &mut State,
+    ) -> DeliveryObserver {
+        if let Some(previous) = state.delivery_inbox.take() {
+            previous.lock().unwrap().revoke();
+            state.pending.retain(Event::is_current);
+        }
         state.delivery_generation = state.delivery_generation.wrapping_add(1);
-        Some(DeliveryObserver {
+        self.observe_delivery(state)
+    }
+
+    pub(super) fn observe_delivery(self: &Arc<Self>, state: &State) -> DeliveryObserver {
+        DeliveryObserver {
             commands: self.clone(),
             generation: state.delivery_generation,
-        })
+        }
     }
 
     pub(super) fn set_delivery(&self, mut state: MutexGuard<'_, State>, status: DeliveryStatus) {
@@ -76,6 +91,23 @@ impl DeliveryObserver {
 
     pub fn publish(&self, status: DeliveryStatus) {
         self.publish_changed(status);
+    }
+
+    pub(super) fn publish_enrollment_status(
+        &self,
+        pairing: &PairingObserver,
+        status: DeliveryStatus,
+    ) {
+        let state = self.commands.state.lock().unwrap();
+        if state.delivery_generation == self.generation
+            && state
+                .pairing
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &pairing.cancel))
+            && !*self.commands.stopping.borrow()
+        {
+            self.commands.set_delivery(state, status);
+        }
     }
 
     pub(super) fn publish_changed(&self, status: DeliveryStatus) -> bool {

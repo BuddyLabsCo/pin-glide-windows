@@ -230,9 +230,9 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
         || KEY_READS.load(Ordering::SeqCst) == 2,
         "authentication did not start",
     );
-    core.stop();
     let (done, finished) = mpsc::channel();
     let shutdown = thread::spawn(move || {
+        core.stop();
         operation.shutdown();
         done.send(()).unwrap();
     });
@@ -240,7 +240,6 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
     let before_release = finished.recv_timeout(Duration::from_millis(100));
     drop(guard);
     shutdown.join().unwrap();
-    drop(core);
     assert_eq!(KEY_READS.load(Ordering::SeqCst), 2);
     assert_eq!(CREDENTIAL_READS.load(Ordering::SeqCst), 1);
     assert_eq!(before_release, Err(mpsc::RecvTimeoutError::Timeout));

@@ -18,7 +18,11 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use windows_app::{PairingStage, PairingWindow, service::PairingOperation, ui};
+use windows_app::{
+    PairingStage, PairingWindow,
+    service::{PairingOperation, PairingStart},
+    ui,
+};
 #[path = "support/add_sender_desktop.rs"]
 mod add_sender_desktop;
 #[path = "support/add_sender_service.rs"]
@@ -89,6 +93,11 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
     main_capture::seed_sender_names(&registration, duplicate, hidden);
     let stored = registration.clone();
     let window = ui::open_pairing(true, move |notify, start| {
+        let start = if (hidden || duplicate) && start == PairingStart::PairOrResume {
+            PairingStart::Fresh
+        } else {
+            start
+        };
         let service = service.clone();
         PairingOperation::start_with_registration(
             move || Some(service),
@@ -262,7 +271,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
             }
             Step::Finish => {
                 completion_frames::verify_done_pointer_states(&window);
-                verify_pending_name_route(&window);
+                completion_frames::verify_pending_name_route(&window);
                 verify_naming(
                     &window,
                     &stored,
@@ -284,16 +293,6 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
     timer.stop();
     ui::close();
     fixture.join().unwrap();
-}
-
-fn verify_pending_name_route(window: &PairingWindow) {
-    window.set_sender_name("Draft".into());
-    window.hide().unwrap();
-    ui::open_settings();
-    assert!(!window.window().is_visible() && ui::settings_visible());
-    ui::open();
-    assert!(window.window().is_visible() && main_capture::main_window().is_none());
-    assert_eq!(window.get_sender_name(), "Draft");
 }
 
 fn verify_naming(
