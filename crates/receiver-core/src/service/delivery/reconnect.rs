@@ -36,7 +36,12 @@ impl ConnectivitySource {
         Self(watch::channel(initial).0)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn subscribe(&self) -> ConnectivityEvents {
+        self.events()
+    }
+
+    pub(crate) fn events(&self) -> ConnectivityEvents {
         ConnectivityEvents(self.0.subscribe())
     }
 
@@ -139,6 +144,7 @@ impl ConnectionLoop {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn receive<F: Future<Output = Result<DeliveryConnection, SubscriptionError>>>(
         &mut self,
         connection: DeliveryConnection,

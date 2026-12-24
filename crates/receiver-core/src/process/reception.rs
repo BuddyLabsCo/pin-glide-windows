@@ -6,10 +6,10 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use super::{Core, DeliveryObserver, DeliveryStatus, PairingObserver, State};
+use super::{Core, DeliveryObserver, DeliveryStatus, PairingObserver, PairingStart, State};
 use crate::{
     delivery::Inbox,
-    registration::ReceiverStartup,
+    registration::{ReceiverStartup, RegistrationStore},
     service::{
         Service,
         delivery::{
@@ -24,6 +24,34 @@ pub enum ReceptionStartup {
     Registered,
     PendingEnrollment { recovering_receiver: bool },
     Unavailable,
+}
+
+impl PairingStart {
+    pub(crate) fn stored_startup(store: Option<&RegistrationStore>) -> ReceptionStartup {
+        match store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup) {
+            ReceiverStartup::Registered(_) | ReceiverStartup::UnusableCredential(_) => {
+                ReceptionStartup::Registered
+            }
+            ReceiverStartup::Unregistered => ReceptionStartup::Unregistered,
+            ReceiverStartup::PendingEnrollment {
+                recovering_receiver,
+            } => ReceptionStartup::PendingEnrollment {
+                recovering_receiver,
+            },
+            ReceiverStartup::Unavailable => ReceptionStartup::Unavailable,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn enrollment_startup(startup: ReceptionStartup) -> Option<(Self, bool)> {
+        Some(match startup {
+            ReceptionStartup::PendingEnrollment {
+                recovering_receiver,
+            } => (Self::ResumePending, recovering_receiver),
+            ReceptionStartup::Unavailable => (Self::StartupUnavailable, false),
+            _ => return None,
+        })
+    }
 }
 
 impl State {
@@ -78,6 +106,7 @@ impl ReceptionOwner {
 }
 
 struct ReceptionEvents {
+    _connectivity: ConnectivitySource,
     observer: Arc<DeliveryObserver>,
     unlocked_epoch: fn() -> Option<u64>,
 }
@@ -106,6 +135,32 @@ pub(super) enum ReceptionAdmission {
 type StartupStatus = (DeliveryObserver, DeliveryStatus);
 
 impl Core {
+    /// Start the Receiver and return any enrollment progress for the host to present.
+    pub fn start_receiver(
+        &self,
+        service: Option<Service>,
+        settings: super::PairingSettings,
+    ) -> io::Result<(ReceptionStartup, Option<super::PairingOperation>)> {
+        let _startup = self.startup.lock().unwrap();
+        let startup = self.start_reception(
+            service.clone(),
+            &settings.connectivity,
+            settings.unlocked_epoch,
+            settings.test_code,
+        )?;
+        let operation = super::PairingStart::enrollment_startup(startup)
+            .map(|(start, _)| {
+                if start == PairingStart::ResumePending
+                    && let Some(operation) = self.enrollment_operation()
+                {
+                    return Ok(operation);
+                }
+                self.start_pairing(service, start, settings)
+            })
+            .transpose()?;
+        Ok((startup, operation))
+    }
+
     /// Start registered reception once per process. Report pending enrollment
     /// so the host can request resumption through the pairing operation.
     pub fn start_reception(
@@ -144,12 +199,13 @@ impl Core {
                 if let Some(service) = service {
                     let observer = Arc::new(observer);
                     let host = ReceptionEvents {
+                        _connectivity: connectivity.clone(),
                         observer: observer.clone(),
                         unlocked_epoch,
                     };
                     self.reception.launch(
                         &mut task,
-                        Reception::new(&service, *credential, connectivity.subscribe(), test_code),
+                        Reception::new(&service, *credential, connectivity.events(), test_code),
                         None,
                         observer,
                         host,
@@ -194,6 +250,7 @@ impl Core {
             .adopt(&mut active, receiver, first, observer, host, target)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn stop_reception(&self) {
         self.reception.stop();
     }
@@ -315,7 +372,7 @@ impl ReceptionOwner {
         Ok(completion)
     }
 
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         let mut active = self.active.lock().unwrap();
         if let Some(task) = active.take() {
             task.stop();

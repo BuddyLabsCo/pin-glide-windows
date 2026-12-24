@@ -20,7 +20,7 @@ pub struct Redemption<'a> {
 }
 
 impl Service {
-    pub async fn redeem(
+    pub(crate) async fn redeem(
         &self,
         redemption: Redemption<'_>,
         storage: &Storage,

@@ -1,3 +1,5 @@
+#![cfg(feature = "test-support")]
+
 use std::{
     io,
     sync::{Arc, Mutex, TryLockError, mpsc},

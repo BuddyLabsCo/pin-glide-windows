@@ -243,6 +243,7 @@ impl DeliveryWorker {
         self.queue.get().unwrap()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cancellation(&self) -> DeliveryCancellation {
         self.cancelled.clone()
     }
@@ -337,6 +338,7 @@ impl DeliveryConnection {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn run(
         self,
         host: &impl DeliveryHost,

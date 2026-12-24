@@ -102,6 +102,7 @@ fn retry_after_promotion_launch_failure_starts_registered_reception() {
     let retry = core
         .refresh_pairing(&pairing, Some(service), settings())
         .unwrap();
+    assert!(retry.is_none());
     let request = respond_before_delivery(
         &tls,
         &listener,
@@ -109,7 +110,7 @@ fn retry_after_promotion_launch_failure_starts_registered_reception() {
     );
     let mut delivery = accept_delivery(request);
     wait_for(
-        || retry.delivery_status() == DeliveryStatus::Ready,
+        || core.snapshot().delivery == DeliveryStatus::Ready,
         "committed registration resumed reception",
     );
     assert_eq!(fs::read(path).unwrap(), committed);

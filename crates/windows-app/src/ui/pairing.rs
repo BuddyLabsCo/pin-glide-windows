@@ -11,14 +11,13 @@ use i_slint_core::{
     window::WindowInner,
 };
 use qrcode::{Color, QrCode};
-use receiver_core::registration::SenderNameError;
+use receiver_core::SenderNameError;
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, PlatformError, Rgb8Pixel, SharedPixelBuffer,
 };
 
 mod recovery;
 mod retirement;
-pub(super) use recovery::main_action;
 #[cfg(test)]
 mod tests;
 
@@ -238,9 +237,17 @@ pub(super) fn shutdown() {
     }
 }
 
-pub(super) fn start_operation(notify: fn(), start: PairingStart) -> PairingOperation {
+pub(super) fn start_operation(_notify: fn(), start: PairingStart) -> PairingOperation {
     crate::application::start_operation(start).unwrap_or_else(|| {
-        PairingOperation::start_receiving(connect_service, notify, start, super::sms::receive)
+        #[cfg(feature = "test-support")]
+        return PairingOperation::start_receiving(
+            connect_service,
+            _notify,
+            start,
+            super::sms::receive,
+        );
+        #[cfg(not(feature = "test-support"))]
+        PairingOperation::failed(start)
     })
 }
 

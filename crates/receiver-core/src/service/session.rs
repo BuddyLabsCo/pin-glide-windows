@@ -13,9 +13,9 @@ use super::{
     pairing_snapshot::Claim,
 };
 use crate::{
-    Core, PairingObserver, PairingStatus,
+    PairingObserver, PairingStatus,
     pairing::{PairingMaterial, PairingOutcome, pairing_lifetime},
-    registration::{Enrollment, ReceiverCredential, RegistrationStore},
+    registration::{ReceiverCredential, RegistrationStore},
 };
 
 pub enum PairingTarget<'a> {
@@ -34,6 +34,10 @@ pub struct ClaimedPairing {
     pub(super) deadline: Instant,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::{Core, registration::Enrollment};
+
+#[cfg(any(test, feature = "test-support"))]
 impl Core {
     pub fn resume_registration(&self) -> Option<PairingAttempt> {
         let observer = self.commands.begin_pairing(PairingStatus::Registering)?;

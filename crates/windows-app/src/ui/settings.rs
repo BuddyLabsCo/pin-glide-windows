@@ -190,7 +190,7 @@ fn new_window() -> Result<SettingsWindow, PlatformError> {
 
 pub(super) fn show(
     main: &MainWindow,
-    store: &crate::storage::RegistrationStore,
+    store: &receiver_core::ReceiverRegistration,
 ) -> Result<(), PlatformError> {
     let window = WINDOW.with_borrow_mut(|current| {
         if let Some(window) = current {
@@ -204,7 +204,7 @@ pub(super) fn show(
     let store = store.clone();
     window.on_back(move || {
         let Some(main) = weak.upgrade() else { return };
-        if let Ok(snapshot) = super::registration_snapshot(&store) {
+        if let Ok(snapshot) = store.snapshot() {
             super::refresh_main(&main, snapshot);
         }
         if let Err(error) = super::show_main(&main).and_then(|()| hide()) {

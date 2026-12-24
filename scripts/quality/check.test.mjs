@@ -77,6 +77,20 @@ test("dependency policy accepts Windows to Core and both approved Core to genera
   assert.deepEqual(dependencyIssues(metadata), []);
 });
 
+test("Windows can enable host fixtures through its own dev dependency", () => {
+  const { app, metadata } = dependencyFixture();
+  const fixture = {
+    name: app.name,
+    path: resolve(metadata.workspace_root, "crates/windows-app"),
+    features: ["test-support"],
+    kind: "dev",
+  };
+  app.dependencies.push(fixture);
+  assert.deepEqual(dependencyIssues(metadata), []);
+  fixture.kind = null;
+  assert.deepEqual(dependencyIssues(metadata), ["windows-app: forbidden dependency windows-app"]);
+});
+
 for (const [name, directory] of generatedPackages) {
   test(`dependency policy rejects a wrong Core path for ${name}`, () => {
     const { core, metadata } = dependencyFixture();

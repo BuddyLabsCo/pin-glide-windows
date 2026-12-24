@@ -26,8 +26,10 @@ pub(crate) use diagnostics::ExtractionFailure;
 mod changes;
 pub use changes::ReceiverStartup;
 mod cleanup;
+mod host;
 pub use cleanup::Cleanup;
 pub(crate) use cleanup::SnapshotUpdate;
+pub use host::ReceiverRegistration;
 mod credential;
 pub use credential::ReceiverCredential;
 pub(crate) use credential::{CredentialRejection, ModelAuthority};
@@ -84,6 +86,7 @@ pub struct RegistrationSnapshot {
 }
 
 pub struct RegistrationMetadata {
+    #[cfg(any(test, feature = "test-support"))]
     pub has_registration: bool,
     names: BTreeMap<String, String>,
 }
@@ -210,6 +213,7 @@ impl RegistrationStore {
         self.stage_add_sender(reference, pairing)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn receive(
         &self,
         receiver_id: &str,
@@ -292,6 +296,7 @@ impl RegistrationStore {
     pub fn metadata(&self) -> io::Result<RegistrationMetadata> {
         let stored = self.read()?;
         Ok(RegistrationMetadata {
+            #[cfg(any(test, feature = "test-support"))]
             has_registration: stored.has_registration(),
             names: stored
                 .active_pairings
@@ -323,10 +328,6 @@ impl RegistrationStore {
             },
         )?;
         Ok(())
-    }
-
-    pub fn receiver_revoked(&self) -> bool {
-        self.receiver_authorization_failure() == Some(crate::DeliveryStatus::Revoked)
     }
 
     pub fn receiver_authorization_failure(&self) -> Option<crate::DeliveryStatus> {

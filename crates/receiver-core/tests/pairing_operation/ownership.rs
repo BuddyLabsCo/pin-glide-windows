@@ -95,17 +95,11 @@ fn registered_entry_points_share_the_socket_and_inbox_until_replacement() {
     );
     let original = original.unwrap();
 
-    let repeated = core
-        .start_pairing(
-            Some(service.clone()),
-            PairingStart::Registered,
-            options.clone(),
-        )
+    let (startup, pairing) = core
+        .start_receiver(Some(service.clone()), options.clone())
         .unwrap();
-    wait_for(
-        || repeated.worker_finished(),
-        "repeat registered operation has settled",
-    );
+    assert_eq!(startup, ReceptionStartup::Registered);
+    assert!(pairing.is_none());
     let compatibility = core
         .start_host_pairing(
             || panic!("a repeated registered start must reuse the active reception"),
@@ -186,7 +180,7 @@ fn registered_entry_points_share_the_socket_and_inbox_until_replacement() {
         "replacement creation failed",
     );
     assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
-    assert_eq!(repeated.delivery_status(), DeliveryStatus::Unregistered);
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
     assert_eq!(
         compatibility.delivery_status(),
         DeliveryStatus::Unregistered
@@ -240,6 +234,7 @@ fn add_sender_waits_for_recovery_reconciliation() {
 
     let allowed = core
         .refresh_pairing(&blocked, Some(service), options)
+        .unwrap()
         .unwrap();
     let mut request = BufReader::new(accept(&peer, &listener));
     let (line, headers, body) = read_request_parts(&mut request);
@@ -344,6 +339,7 @@ fn registered_entry_points_leave_the_first_request_to_the_saved_replacement() {
     let saved = fs::read(&pending).unwrap();
     let resume = core
         .refresh_pairing(&failed, Some(service), options)
+        .unwrap()
         .unwrap();
     let tls = acceptor();
     let first = accept_request(&tls, &listener, Duration::from_secs(5));

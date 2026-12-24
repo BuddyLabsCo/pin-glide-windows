@@ -1,16 +1,20 @@
 use std::{io, sync::Arc};
 
 use super::{
-    DeliveryHost, DeliveryStatus, PairingAttempt, PairingOperation, PairingOutcome,
-    PairingProgress, PairingSettings, PairingStart, PairingStatus, PairingWork, ProgressUpdates,
-    ReceptionStartup, Service,
+    DeliveryStatus, PairingAttempt, PairingOperation, PairingOutcome, PairingProgress,
+    PairingSettings, PairingStart, PairingStatus, PairingWork, ProgressUpdates, ReceptionStartup,
+    Service,
     enrollment::{EnrollmentStart, finish_enrollment},
 };
 use crate::{
-    process::reception::ReceptionAdmission,
     registration::ReceiverStartup,
-    service::{Confirmation, PairingTarget, delivery::Reception},
+    service::{Confirmation, PairingTarget},
 };
+
+#[cfg(any(test, feature = "test-support"))]
+use super::DeliveryHost;
+#[cfg(any(test, feature = "test-support"))]
+use crate::{process::reception::ReceptionAdmission, service::delivery::Reception};
 
 pub(super) async fn run(
     work: PairingWork,
@@ -21,6 +25,7 @@ pub(super) async fn run(
 ) {
     let mut stopping = std::pin::pin!(stopping);
     let store = &work.reception.registration;
+    #[cfg(any(test, feature = "test-support"))]
     if start == PairingStart::Registered {
         receive_registered(&work, connect, updates, stopping.as_mut()).await;
         return;
@@ -119,6 +124,7 @@ pub(super) async fn run(
     drive_pairing(&service, &work, &updates, start, attempt, stopping.as_mut()).await;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn receive_registered(
     work: &PairingWork,
     connect: impl FnOnce() -> Option<Service>,
@@ -140,7 +146,7 @@ async fn receive_registered(
                     Reception::new(
                         &service,
                         *credential,
-                        updates.settings.connectivity.subscribe(),
+                        updates.settings.connectivity.events(),
                         updates.settings.test_code,
                     )
                 })
@@ -190,19 +196,37 @@ impl crate::Core {
     }
 
     /// Restart a terminal attempt using current registration state.
+    /// Returns no pairing operation when registered reception resumes.
     pub fn refresh_pairing(
         &self,
         previous: &PairingOperation,
         service: Option<Service>,
         settings: PairingSettings,
-    ) -> io::Result<PairingOperation> {
+    ) -> io::Result<Option<PairingOperation>> {
         let PairingProgress::Finished(outcome) = previous.progress() else {
             return Err(io::ErrorKind::WouldBlock.into());
         };
+        let observer = previous
+            .observer
+            .as_ref()
+            .ok_or(io::ErrorKind::InvalidInput)?;
         let intent = match (previous.intent, outcome) {
             (_, PairingOutcome::EnrollmentUnavailable) => {
-                match PairingStart::stored_startup(Some(self.registration())) {
-                    ReceptionStartup::Registered => PairingStart::Registered,
+                match PairingStart::stored_startup(Some(&self.registration)) {
+                    ReceptionStartup::Registered => {
+                        if !Arc::ptr_eq(&observer.commands, &self.commands)
+                            || observer.status().is_none()
+                        {
+                            return Err(io::ErrorKind::BrokenPipe.into());
+                        }
+                        self.start_reception(
+                            service,
+                            &settings.connectivity,
+                            settings.unlocked_epoch,
+                            settings.test_code,
+                        )?;
+                        return Ok(None);
+                    }
                     ReceptionStartup::PendingEnrollment { .. } => PairingStart::ResumePending,
                     ReceptionStartup::Unavailable => PairingStart::StartupUnavailable,
                     ReceptionStartup::Unregistered => PairingStart::PairOrResume,
@@ -215,11 +239,8 @@ impl crate::Core {
             (PairingStart::ResumePending, _) => PairingStart::Fresh,
             (intent, _) => intent,
         };
-        let observer = previous
-            .observer
-            .as_ref()
-            .ok_or(io::ErrorKind::InvalidInput)?;
         self.launch_pairing(|| service, intent, settings, None, false, Some(observer))
+            .map(Some)
     }
 
     pub(super) fn spawn_pairing_worker(
@@ -277,11 +298,9 @@ async fn drive_pairing(
                 return;
             }
         },
-        PairingStart::ResumePending
-        | PairingStart::StartupUnavailable
-        | PairingStart::Registered => {
-            return;
-        }
+        PairingStart::ResumePending | PairingStart::StartupUnavailable => return,
+        #[cfg(any(test, feature = "test-support"))]
+        PairingStart::Registered => return,
     };
     let publish = |observer: crate::PairingObserver| {
         if observer.status() == Some(PairingStatus::Confirming) {

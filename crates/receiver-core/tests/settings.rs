@@ -1,3 +1,5 @@
+#![cfg(feature = "test-support")]
+
 use std::fs;
 
 use receiver_core::{Core, CustomModel, ModelSource, SettingsSnapshot};

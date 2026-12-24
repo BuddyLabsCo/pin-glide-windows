@@ -6,6 +6,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [features]
+test-support = ["receiver-core/test-support"]
 development-transport = ["receiver-core/development-transport"]
 
 [dependencies]
@@ -24,6 +25,8 @@ zeroize = "1"
 url = "2"
 
 [dev-dependencies]
+# Enable isolated host fixtures when testing this package.
+windows-app = { path = ".", features = ["test-support"] }
 aes-gcm.workspace = true
 base64 = "0.23"
 hpke = { workspace = true, features = ["getrandom"] }

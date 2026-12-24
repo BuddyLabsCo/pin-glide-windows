@@ -10,8 +10,8 @@ use slint::{ComponentHandle, PhysicalPosition, Timer, TimerMode};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 
 #[cfg(test)]
-use receiver_core::delivery::Sms;
-use receiver_core::delivery::{PopupClose, PopupUpdate};
+use receiver_core::Sms;
+use receiver_core::{PopupClose, PopupUpdate};
 #[cfg(test)]
 use slint::winit_030::WinitWindowAccessor;
 
@@ -19,8 +19,10 @@ use crate::{SmsWindow, platform, service::PopupSource};
 
 mod delivery;
 pub(super) use delivery::close_invalid;
+#[cfg(feature = "test-support")]
+pub(crate) use delivery::receive;
 pub use delivery::show_sms;
-pub(crate) use delivery::{receive, show_original, show_update};
+pub(crate) use delivery::{show_original, show_update};
 mod expiry;
 #[cfg(test)]
 mod tests;

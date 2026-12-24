@@ -6,6 +6,7 @@ use std::{
 
 use qrcode::QrCode;
 use tokio::sync::{oneshot, watch};
+#[cfg(any(test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
 use super::{
@@ -15,7 +16,6 @@ use super::{
 use crate::{
     delivery::{Inbox, ReceivedSms},
     pairing::PairingOutcome,
-    registration::{ReceiverStartup, RegistrationStatus, RegistrationStore},
     service::{
         Service,
         delivery::{ConnectivitySource, DeliveryHost, OriginalTarget},
@@ -49,52 +49,8 @@ pub enum PairingStart {
     Fresh,
     RecoverReceiver,
     AddSender,
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     Registered,
-}
-
-impl PairingStart {
-    pub fn available_action(
-        store: &RegistrationStore,
-        status: Option<RegistrationStatus>,
-        unavailable: bool,
-    ) -> Option<Self> {
-        match status {
-            Some(RegistrationStatus::Registered) => {
-                (!store.recovery_refresh_pending().unwrap_or(true)).then_some(Self::AddSender)
-            }
-            Some(RegistrationStatus::MissingCredential) if store.recovery_target().is_ok() => {
-                Some(Self::RecoverReceiver)
-            }
-            Some(_) => Some(Self::Fresh),
-            None => unavailable.then_some(Self::Fresh),
-        }
-    }
-
-    pub fn stored_startup(store: Option<&RegistrationStore>) -> ReceptionStartup {
-        match store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup) {
-            ReceiverStartup::Registered(_) | ReceiverStartup::UnusableCredential(_) => {
-                ReceptionStartup::Registered
-            }
-            ReceiverStartup::Unregistered => ReceptionStartup::Unregistered,
-            ReceiverStartup::PendingEnrollment {
-                recovering_receiver,
-            } => ReceptionStartup::PendingEnrollment {
-                recovering_receiver,
-            },
-            ReceiverStartup::Unavailable => ReceptionStartup::Unavailable,
-        }
-    }
-
-    pub fn enrollment_startup(startup: ReceptionStartup) -> Option<(Self, bool)> {
-        Some(match startup {
-            ReceptionStartup::PendingEnrollment {
-                recovering_receiver,
-            } => (Self::ResumePending, recovering_receiver),
-            ReceptionStartup::Unavailable => (Self::StartupUnavailable, false),
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -135,8 +91,11 @@ pub struct PairingOperation {
     observer: Option<PairingObserver>,
     progress: watch::Receiver<PairingProgress>,
     delivery: watch::Receiver<DeliveryStatus>,
+    #[cfg(any(test, feature = "test-support"))]
     worker: Worker,
+    #[cfg(any(test, feature = "test-support"))]
     inbox: Arc<Mutex<Inbox>>,
+    #[cfg(any(test, feature = "test-support"))]
     registered_delivery: Option<Arc<super::Commands>>,
     pub recovering_receiver: bool,
 }
@@ -184,6 +143,21 @@ impl PairingOperation {
         self.observer.as_ref()?.qr()
     }
 
+    pub fn enrollment_active(&self) -> bool {
+        self.observer.is_some()
+            && !self.adding_sender()
+            && !matches!(
+                self.progress(),
+                PairingProgress::Finished(_)
+                    | PairingProgress::Completed { .. }
+                    | PairingProgress::RecoveryConnected
+            )
+    }
+
+    pub fn adding_sender(&self) -> bool {
+        self.intent == PairingStart::AddSender
+    }
+
     pub fn cancel(&self) {
         if let Some(observer) = &self.observer {
             observer.cancel_current();
@@ -191,6 +165,7 @@ impl PairingOperation {
     }
 
     pub fn delivery_status(&self) -> DeliveryStatus {
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(commands) = &self.registered_delivery {
             return commands.state.lock().unwrap().snapshot.delivery;
         }
@@ -203,17 +178,17 @@ impl PairingOperation {
         *self.delivery.borrow()
     }
 
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
         Some(Zeroizing::new(self.inbox.lock().ok()?.latest()?.to_owned()))
     }
 
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn worker_finished(&self) -> bool {
         self.worker.finished()
     }
 
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn shutdown(self) {
         if self.intent == PairingStart::AddSender {
             // Core still owns the worker while it retires any staged key.
@@ -322,6 +297,10 @@ impl Core {
         start: PairingStart,
         settings: PairingSettings,
     ) -> io::Result<PairingOperation> {
+        #[cfg(any(test, feature = "test-support"))]
+        if start == PairingStart::Registered {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         self.launch_pairing(|| service, start, settings, None, false, None)
     }
 
@@ -340,7 +319,7 @@ impl Core {
             .cloned()
     }
 
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_host_pairing(
         &self,
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
@@ -360,7 +339,7 @@ impl Core {
         scoped_reception: bool,
         previous: Option<&PairingObserver>,
     ) -> io::Result<PairingOperation> {
-        let startup = || PairingStart::stored_startup(Some(self.registration()));
+        let startup = || PairingStart::stored_startup(Some(&self.registration));
         let (start, recovering_receiver) = match intent {
             PairingStart::PairOrResume => {
                 let current = startup();
@@ -377,7 +356,11 @@ impl Core {
             ),
             _ => (intent, intent == PairingStart::RecoverReceiver),
         };
-        let observer = if start == PairingStart::Registered {
+        #[cfg(any(test, feature = "test-support"))]
+        let legacy_reception = start == PairingStart::Registered;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let legacy_reception = false;
+        let observer = if legacy_reception {
             if let Some(previous) = previous
                 && (!Arc::ptr_eq(&previous.commands, &self.commands) || previous.status().is_none())
             {
@@ -416,6 +399,7 @@ impl Core {
                 OriginalTarget::Host,
             ),
         };
+        #[cfg(any(test, feature = "test-support"))]
         let inbox = updates.inbox.clone();
         let work = PairingWork {
             #[cfg(test)]
@@ -438,7 +422,7 @@ impl Core {
                 }
             }));
         });
-        let worker = match spawned {
+        let _worker = match spawned {
             Ok(worker) => {
                 let worker = Worker(Arc::new(Mutex::new(Some((stop, worker)))));
                 workers.retain(|worker| !worker.finished());
@@ -465,9 +449,12 @@ impl Core {
             observer,
             progress,
             delivery,
-            worker,
+            #[cfg(any(test, feature = "test-support"))]
+            worker: _worker,
+            #[cfg(any(test, feature = "test-support"))]
             inbox,
-            registered_delivery: (start == PairingStart::Registered).then(|| self.commands.clone()),
+            #[cfg(any(test, feature = "test-support"))]
+            registered_delivery: legacy_reception.then(|| self.commands.clone()),
             recovering_receiver,
         };
         if let Some(observer) = &operation.observer {

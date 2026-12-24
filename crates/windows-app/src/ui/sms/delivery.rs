@@ -1,5 +1,5 @@
 use i_slint_core::animations::{EasingCurve, easing_curve};
-use receiver_core::delivery::{Arrival, ExtractionState, PopupUpdate, Sms};
+use receiver_core::{Arrival, ExtractionState, PopupUpdate, Sms};
 use slint::{
     CloseRequestResponse, ComponentHandle, PlatformError, Timer, winit_030::WinitWindowAccessor,
 };
@@ -18,6 +18,7 @@ struct PopupDisplay {
     epoch: Option<u64>,
 }
 
+#[cfg(feature = "test-support")]
 pub(crate) fn receive(message: ReceivedSms) {
     let _ = slint::invoke_from_event_loop(move || show_original(message));
 }

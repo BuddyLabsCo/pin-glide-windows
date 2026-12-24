@@ -5,30 +5,42 @@ use serde_json::{Value, json};
 
 use super::{Socket, send_event};
 
+#[allow(
+    dead_code,
+    reason = "used by Windows fixtures that scan rendered pixels"
+)]
 pub fn decode_pixels(width: usize, height: usize, pixels: &[u8]) -> Value {
-    let mut decoder = quircs::Quirc::default();
-    let qr = decoder
+    read_pixels(width, height, pixels).expect("decodable QR code")
+}
+
+fn read_pixels(width: usize, height: usize, pixels: &[u8]) -> Option<Value> {
+    quircs::Quirc::default()
         .identify(width, height, pixels)
-        .next()
-        .unwrap()
-        .unwrap();
-    serde_json::from_slice(&qr.decode().unwrap().payload).unwrap()
+        .filter_map(Result::ok)
+        .find_map(|qr| qr.decode().ok())
+        .map(|decoded| serde_json::from_slice(&decoded.payload).unwrap())
 }
 
 pub fn decode_qr(code: &qrcode::QrCode) -> Value {
-    let width = (code.width() + 8) * 4;
-    let mut pixels = vec![255; width * width];
-    for row in 0..code.width() {
-        for column in 0..code.width() {
-            if code[(column, row)] == qrcode::Color::Dark {
-                for offset in 0..4 {
-                    let left = ((row + 4) * 4 + offset) * width + (column + 4) * 4;
-                    pixels[left..left + 4].fill(0);
+    // The detector can misread some generated patterns at a particular module size.
+    for scale in [4, 6, 8] {
+        let width = (code.width() + 8) * scale;
+        let mut pixels = vec![255; width * width];
+        for row in 0..code.width() {
+            for column in 0..code.width() {
+                if code[(column, row)] == qrcode::Color::Dark {
+                    for offset in 0..scale {
+                        let left = ((row + 4) * scale + offset) * width + (column + 4) * scale;
+                        pixels[left..left + scale].fill(0);
+                    }
                 }
             }
         }
+        if let Some(decoded) = read_pixels(width, width, &pixels) {
+            return decoded;
+        }
     }
-    decode_pixels(width, width, &pixels)
+    panic!("could not decode a rendered pairing QR");
 }
 
 pub fn sender_handshake(socket: &mut Socket, qr: &Value) -> [u8; 32] {

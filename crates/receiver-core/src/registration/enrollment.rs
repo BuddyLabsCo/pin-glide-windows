@@ -150,6 +150,7 @@ impl RegistrationStore {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_pending_enrollment(&self) -> bool {
         self.enrollment().is_ok_and(|entry| entry.is_some())
     }

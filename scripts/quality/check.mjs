@@ -75,7 +75,9 @@ export function dependencyIssues(metadata) {
       if (dependency.path) {
         const client = isGenerated && pkg.name === "receiver-core";
         const core = pkg.name === "windows-app" && dependency.name === "receiver-core";
-        if ((client || core) && resolve(dependency.path) === resolve(metadata.workspace_root, locations.get(dependency.name))) {
+        const hostFixtures = pkg.name === "windows-app" && dependency.name === pkg.name &&
+          dependency.kind === "dev" && dependency.features.includes("test-support");
+        if ((client || core || hostFixtures) && resolve(dependency.path) === resolve(metadata.workspace_root, locations.get(dependency.name))) {
           continue;
         }
       } else if (pkg.name === "receiver-core") {
@@ -138,7 +140,7 @@ function main(mode) {
   if (mode === "core") {
     run("cargo", ["check", "--locked", "-p", "receiver-core"]);
     run("cargo", [
-      "clippy", "--locked", "-p", "receiver-core", "--all-targets",
+      "clippy", "--locked", "-p", "receiver-core", "--features", "test-support", "--all-targets",
       "--no-deps", "--", "-D", "warnings",
     ]);
   }

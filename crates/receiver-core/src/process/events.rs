@@ -1,15 +1,25 @@
 use crate::delivery::{PopupClose, PopupUpdate, ReceivedSms};
 
-use super::{DeliveryStatus, Snapshot};
+#[cfg(any(test, feature = "test-support"))]
+use super::DeliveryStatus;
+use super::Snapshot;
 
 pub enum Command {
     CancelPairing,
     SessionLocked,
-    SessionUnlocked { epoch: u64 },
-    PopupClosed { order: u64, reason: PopupClose },
+    SessionUnlocked {
+        epoch: u64,
+    },
+    PopupClosed {
+        order: u64,
+        reason: PopupClose,
+    },
     Refresh,
+    #[cfg(any(test, feature = "test-support"))]
     Delivery(DeliveryStatus),
+    #[cfg(any(test, feature = "test-support"))]
     Received(ReceivedSms),
+    #[cfg(any(test, feature = "test-support"))]
     PopupUpdate(PopupUpdate),
 }
 

@@ -73,6 +73,11 @@ impl RegistrationStore {
         self.before_reconcile = Some(Arc::new(hook));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn receiver_revoked(&self) -> bool {
+        self.receiver_authorization_failure() == Some(crate::DeliveryStatus::Revoked)
+    }
+
     pub fn snapshot(&self) -> std::io::Result<RegistrationSnapshot> {
         let stored = self.read()?;
         let status = if stored.receiver_revoked {
@@ -98,6 +103,7 @@ impl RegistrationStore {
     }
 
     /// Whether an active Pairing has recoverable key material.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_pairings(&self) -> std::io::Result<bool> {
         Ok(self.usable_pairings(&self.read()?))
     }

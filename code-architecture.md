@@ -8,14 +8,17 @@ and [UI decision][ui].
 
 One Cargo workspace and one app process per Windows user. The process starts
 one `receiver-core` before entering the Slint loop. Core owns its private
-runtime and queues portable state and original SMS events. The Windows host
-drains the queue on the Slint thread. Closing a window, activating the tray
+runtime. The host supplies a `Storage` directory and protection functions,
+the configured Service origin, a wake callback and platform session state.
+It submits user commands and reports power and network changes through
+`ConnectivitySource`. The Windows host drains typed events with `next_event`
+on the Slint thread. Closing a window, activating the tray
 instance or retrying the UI loop reuses the running Core and its operations.
 Exit stops commands, clears queued events, cancels work and joins the workers
 before releasing the runtime. The host waits for accepted cleanup intents.
-Registered reception and pending enrollment start before Slint initialization.
-The Windows host requests startup and attaches the pairing view to the Core
-operation. Core checks pending enrollment and committed registration for both
+The Windows host calls `start_receiver` before Slint initialization.
+Core starts registered reception or returns the pending enrollment operation
+and its typed progress. The host can attach a pairing view later. Core checks pending enrollment and committed registration for both
 visible and tray startup. A pending operation takes precedence over committed
 registration. Repeated startup attaches to live enrollment even before the
 pending record exists.

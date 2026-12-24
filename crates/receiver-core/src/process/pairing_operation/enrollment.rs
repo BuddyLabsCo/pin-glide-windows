@@ -179,7 +179,7 @@ async fn connect_and_promote(
     let mut receiver = Reception::new(
         service,
         credential,
-        updates.settings.connectivity.subscribe(),
+        updates.settings.connectivity.events(),
         updates.settings.test_code,
     );
     let opened = tokio::select! {

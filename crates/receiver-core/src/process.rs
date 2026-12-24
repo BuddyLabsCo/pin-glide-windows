@@ -96,8 +96,9 @@ pub struct PairingObserver {
 
 pub struct Core {
     _runtime: tokio::runtime::Runtime,
-    registration: RegistrationStore,
+    pub(crate) registration: RegistrationStore,
     reception: reception::ReceptionOwner,
+    startup: Mutex<()>,
     pairing_workers: Mutex<Vec<pairing_operation::Worker>>,
     pairing_operation: Mutex<Option<PairingOperation>>,
     #[cfg(test)]
@@ -120,6 +121,10 @@ pub struct Commands {
 }
 
 impl Commands {
+    pub(crate) fn delivery_status(&self) -> DeliveryStatus {
+        self.state.lock().unwrap().snapshot.delivery
+    }
+
     pub fn popup_undisplayable(&self, order: u64) -> io::Result<()> {
         self.submit(Command::PopupClosed {
             order,
@@ -166,13 +171,16 @@ impl Commands {
                 state.pending.retain(Event::is_current);
                 Event::Refresh
             }
+            #[cfg(any(test, feature = "test-support"))]
             Command::Delivery(delivery) => {
                 self.set_delivery(state, delivery);
                 return Ok(());
             }
+            #[cfg(any(test, feature = "test-support"))]
             Command::Received(message) => {
                 return self.enqueue_original(state, message, None).map(|_| ());
             }
+            #[cfg(any(test, feature = "test-support"))]
             Command::PopupUpdate(update) => {
                 if !update.is_current()
                     || !state
@@ -198,6 +206,7 @@ impl Commands {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn begin_pairing(
         self: &Arc<Self>,
         status: PairingStatus,
@@ -253,10 +262,19 @@ impl Core {
         configured: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::start_with_registration(RegistrationStore::from_storage(storage), configured, wake)
+        Self::start_inner(RegistrationStore::from_storage(storage), configured, wake)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_with_registration(
+        registration: RegistrationStore,
+        configured: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start_inner(registration, configured, wake)
+    }
+
+    fn start_inner(
         registration: RegistrationStore,
         configured: bool,
         wake: impl Fn() + Send + Sync + 'static,
@@ -306,6 +324,7 @@ impl Core {
                 runtime.handle().clone(),
             ),
             _runtime: runtime,
+            startup: Mutex::new(()),
             registration,
             pairing_workers: Mutex::default(),
             pairing_operation: Mutex::default(),
@@ -320,10 +339,21 @@ impl Core {
         })
     }
 
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) fn storage(&self) -> &Storage {
+        self.registration.storage()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn storage(&self) -> &Storage {
         self.registration.storage()
     }
 
+    pub fn receiver_registration(&self) -> crate::ReceiverRegistration {
+        crate::ReceiverRegistration::from(self.registration.clone(), self.commands.clone())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn registration(&self) -> &RegistrationStore {
         &self.registration
     }
@@ -355,6 +385,7 @@ impl Core {
         state.popup_closes.get(&order).copied().unwrap_or_default()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn observe_pairing(&self) -> Option<PairingObserver> {
         let cancel = self.commands.state.lock().unwrap().pairing.clone()?;
         Some(PairingObserver {
@@ -405,7 +436,7 @@ impl Core {
         }
         drop(state);
         self.stop_pairing_workers();
-        self.stop_reception();
+        self.reception.stop();
         self.registration.stop_cleanup();
     }
 }

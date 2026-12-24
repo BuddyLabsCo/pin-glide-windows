@@ -1,3 +1,5 @@
+#![cfg(feature = "test-support")]
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hpke::{Deserializable, Kem, kem::DhP256HkdfSha256};
 use receiver_core::pairing::PairingMaterial;

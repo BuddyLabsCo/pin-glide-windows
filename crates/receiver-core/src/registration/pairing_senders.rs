@@ -41,6 +41,7 @@ struct SenderIndex {
 }
 
 impl PairingSenders {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn matches(&self, pairing_id: &str, sender_id: &str) -> io::Result<Option<bool>> {
         self.lookup(pairing_id, sender_id, false)
     }
@@ -74,6 +75,7 @@ impl PairingSenders {
 }
 
 impl RegistrationStore {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn watch_pairing_senders(
         &self,
         receiver_id: &str,
