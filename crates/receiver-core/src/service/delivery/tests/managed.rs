@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{BufReader, Write},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, Weak, mpsc},
     thread,
     time::Duration,
 };
@@ -75,7 +75,23 @@ fn shutdown_with_backlog(promoted: bool) {
         "version": 4, "receiver_id": "receiver", "protected_receiver_token": TOKEN.as_bytes(),
         "active_pairings": {"pair": {"sender_id": "sender", "name": "Fixture", "protected_key": KEY}}
     }).to_string()).unwrap();
-    let core = Core::start(storage, true, || {}).unwrap();
+    let receiver = Arc::new(OnceLock::<Weak<Core>>::new());
+    let (published, originals) = mpsc::channel();
+    let wake_receiver = receiver.clone();
+    let core = Arc::new(
+        Core::start(storage, true, move || {
+            if let Some(core) = wake_receiver.get().and_then(Weak::upgrade) {
+                while let Some(event) = core.next_event() {
+                    if let Event::Original(message) = event {
+                        let _ = published.send(message.original.body);
+                    }
+                }
+            }
+        })
+        .unwrap(),
+    );
+    receiver.set(Arc::downgrade(&core)).unwrap();
+    assert!(matches!(core.next_event(), Some(Event::State(_))));
     let power = ConnectivitySource::new(Connectivity {
         suspended: !promoted,
         ..Default::default()
@@ -98,15 +114,16 @@ fn shutdown_with_backlog(promoted: bool) {
         }
         let mut delivery = socket::accept_socket(accept(), "/v2/receiver/events", TOKEN);
         reply_to_snapshot(accept());
-        delivering.recv_timeout(DEADLINE).unwrap();
         let sender = delivery_sender::DeliverySender {
             receiver: "receiver",
             sender: "sender",
             pairing: "pair",
             key: KEY,
         };
-        sender.send_and_expect_receipt(&mut delivery, 1, "first");
-        sender.send_and_expect_receipt(&mut delivery, 2, "backlog");
+        sender.send_and_expect_receipt(&mut delivery, 1, "before shutdown");
+        delivering.recv_timeout(DEADLINE).unwrap();
+        sender.send_and_expect_receipt(&mut delivery, 2, "blocked lookup");
+        sender.send_and_expect_receipt(&mut delivery, 3, "backlog");
         queued.send(()).unwrap();
         let disconnected = delivery.read();
         assert!(
@@ -162,6 +179,7 @@ fn shutdown_with_backlog(promoted: bool) {
         );
         thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(originals.recv_timeout(DEADLINE).unwrap(), "before shutdown");
     let (enter, entered) = mpsc::channel();
     let (release, released) = mpsc::channel();
     *PAUSE.lock().unwrap() = Some(PausedKey {
@@ -192,9 +210,7 @@ fn shutdown_with_backlog(promoted: bool) {
     });
     peer.join().unwrap();
     assert_eq!(PAUSE.lock().unwrap().take().unwrap().lookups, 1);
-    assert!(
-        !std::iter::from_fn(|| core.next_event()).any(|event| matches!(event, Event::Original(_)))
-    );
+    assert_eq!(originals.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 fn reply_to_snapshot(stream: impl std::io::Read + Write) {

@@ -82,7 +82,7 @@ fn main_refreshes_sender_repair_after_key_loss_and_recovery_on_resume() {
 }
 
 #[test]
-fn core_can_stop_the_promoted_socket_while_the_enrollment_view_is_owned_by_windows() {
+fn repeated_startup_keeps_the_first_enrollment_socket_until_core_stops_it() {
     in_test_process(|directory| {
         let (listener, service) = listen();
         let path = crate::registration_fixture::issued(directory, &listener);
@@ -90,7 +90,14 @@ fn core_can_stop_the_promoted_socket_while_the_enrollment_view_is_owned_by_windo
         assert!(ui::start_receiver());
         let core = current_core().unwrap();
         let tls = acceptor();
-        let mut socket = accept_delivery(accept_request(&tls, &listener, Duration::from_secs(5)));
+        let upgrade = accept_request(&tls, &listener, Duration::from_secs(5));
+        assert_eq!(
+            start_reception(),
+            ReceptionStartup::PendingEnrollment {
+                recovering_receiver: false
+            }
+        );
+        let mut socket = accept_delivery(upgrade);
         let mut query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
         write_response(
             &mut query,

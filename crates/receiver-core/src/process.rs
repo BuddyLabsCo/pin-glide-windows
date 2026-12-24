@@ -88,6 +88,8 @@ pub struct Core {
     runtime: tokio::runtime::Runtime,
     registration: RegistrationStore,
     reception: Mutex<Option<reception::ReceptionTask>>,
+    #[cfg(test)]
+    before_startup_status: Option<Box<dyn Fn() + Send + Sync>>,
     pub(crate) settings: Arc<SettingsStore>,
     pub commands: Arc<Commands>,
 }
@@ -384,6 +386,8 @@ impl Core {
             runtime,
             registration,
             reception: Mutex::default(),
+            #[cfg(test)]
+            before_startup_status: None,
             settings,
             commands,
         })
