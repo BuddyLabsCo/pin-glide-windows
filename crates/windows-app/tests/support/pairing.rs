@@ -271,7 +271,11 @@ pub fn assert_peer_left(socket: &mut Socket) {
     ));
 }
 
-pub fn assert_redeem(connection: &mut BufReader<Connection>, session_id: &str, attempt: i32) {
+pub fn assert_redeem(
+    connection: &mut BufReader<Connection>,
+    session_id: &str,
+    attempt: i32,
+) -> String {
     let (request, headers, body) = read_request_parts(connection);
     assert_eq!(
         request,
@@ -280,4 +284,5 @@ pub fn assert_redeem(connection: &mut BufReader<Connection>, session_id: &str, a
     assert_bearer(&headers);
     let body: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(body["attempt"], attempt);
+    body["operationId"].as_str().unwrap().to_owned()
 }
