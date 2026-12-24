@@ -2,10 +2,56 @@ use std::io;
 
 use super::{
     PairingReference, ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore,
-    pending_add,
+    pending_add, registration_writer, replace_json,
 };
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddSenderCheckpoint {
+    Stage,
+    Promote,
+    Retire,
+}
+
+#[cfg(feature = "test-support")]
+pub(super) type AddSenderHook = std::sync::Arc<dyn Fn(AddSenderCheckpoint, &str) + Send + Sync>;
+
 impl RegistrationStore {
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn before_add_sender_for_test(
+        &mut self,
+        hook: impl Fn(AddSenderCheckpoint, &str) + Send + Sync + 'static,
+    ) {
+        self.before_add_sender = Some(std::sync::Arc::new(hook));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn add_sender_checkpoint(&self, checkpoint: AddSenderCheckpoint, session: &str) {
+        if let Some(hook) = &self.before_add_sender {
+            hook(checkpoint, session);
+        }
+    }
+
+    pub(crate) fn discard_add_sender(&self, session: &str, receiver: &str) -> io::Result<()> {
+        let _writer = registration_writer()?;
+        let mut next = self.read()?;
+        if Self::read_file(&self.path)?.matches_staged_add(session, receiver) {
+            next.discard_staged_add(session, receiver);
+            self.normalize_for_write(&mut next)?;
+            replace_json(&self.path, &next)?;
+        }
+        self.refresh_pairing_watch(&next, receiver, None);
+        Ok(())
+    }
+
+    pub(crate) fn has_staged_add(&self, session: &str, receiver: &str) -> io::Result<bool> {
+        // A durable rollback refreshes the live Sender index before releasing the writer.
+        let _writer = registration_writer()?;
+        Ok(Self::read_file(&self.path)?.matches_staged_add(session, receiver))
+    }
+
     pub(super) fn stage_add_sender(
         &self,
         reference: &PairingReference<'_>,
@@ -48,6 +94,22 @@ impl RegistrationStore {
 }
 
 impl Registration {
+    fn matches_staged_add(&self, session: &str, receiver: &str) -> bool {
+        self.enrollment.is_none()
+            && self
+                .provisional_pairing
+                .as_ref()
+                .is_some_and(|pairing| pairing.belongs_to(session, receiver))
+    }
+
+    pub(super) fn discard_staged_add(&mut self, session: &str, receiver: &str) -> bool {
+        let matches = self.matches_staged_add(session, receiver);
+        if matches {
+            self.provisional_pairing = None;
+        }
+        matches
+    }
+
     fn validate_add_sender(&self, pairing: &ProvisionalPairing) -> io::Result<()> {
         if self.receiver_id.as_ref() != Some(&pairing.receiver_id)
             || self.protected_receiver_token.is_none()
@@ -72,9 +134,7 @@ impl Registration {
         let pairing = self
             .provisional_pairing
             .take()
-            .filter(|pairing| {
-                pairing.session_id == session_id && pairing.receiver_id == receiver_id
-            })
+            .filter(|pairing| pairing.belongs_to(session_id, receiver_id))
             .ok_or(io::ErrorKind::NotFound)?;
         if !completed {
             return Ok((None, None));
@@ -98,5 +158,11 @@ impl Registration {
             },
         );
         Ok((Some(pairing.pairing_id), replaced))
+    }
+}
+
+impl ProvisionalPairing {
+    fn belongs_to(&self, session: &str, receiver: &str) -> bool {
+        self.session_id == session && self.receiver_id == receiver
     }
 }

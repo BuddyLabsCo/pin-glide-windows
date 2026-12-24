@@ -129,7 +129,7 @@ jobs:
       - name: Link Debug Windows application
         run: node scripts/quality/check.mjs build
       - name: Test Receiver Core
-        run: cargo test --locked -p receiver-core
+        run: cargo test --locked -p receiver-core --features test-support
       - name: Test Windows and both Service transport modes
         run: node scripts/quality/check.mjs service
       - name: Link Release Windows application

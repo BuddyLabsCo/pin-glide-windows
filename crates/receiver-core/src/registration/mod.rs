@@ -18,6 +18,8 @@ use crate::{
 };
 
 mod add_sender;
+#[cfg(feature = "test-support")]
+pub use add_sender::AddSenderCheckpoint;
 mod diagnostics;
 pub use diagnostics::DeliveryRejection;
 pub(crate) use diagnostics::ExtractionFailure;
@@ -51,6 +53,8 @@ pub struct RegistrationStore {
     pub(crate) before_model_authority: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) before_reconcile: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(feature = "test-support")]
+    before_add_sender: Option<add_sender::AddSenderHook>,
     #[cfg(test)]
     pub(crate) before_repair_persist: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -164,6 +168,8 @@ impl RegistrationStore {
             before_model_authority: None,
             #[cfg(any(test, feature = "test-support"))]
             before_reconcile: None,
+            #[cfg(feature = "test-support")]
+            before_add_sender: None,
             #[cfg(test)]
             before_repair_persist: None,
             #[cfg(test)]

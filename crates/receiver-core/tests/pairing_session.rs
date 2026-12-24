@@ -225,6 +225,13 @@ fn send_state(events: &mut Socket, session: &Value) {
     );
 }
 
+async fn confirmation_failure(claim: ClaimedPairing) -> Option<PairingOutcome> {
+    claim
+        .confirm(std::future::pending::<()>(), |_| {})
+        .await
+        .err()
+}
+
 fn start(directory: &tempfile::TempDir) -> Core {
     Core::start(unclaimed_storage(directory), true, || {}).unwrap()
 }

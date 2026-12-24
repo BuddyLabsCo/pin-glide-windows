@@ -143,13 +143,19 @@ pub struct PairingOperation {
 
 impl PairingOperation {
     pub fn progress(&self) -> PairingProgress {
+        let status = self.observer.as_ref().map(PairingObserver::status);
         let progress = self.progress.borrow().clone();
         if let Some(observer) = &self.observer {
-            match observer.status() {
+            match status.flatten() {
                 None if matches!(
                     progress,
                     PairingProgress::Completed { .. } | PairingProgress::RecoveryConnected
                 ) =>
+                {
+                    return progress;
+                }
+                None if self.intent == PairingStart::AddSender
+                    && progress == PairingProgress::Confirming =>
                 {
                     return progress;
                 }
@@ -209,7 +215,12 @@ impl PairingOperation {
 
     #[doc(hidden)]
     pub fn shutdown(self) {
-        self.worker.stop();
+        if self.intent == PairingStart::AddSender {
+            // Core still owns the worker while it retires any staged key.
+            self.cancel();
+        } else {
+            self.worker.stop();
+        }
     }
 }
 

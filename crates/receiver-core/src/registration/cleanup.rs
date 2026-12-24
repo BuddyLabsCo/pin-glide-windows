@@ -11,30 +11,14 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     ProtectedPairing, ReceiverCredential, Registration, RegistrationStore, pending_add,
     registration_writer, remove_file_if_present, replace_json,
 };
 use crate::storage::stage_json;
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub enum Cleanup {
-    PairingRemoved {
-        receiver_id: String,
-        pairing_id: String,
-        sender_id: String,
-    },
-    Revoked {
-        receiver_id: String,
-    },
-    CredentialRejected {
-        receiver_id: String,
-        protected_token: Vec<u8>,
-    },
-}
+mod event;
+pub use event::Cleanup;
 
 pub(crate) enum SnapshotUpdate {
     Applied,
@@ -72,6 +56,13 @@ impl Cleanup {
     }
 
     pub(super) fn apply(&self, registration: &mut Registration) -> bool {
+        if let Self::AddSenderRollback {
+            session_id,
+            receiver_id,
+        } = self
+        {
+            return registration.discard_staged_add(session_id, receiver_id);
+        }
         let discard_enrollment = registration
             .enrollment
             .as_ref()
@@ -460,6 +451,11 @@ impl RegistrationStore {
         if changed {
             self.normalize_for_write(&mut registration)?;
             replace_json(&self.path, &registration)?;
+        }
+        for event in &durable {
+            if let Cleanup::AddSenderRollback { receiver_id, .. } = event {
+                self.refresh_pairing_watch(&registration, receiver_id, None);
+            }
         }
         if Self::read_file(&self.enrollment_path())?.enrollment_invalidated_by(&durable) {
             remove_file_if_present(&self.enrollment_path())?;

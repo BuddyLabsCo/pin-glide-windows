@@ -24,8 +24,9 @@ mod session;
 mod websocket;
 
 pub use crate::process::PairingAttempt;
+pub(crate) use confirmation::Confirmation;
 pub use redemption::Redemption;
-pub use session::{ClaimedPairing, PairingHandoff, PairingTarget};
+pub use session::{ClaimedPairing, PairingTarget};
 pub use websocket::SubscriptionError;
 
 #[cfg(feature = "test-support")]

@@ -4,6 +4,7 @@ use std::{
 };
 
 use crate::{
+    PairingStatus,
     pairing::{EnrollmentAction, EnrollmentEvent, EnrollmentMode},
     registration::{Enrollment, RegistrationStore},
     service::{
@@ -208,6 +209,7 @@ async fn connect_and_promote(
     // Startup must not open a separate socket between promotion and adoption.
     let (_, wake) = attempt
         .promote_deferred(
+            PairingStatus::Registering,
             || finish(store, &pending.operation_id, true, mode),
             |pairing_id| updates.committed(pairing_id.as_deref()),
         )

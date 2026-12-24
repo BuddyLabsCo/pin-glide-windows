@@ -100,9 +100,18 @@ within 500 lines.
   the saved R and Delivery backoff. A terminal pairing state determines
   the outcome when followed by Close `1008`.
   In `add_sender`, save the new key provisionally before confirmation and
-  promote it on `completed` on the existing Receiver. Keep the delivery
-  worker and its connection running during this operation. Admit Add Sender
-  once recovery reconciliation has cleared the pending state.
+  promote it on `completed` with both confirmations on the existing
+  Receiver. Core owns promotion, rollback, session cancellation and the
+  pending-add guard, which also rolls back a staged key if the confirmation
+  future is dropped. Retire a failed attempt's provisional key and held
+  traffic before publishing its terminal result, including supersession.
+  If rollback cannot write the registration, record a session-scoped cleanup
+  intent and retry independently of the remote cancellation response.
+  Shutdown reports cancellation and leaves journaled rollback for restart.
+  Keep the delivery worker, Inbox and connection running throughout. Windows
+  starts the operation, displays its QR and outcome, and edits the committed
+  Sender name. Admit Add Sender once recovery reconciliation has cleared the
+  pending state.
   In `recover_receiver`, the Service binds the Sender's fresh approval to the
   existing Receiver and session. The Receiver reports the active Pairing IDs
   whose local keys it can read. Both reports are required before redeeming with
@@ -336,7 +345,7 @@ for its invocation and the packaged Receiver's interactive first-use test.
 | `node scripts/quality/check.mjs dependencies` | Workspace dependency direction |
 | `node scripts/quality/check.mjs lint` | Windows x64 MSVC Clippy with warnings denied |
 | `node scripts/quality/check.mjs core` | Standalone Core compilation and Clippy |
-| `cargo test --locked -p receiver-core` | Core tests, including a temporary directory and substitute protection |
+| `cargo test --locked -p receiver-core --features test-support` | Core tests, including staged Add Sender races, temporary storage, and substitute protection |
 | `node scripts/quality/check.mjs build` | Windows x64 MSVC Debug link |
 | `node scripts/quality/check.mjs release` | Windows x64 MSVC Release link |
 | `node scripts/quality/check.mjs advisories` | RustSec advisories |

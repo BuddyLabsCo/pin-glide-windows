@@ -1,3 +1,5 @@
+#[path = "pairing_operation/add_sender.rs"]
+mod add_sender;
 #[path = "pairing_operation/delivery.rs"]
 mod delivery;
 #[path = "support/pairing_peer.rs"]

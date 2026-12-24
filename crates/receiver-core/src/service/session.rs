@@ -15,21 +15,13 @@ use super::{
 use crate::{
     Core, PairingObserver, PairingStatus,
     pairing::{PairingMaterial, PairingOutcome, pairing_lifetime},
-    registration::{
-        Enrollment, ReceiverCredential, RegistrationStore, pending_add::AddSenderGuard,
-    },
+    registration::{Enrollment, ReceiverCredential, RegistrationStore},
 };
 
 pub enum PairingTarget<'a> {
     NewReceiver,
     RecoverReceiver,
     AddSender(&'a ReceiverCredential),
-}
-
-pub struct PairingHandoff {
-    pub session: PairingSession,
-    pub attempt: PairingAttempt,
-    pub pending_add: Option<AddSenderGuard>,
 }
 
 pub struct ClaimedPairing {
@@ -208,37 +200,6 @@ impl ClaimedPairing {
                 _ = sleep_until(deadline) => PairingOutcome::Expired,
             }
         }
-    }
-
-    pub(super) fn finish(
-        mut self,
-        outcome: PairingOutcome,
-        pending_add: Option<AddSenderGuard>,
-    ) -> (PairingHandoff, PairingOutcome) {
-        self.session.cancel_on_drop = None;
-        let status = match outcome {
-            PairingOutcome::KeyConfirmed(_) if Instant::now() >= self.deadline => {
-                PairingStatus::Finished(PairingOutcome::Expired)
-            }
-            PairingOutcome::KeyConfirmed(state) if state == self.session.milestone() => {
-                PairingStatus::Registering
-            }
-            PairingOutcome::KeyConfirmed(_) => PairingStatus::Finished(PairingOutcome::Failed),
-            other => PairingStatus::Finished(other),
-        };
-        let outcome = match self.attempt.observer.publish(status, None) {
-            Some(PairingStatus::Registering) => outcome,
-            Some(PairingStatus::Finished(result)) => result,
-            _ => PairingOutcome::Canceled,
-        };
-        (
-            PairingHandoff {
-                session: self.session,
-                attempt: self.attempt,
-                pending_add,
-            },
-            outcome,
-        )
     }
 }
 
