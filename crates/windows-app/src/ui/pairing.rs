@@ -16,7 +16,9 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, PlatformError, Rgb8Pixel, SharedPixelBuffer,
 };
 
+mod recovery;
 mod retirement;
+pub(super) use recovery::main_action;
 #[cfg(test)]
 mod tests;
 
@@ -37,7 +39,12 @@ pub(super) fn open(chinese: bool) -> Result<(), PlatformError> {
 }
 
 pub(crate) fn resume_pairing() -> Result<(), PlatformError> {
-    create_view(platform::chinese(), Rc::new(start_operation), false, false)?;
+    create_view(
+        platform::chinese(),
+        Rc::new(start_operation),
+        false,
+        PairingStart::ResumePending,
+    )?;
     refresh_progress();
     Ok(())
 }
@@ -49,7 +56,7 @@ pub fn open_pairing(
     if reopen()? {
         return Ok(PAIRING.with_borrow(|pairing| pairing.as_ref().unwrap().window.clone_strong()));
     }
-    create_view(chinese, Rc::new(start), true, false)
+    create_view(chinese, Rc::new(start), true, PairingStart::ResumePending)
 }
 
 pub fn visible_pairing() -> Option<PairingWindow> {
@@ -60,11 +67,23 @@ pub fn visible_pairing() -> Option<PairingWindow> {
     })
 }
 
-pub(super) fn enrolling() -> bool {
+fn active_enrollment() -> Option<PairingStart> {
     PAIRING.with_borrow(|view| {
-        view.as_ref().is_some_and(|view| {
-            !view.window.get_adding_device()
-                && !matches!(view.operation.current(), PairingProgress::Completed { .. })
+        let view = view.as_ref()?;
+        if view.window.get_adding_device()
+            || matches!(
+                view.operation.current(),
+                PairingProgress::Completed { .. }
+                    | PairingProgress::RecoveryConnected
+                    | PairingProgress::Finished(_)
+            )
+        {
+            return None;
+        }
+        Some(if view.window.get_recovering_receiver() {
+            PairingStart::RecoverReceiver
+        } else {
+            PairingStart::ResumePending
         })
     })
 }
@@ -72,35 +91,41 @@ pub(super) fn enrolling() -> bool {
 pub(super) fn open_from_main(
     chinese: bool,
     start: StartPairing,
-    adding: bool,
+    phase: PairingStart,
 ) -> Result<PairingWindow, PlatformError> {
     let resumable = PAIRING.with_borrow_mut(|view| {
         view.as_mut().is_some_and(|view| {
             view.render();
-            view.window.get_adding_device() == adding && !view.named
+            view.window.get_adding_device() == matches!(phase, PairingStart::AddSender)
+                && view.window.get_recovering_receiver()
+                    == matches!(phase, PairingStart::RecoverReceiver)
+                && !view.named
         })
     });
     if resumable && reopen()? {
         return Ok(PAIRING.with_borrow(|view| view.as_ref().unwrap().window.clone_strong()));
     }
-    create_view(chinese, start, true, adding)
+    create_view(chinese, start, true, phase)
 }
 
 fn create_view(
     chinese: bool,
     start: StartPairing,
     visible: bool,
-    adding_device: bool,
+    phase: PairingStart,
 ) -> Result<PairingWindow, PlatformError> {
     let window = PairingWindow::new()?;
     window.set_chinese(chinese);
+    let adding_device = matches!(phase, PairingStart::AddSender);
     window.set_adding_device(adding_device);
+    window.set_recovering_receiver(matches!(phase, PairingStart::RecoverReceiver));
     window.set_motion_enabled(platform::animations_enabled());
     window.set_stage(PairingStage::Preparing);
     window
         .window()
         .on_close_requested(|| CloseRequestResponse::HideWindow);
     window.on_refresh(refresh);
+    window.on_register_new_receiver(recovery::register_new_receiver);
     window.on_back(back);
     window.on_finish_naming(finish_naming);
     let weak = window.as_weak();
@@ -124,14 +149,16 @@ fn create_view(
     } else {
         super::REGISTERED.take()
     };
-    let operation = resumed.unwrap_or_else(|| {
-        let phase = if adding_device {
-            PairingStart::AddSender
-        } else {
-            PairingStart::ResumePending
-        };
-        start(super::notify_progress, phase)
-    });
+    if resumed
+        .as_ref()
+        .is_some_and(|operation| operation.recovering_receiver)
+    {
+        window.set_recovering_receiver(true);
+    }
+    if matches!(phase, PairingStart::RecoverReceiver | PairingStart::Fresh) {
+        recovery::retire_previous();
+    }
+    let operation = resumed.unwrap_or_else(|| start(super::notify_progress, phase));
     let previous = PAIRING.with_borrow_mut(|pairing| {
         let mut view = View {
             window: window.clone_strong(),
@@ -252,6 +279,7 @@ pub(crate) fn refresh_progress() {
             {
                 super::replace_registered(None);
             }
+            recovery::return_to_main(view);
         }
     });
     super::refresh_delivery_ui();
@@ -275,6 +303,8 @@ fn refresh() {
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {
             let phase = if view.window.get_adding_device() {
                 PairingStart::AddSender
+            } else if view.window.get_recovering_receiver() {
+                PairingStart::RecoverReceiver
             } else {
                 PairingStart::Fresh
             };
@@ -415,10 +445,13 @@ impl View {
             PairingProgress::Confirming => PairingStage::Confirming,
             PairingProgress::CredentialReady => PairingStage::CredentialReady,
             PairingProgress::Checking => PairingStage::Checking,
-            PairingProgress::Connecting => PairingStage::Connecting,
+            PairingProgress::Connecting | PairingProgress::RecoveryConnected => {
+                PairingStage::Connecting
+            }
             PairingProgress::Completed { .. } => PairingStage::Completed,
             PairingProgress::Finished(outcome) => match outcome {
                 PairingOutcome::CreateFailed => PairingStage::CreateFailed,
+                PairingOutcome::RecoveryUnavailable => PairingStage::RecoveryUnavailable,
                 PairingOutcome::Failed | PairingOutcome::Superseded => PairingStage::Failed,
                 PairingOutcome::Expired => PairingStage::Expired,
                 PairingOutcome::Canceled => PairingStage::Canceled,

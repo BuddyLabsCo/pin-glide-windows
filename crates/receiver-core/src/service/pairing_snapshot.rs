@@ -12,7 +12,7 @@ pub(super) struct Snapshot {
 }
 
 pub struct Claim {
-    pub pairing_id: String,
+    pub pairing_id: Option<String>,
     pub sender_id: String,
 }
 
@@ -39,15 +39,16 @@ impl Snapshot {
             && !self.receiver_confirmed
     }
 
-    pub fn validated(self, session_id: &str, receiver_id: &str) -> Option<Self> {
+    pub fn validated(self, session_id: &str, receiver_id: &str, recovering: bool) -> Option<Self> {
         if self.session_id != session_id
             || self.receiver_id != receiver_id
+            || (recovering && self.pairing_id.is_some())
             || self.pairing_id.as_deref() == Some("")
             || self.sender_id.as_deref() == Some("")
         {
             return None;
         }
-        let has_claim = self.pairing_id.is_some() && self.sender_id.is_some();
+        let has_claim = (recovering || self.pairing_id.is_some()) && self.sender_id.is_some();
         let valid = match self.state {
             SessionState::AwaitingAuthorization => self.awaiting_authorization(),
             SessionState::AwaitingConfirmation => has_claim,
@@ -75,7 +76,7 @@ impl Snapshot {
 
     pub fn into_claim(self) -> Option<Claim> {
         Some(Claim {
-            pairing_id: self.pairing_id?,
+            pairing_id: self.pairing_id,
             sender_id: self.sender_id?,
         })
     }
@@ -83,7 +84,7 @@ impl Snapshot {
     pub fn matches_claim(&self, claim: &Claim) -> bool {
         self.pairing_id
             .as_ref()
-            .is_none_or(|id| id == &claim.pairing_id)
+            .is_none_or(|id| Some(id) == claim.pairing_id.as_ref())
             && self
                 .sender_id
                 .as_ref()

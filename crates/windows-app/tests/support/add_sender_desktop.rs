@@ -46,7 +46,7 @@ fn add_sender_uses_live_windows_and_preserves_receiver_state() {
     select_backend();
     slint::spawn_local(async move {
         match mode.as_str() {
-            "replace" => re_enroll().await,
+            "replace" => recovery_frames::re_enroll().await,
             "scroll" => scroll(),
             _ => add_sender(&mode).await,
         }
@@ -230,77 +230,6 @@ async fn verify_hidden_name(window: &PairingWindow, main: &windows_app::MainWind
     ui::open();
     assert!(main.window().is_visible());
     assert_eq!(names(), ["未命名设备", "未命名设备-2"]);
-}
-
-async fn re_enroll() {
-    set_animation_preference_override(Some(false));
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("registration.json");
-    fs::write(
-        &path,
-        registration(Some(vec![1]), &[("原有设备", "original")]).to_string(),
-    )
-    .unwrap();
-    let (listener, service) = listen();
-    let (scan, qr) = mpsc::channel::<Value>();
-    let (second_scan, second_qr) = mpsc::channel::<Value>();
-    let (prepared, capture_done) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let tls = acceptor();
-        capture_done.recv_timeout(Duration::from_secs(8)).unwrap();
-        recovery_frames::issue_replacement(&tls, &listener, "new-receiver", 272, &qr);
-        let mut delivery = accept_delivery(accept(&tls, &listener));
-        recovery_frames::issue_replacement(&tls, &listener, "replacement", 30, &second_qr);
-        recovery_frames::reject_first_upgrade(accept(&tls, &listener));
-        assert_peer_left(&mut delivery);
-    });
-    let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
-        .unwrap()
-        .unwrap();
-    wait_for(
-        || ui::delivery_status() == DeliveryStatus::MissingCredential,
-        "unreadable R in tray",
-    )
-    .await;
-    recovery_frames::verify_pair_button(main.window());
-    click(main.window(), 200.0, 188.0);
-    let window = ui::visible_pairing().unwrap();
-    assert!(!window.get_adding_device());
-    assert!(!main.window().is_visible());
-    assert_eq!(window.get_stage(), PairingStage::Preparing);
-    recovery_frames::verify_preparation(&window);
-    prepared.send(()).unwrap();
-    recovery_frames::capture_waiting(&window).await;
-    let pixels = qr_pixels(&window);
-    let width = pixels.len().isqrt();
-    scan.send(decode_pixels(width, width, &pixels)).unwrap();
-    stage(&window, PairingStage::Completed).await;
-    wait_for(
-        || ui::delivery_status() == DeliveryStatus::Ready,
-        "tray follows re-enrolled Receiver",
-    )
-    .await;
-    window.invoke_finish_naming();
-    assert!(main.window().is_visible());
-    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    stored["protected_receiver_token"] = json!([1]);
-    fs::write(&path, stored.to_string()).unwrap();
-    click(main.window(), 200.0, 188.0);
-    let replacement = ui::visible_pairing().expect("Main opened first pairing for unreadable R");
-    assert!(!replacement.get_adding_device());
-    stage(&replacement, PairingStage::Waiting).await;
-    let pixels = qr_pixels(&replacement);
-    let width = pixels.len().isqrt();
-    second_scan
-        .send(decode_pixels(width, width, &pixels))
-        .unwrap();
-    stage(&replacement, PairingStage::Failed).await;
-    assert!(replacement.get_qr().to_rgb8().is_none());
-    assert_eq!(fs::read_to_string(&path).unwrap(), stored.to_string());
-    assert!(!path.with_extension("pending.json").exists());
-    evidence(replacement.window(), "replacement-upgrade-failed");
-    ui::close();
-    server.join().unwrap();
 }
 
 fn scroll() {

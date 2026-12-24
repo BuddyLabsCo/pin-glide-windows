@@ -196,7 +196,7 @@ fn refuses_unreadable_and_newer_registration_files_without_overwriting_them() {
     let store = RegistrationStore::from_storage(storage(&directory));
     for content in [
         "broken JSON",
-        r#"{"version":6,"active_pairings":{}}"#,
+        r#"{"version":7,"active_pairings":{}}"#,
         r#"{"version":2,"active_pairings":{"unknown":{"protected_key":"invalid"}}}"#,
     ] {
         fs::write(&path, content).unwrap();
@@ -206,7 +206,7 @@ fn refuses_unreadable_and_newer_registration_files_without_overwriting_them() {
             Err(SenderNameError::Storage)
         );
         let result = store.commit_provisional(&reference("session"), &[42; 32], false);
-        assert_eq!(result.is_err(), content.contains(r#""version":6"#));
+        assert_eq!(result.is_err(), content.contains(r#""version":7"#));
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
 }
@@ -217,7 +217,7 @@ fn unknown_pending_and_cleanup_formats_survive_registration_edits() {
     let store = RegistrationStore::from_storage(storage(&directory));
     let pending = store.path().with_extension("pending.json");
     let journal = store.path().with_extension("cleanup.json");
-    let future = r#"{"version":6,"active_pairings":{}}"#;
+    let future = r#"{"version":7,"active_pairings":{}}"#;
     fs::write(&pending, future).unwrap();
     assert!(
         store
@@ -364,7 +364,7 @@ fn restart_applies_and_retires_saved_cleanup_without_a_delivery_connection() {
         saved["active_pairings"],
         json!({"kept":previous["active_pairings"]["kept"]})
     );
-    assert_eq!(saved["version"], 5);
+    assert_eq!(saved["version"], 6);
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn verify_migration(version: u32) {
         .rename_sender("active-pairing", &unchanged_name)
         .unwrap();
     let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(current["version"], 5);
+    assert_eq!(current["version"], 6);
     for field in ["receiver_id", "protected_receiver_token"] {
         assert_eq!(current[field], legacy[field]);
     }

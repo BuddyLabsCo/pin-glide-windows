@@ -15,6 +15,7 @@ pub enum SessionState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingOutcome {
     CreateFailed,
+    RecoveryUnavailable,
     Failed,
     Expired,
     Canceled,

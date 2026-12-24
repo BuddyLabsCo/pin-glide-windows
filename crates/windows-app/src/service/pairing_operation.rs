@@ -33,6 +33,7 @@ pub enum PairingProgress {
     Checking,
     Connecting,
     Completed { pairing_id: String },
+    RecoveryConnected,
     Finished(PairingOutcome),
 }
 
@@ -49,12 +50,15 @@ pub struct PairingOperation {
     worker: Option<Worker>,
     inbox: Arc<Mutex<Inbox>>,
     store: Option<RegistrationStore>,
+    #[cfg(windows)]
+    pub(crate) recovering_receiver: bool,
 }
 
 #[derive(Clone, Copy)]
 pub enum PairingStart {
     ResumePending,
     Fresh,
+    RecoverReceiver,
     Registered,
     AddSender,
 }
@@ -258,6 +262,14 @@ impl PairingOperation {
         self.worker
             .as_ref()
             .is_none_or(|(_, worker)| worker.is_finished())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn retire_credential(mut self) {
+        worker::shutdown(self.worker.take(), self.store.as_ref());
+        if let Ok(mut inbox) = self.inbox.lock() {
+            inbox.revoke();
+        }
     }
 
     pub fn shutdown(mut self) {

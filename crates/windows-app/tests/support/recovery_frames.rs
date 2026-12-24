@@ -1,4 +1,6 @@
-use std::{io::BufReader, net::TcpListener, sync::mpsc, time::Duration};
+use std::{fs, io::BufReader, net::TcpListener, sync::mpsc, thread, time::Duration};
+
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
 use i_slint_core::animations::{Instant as AnimationTime, current_tick, update_animations};
 use serde_json::{Value, json};
@@ -6,12 +8,14 @@ use slint::{
     ComponentHandle, LogicalPosition, Window,
     platform::{Key, PointerEventButton, WindowEvent},
 };
-use windows_app::{PairingStage, PairingWindow, set_animation_preference_override, ui};
+use windows_app::{
+    PairingStage, PairingWindow, service::DeliveryStatus, set_animation_preference_override, ui,
+};
 
-use super::{evidence, pixel, region, stage};
+use super::{click, evidence, pixel, qr_pixels, region, registration, stage, wait_for};
 use crate::{assert_redeem, fixture::*};
 
-pub(super) fn verify_pair_button(window: &Window) {
+fn verify_pair_button(window: &Window) {
     let center = LogicalPosition::new(200.0, 188.0);
     let outside = LogicalPosition::new(200.0, 236.0);
     let sample = || pixel(&window.take_snapshot().unwrap(), 52, 180);
@@ -49,7 +53,7 @@ pub(super) fn verify_pair_button(window: &Window) {
     panic!("the keyboard did not focus Pair a new device");
 }
 
-pub(super) fn verify_preparation(window: &PairingWindow) {
+fn verify_preparation(window: &PairingWindow) {
     evidence(window.window(), "pair-preparing");
     set_animation_preference_override(Some(true));
     ui::update_motion();
@@ -68,13 +72,41 @@ pub(super) fn verify_preparation(window: &PairingWindow) {
     ui::update_motion();
 }
 
-pub(super) async fn capture_waiting(window: &PairingWindow) {
+async fn capture_waiting(window: &PairingWindow) {
     stage(window, PairingStage::Waiting).await;
     assert_eq!(window.get_remaining(), "04:32");
     evidence(window.window(), "pair-waiting-live");
 }
 
-pub(super) fn issue_replacement(
+fn read_creation(connection: Connection, expected: Value) -> BufReader<Connection> {
+    let mut request = BufReader::new(connection);
+    let (line, headers, body) = read_request_parts(&mut request);
+    assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    assert!(
+        !headers
+            .iter()
+            .any(|header| header.to_ascii_lowercase().starts_with("authorization:"))
+    );
+    request
+}
+
+fn reject_recovery_creation(connection: Connection) {
+    let mut request = read_creation(
+        connection,
+        json!({"mode":"recover_receiver","receiverId":"receiver-1"}),
+    );
+    write_response(
+        request.get_mut(),
+        "404 Not Found",
+        &json!({
+            "code":"resource_not_found","status":404,"requestId":"fixture",
+            "type":"about:blank","title":"Not found","detail":"Receiver cannot be recovered"
+        }),
+    );
+}
+
+fn issue_replacement(
     tls: &native_tls::TlsAcceptor,
     listener: &TcpListener,
     session: &str,
@@ -82,7 +114,15 @@ pub(super) fn issue_replacement(
     scan: &mpsc::Receiver<Value>,
 ) {
     let initial = snapshot(session, "awaiting_authorization", lifetime);
-    accept_creation(accept(tls, listener), &initial);
+    let mut request = read_creation(accept(tls, listener), json!({"mode":"new_receiver"}));
+    write_response(
+        request.get_mut(),
+        "201 Created",
+        &json!({
+            "session":initial,"pairingToken":TOKEN,"pairingTokenExpiresAt":initial["expiresAt"]
+        }),
+    );
+    drop(request);
     let mut events = accept_events(accept(tls, listener), session);
     send_state(&mut events, &initial);
     let qr = scan.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -100,7 +140,7 @@ pub(super) fn issue_replacement(
     );
 }
 
-pub(super) fn reject_first_upgrade(connection: Connection) {
+fn reject_first_upgrade(connection: Connection) {
     let mut connection = BufReader::new(connection);
     let (request, headers, _) = read_request_parts(&mut connection);
     assert_eq!(request, "GET /v2/receiver/events HTTP/1.1\r\n");
@@ -114,4 +154,226 @@ pub(super) fn reject_first_upgrade(connection: Connection) {
         "401 Unauthorized",
         &json!({"code":"credential_invalid"}),
     );
+}
+
+pub(super) async fn re_enroll() {
+    set_animation_preference_override(Some(false));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("registration.json");
+    fs::write(
+        &path,
+        registration(Some(vec![1]), &[("原有设备", "original")]).to_string(),
+    )
+    .unwrap();
+    let (listener, service) = listen();
+    let (scan, qr) = mpsc::channel::<Value>();
+    let (second_scan, second_qr) = mpsc::channel::<Value>();
+    let (prepared, capture_done) = mpsc::channel();
+    let (deny, denied) = mpsc::channel();
+    let (stalled, upgrade_waiting) = mpsc::channel();
+    let (resume, finish_upgrade) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let tls = acceptor();
+        capture_done.recv_timeout(Duration::from_secs(8)).unwrap();
+        reject_recovery_creation(accept(&tls, &listener));
+        issue_replacement(&tls, &listener, "new-receiver", 272, &qr);
+        let mut delivery = accept_delivery(accept(&tls, &listener));
+        cancel_unapproved_recovery(&tls, &listener, denied);
+        issue_replacement(&tls, &listener, "replacement", 30, &second_qr);
+        let upgrade = accept(&tls, &listener);
+        stalled.send(()).unwrap();
+        finish_upgrade.recv_timeout(Duration::from_secs(8)).unwrap();
+        reject_first_upgrade(upgrade);
+        assert_peer_left(&mut delivery);
+    });
+    let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
+        .unwrap()
+        .unwrap();
+    wait_for(
+        || ui::delivery_status() == DeliveryStatus::MissingCredential,
+        "unreadable R in tray",
+    )
+    .await;
+    verify_recovery_terminal_buttons();
+    verify_pair_button(main.window());
+    click(main.window(), 200.0, 188.0);
+    let window = ui::visible_pairing().unwrap();
+    assert!(!window.get_adding_device());
+    assert!(!main.window().is_visible());
+    assert_eq!(window.get_stage(), PairingStage::Preparing);
+    verify_preparation(&window);
+    prepared.send(()).unwrap();
+    stage(&window, PairingStage::RecoveryUnavailable).await;
+    let window = choose_new_registration(&window, (220.0, 333.0));
+    capture_waiting(&window).await;
+    let pixels = qr_pixels(&window);
+    let width = pixels.len().isqrt();
+    scan.send(decode_pixels(width, width, &pixels)).unwrap();
+    stage(&window, PairingStage::Completed).await;
+    wait_for(
+        || ui::delivery_status() == DeliveryStatus::Ready,
+        "tray follows re-enrolled Receiver",
+    )
+    .await;
+    window.invoke_finish_naming();
+    assert!(main.window().is_visible());
+    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stored["protected_receiver_token"] = json!([1]);
+    fs::write(&path, stored.to_string()).unwrap();
+    click(main.window(), 200.0, 188.0);
+    let recovery = ui::visible_pairing().expect("Main opened recovery for unreadable R");
+    let replacement = register_after_canceled_approval(recovery, deny).await;
+    assert!(!replacement.get_adding_device());
+    stage(&replacement, PairingStage::Waiting).await;
+    let pixels = qr_pixels(&replacement);
+    let width = pixels.len().isqrt();
+    second_scan
+        .send(decode_pixels(width, width, &pixels))
+        .unwrap();
+    stage(&replacement, PairingStage::Connecting).await;
+    wait_for(
+        || upgrade_waiting.try_recv().is_ok(),
+        "replacement R reached its first upgrade",
+    )
+    .await;
+    reopen_pending_replacement(&main, &replacement, &path.with_extension("pending.json")).await;
+    resume.send(()).unwrap();
+    stage(&replacement, PairingStage::Failed).await;
+    assert!(replacement.get_qr().to_rgb8().is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), stored.to_string());
+    assert!(!path.with_extension("pending.json").exists());
+    evidence(replacement.window(), "replacement-upgrade-failed");
+    ui::close();
+    server.join().unwrap();
+}
+
+fn cancel_unapproved_recovery(
+    tls: &native_tls::TlsAcceptor,
+    listener: &TcpListener,
+    denied: mpsc::Receiver<()>,
+) {
+    let mut request = read_creation(
+        accept(tls, listener),
+        json!({"mode":"recover_receiver","receiverId":"receiver-1"}),
+    );
+    let mut session = snapshot("no-approver", "awaiting_authorization", 30);
+    session["mode"] = json!("recover_receiver");
+    write_response(
+        request.get_mut(),
+        "201 Created",
+        &json!({
+            "session":session,"pairingToken":TOKEN,"pairingTokenExpiresAt":session["expiresAt"]
+        }),
+    );
+    drop(request);
+    let mut events = accept_events(accept(tls, listener), "no-approver");
+    send_state(&mut events, &session);
+    denied.recv_timeout(Duration::from_secs(8)).unwrap();
+    session["state"] = json!("canceled");
+    send_state(&mut events, &session);
+    events
+        .close(Some(CloseFrame {
+            code: CloseCode::Policy,
+            reason: "pairing_session_closed".into(),
+        }))
+        .unwrap();
+}
+
+async fn register_after_canceled_approval(
+    recovery: PairingWindow,
+    deny: mpsc::Sender<()>,
+) -> PairingWindow {
+    stage(&recovery, PairingStage::Waiting).await;
+    deny.send(()).unwrap();
+    stage(&recovery, PairingStage::Canceled).await;
+    choose_new_registration(&recovery, (370.0, 40.0))
+}
+
+fn choose_new_registration(recovery: &PairingWindow, (x, y): (f32, f32)) -> PairingWindow {
+    assert!(recovery.get_recovering_receiver());
+    click(recovery.window(), x, y);
+    let pairing = ui::visible_pairing().unwrap();
+    assert!(!pairing.get_recovering_receiver());
+    pairing
+}
+
+async fn reopen_pending_replacement(
+    main: &windows_app::MainWindow,
+    replacement: &PairingWindow,
+    pending: &std::path::Path,
+) {
+    let staged = fs::read(pending).unwrap();
+    ui::open_settings();
+    assert!(ui::settings_visible());
+    assert!(!replacement.window().is_visible());
+    wait_for(
+        || crate::main_capture::fixture_window(420, 392).is_some(),
+        "the native Settings window appeared",
+    )
+    .await;
+    click_settings_back();
+    wait_for(
+        || main.window().is_visible(),
+        "Settings Back returned to Main",
+    )
+    .await;
+    main.invoke_open_pairing();
+    assert!(
+        replacement.window().is_visible(),
+        "Main reopened the original replacement window"
+    );
+    assert_eq!(replacement.get_stage(), PairingStage::Connecting);
+    assert_eq!(fs::read(pending).unwrap(), staged);
+}
+
+fn click_settings_back() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+    let window = crate::main_capture::fixture_window(420, 392).expect("visible Settings window");
+    // SAFETY: the handle belongs to this fixture's visible Settings window.
+    unsafe {
+        let point = (36 * crate::window_size::logical_dpi(window) / 96) as isize;
+        let position = point | (point << 16);
+        assert_ne!(PostMessageW(window, WM_MOUSEMOVE, 0, position), 0);
+        assert_ne!(PostMessageW(window, WM_LBUTTONDOWN, 1, position), 0);
+        assert_ne!(PostMessageW(window, WM_LBUTTONUP, 0, position), 0);
+    }
+}
+
+fn verify_recovery_terminal_buttons() {
+    use std::{cell::Cell, rc::Rc};
+
+    let window = PairingWindow::new().unwrap();
+    window.set_chinese(true);
+    window.show().unwrap();
+    let action = Rc::new(Cell::new(None));
+    let record = action.clone();
+    window.on_refresh(move || record.set(Some("refresh")));
+    let record = action.clone();
+    window.on_register_new_receiver(move || record.set(Some("register")));
+
+    for terminal in [
+        PairingStage::Failed,
+        PairingStage::Expired,
+        PairingStage::Canceled,
+    ] {
+        window.set_stage(terminal);
+        window.set_recovering_receiver(false);
+        let reference = window.window().take_snapshot().unwrap();
+        window.set_recovering_receiver(true);
+        let recovery = window.window().take_snapshot().unwrap();
+        assert!(
+            region(&reference, 0, 65, 440, 495) == region(&recovery, 0, 65, 440, 495),
+            "recovery uses the regular retry layout for {terminal:?}"
+        );
+        assert!(pixel(&recovery, 170, 333) == pixel(&recovery, 270, 333));
+        assert!(pixel(&recovery, 170, 333) != pixel(&recovery, 150, 333));
+        click(window.window(), 220.0, 333.0);
+        assert_eq!(action.take(), Some("refresh"));
+        click(window.window(), 370.0, 40.0);
+        assert_eq!(action.take(), Some("register"));
+        window.window().dispatch_event(WindowEvent::PointerExited);
+    }
+    window.hide().unwrap();
 }

@@ -167,14 +167,24 @@ impl DeliveryHost for PendingHost<'_> {
 
 #[test]
 fn delivery_controls_reject_mismatched_identities_without_cancelling_or_removing_pairings() {
+    for recovery_refresh_pending in [false, true] {
+        verify_delivery_control_identities(recovery_refresh_pending);
+    }
+}
+
+fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
     let directory = tempfile::tempdir().unwrap();
     let store = RegistrationStore::from_storage(crate::Storage {
         directory: directory.path().into(),
         protect: |_| unreachable!(),
         unprotect: |_| unreachable!(),
     });
-    let saved = r#"{"version":4,"receiver_id":"receiver","active_pairings":{"pair":{"sender_id":"sender","protected_key":[1],"name":"Fixture"}}}"#;
-    std::fs::write(store.path(), saved).unwrap();
+    let saved = serde_json::json!({
+        "version":6, "receiver_id":"receiver", "recovery_refresh_pending":recovery_refresh_pending,
+        "active_pairings":{"pair":{"sender_id":"sender","protected_key":[1],"name":"Fixture"}}
+    })
+    .to_string();
+    std::fs::write(store.path(), &saved).unwrap();
     let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
     let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
     let worker = DeliveryWorker::default();
@@ -196,6 +206,25 @@ fn delivery_controls_reject_mismatched_identities_without_cancelling_or_removing
     assert!(inbox.lock().unwrap().accepts("pair"));
     assert!(!worker.cancellation().is_cancelled());
     assert_eq!(std::fs::read_to_string(store.path()).unwrap(), saved);
+
+    assert_eq!(
+        senders.matches("pair", "sender").unwrap(),
+        (!recovery_refresh_pending).then_some(true)
+    );
+    let removal =
+        r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#;
+    assert_eq!(
+        worker.apply_control(
+            &store,
+            "receiver",
+            Some(&senders),
+            &inbox,
+            "pairing_removed",
+            removal
+        ),
+        Ok(true)
+    );
+    assert!(!inbox.lock().unwrap().accepts("pair"));
 }
 
 pub(super) struct ControlHost<'a> {

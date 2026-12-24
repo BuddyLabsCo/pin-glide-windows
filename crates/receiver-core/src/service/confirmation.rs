@@ -29,9 +29,9 @@ impl ClaimedPairing {
             biased;
             _ = &mut stopping => (PairingOutcome::Canceled, true),
             reason = self.interrupted() => (reason, reason == PairingOutcome::Canceled),
-            verified = self.verify_and_save() => match verified {
+            verified = self.prepare_report() => match verified {
                 Err(outcome) => (outcome, false),
-                Ok(()) => tokio::select! {
+                Ok(retained) => tokio::select! {
                     biased;
                     _ = &mut stopping => (PairingOutcome::Canceled, true),
                     _ = self.cancelled() => (PairingOutcome::Canceled, true),
@@ -41,7 +41,7 @@ impl ClaimedPairing {
                             None => std::future::pending().await,
                         }
                     } => (PairingOutcome::Canceled, true),
-                    outcome = self.report_confirmation() => (outcome, false),
+                    outcome = self.report_confirmation(retained) => (outcome, false),
                 },
             },
         };
@@ -53,7 +53,7 @@ impl ClaimedPairing {
         let session = &handoff.session;
         if session.adding_sender() {
             let _ = store.finish_add_sender(&session.session_id, &session.receiver_id, false);
-        } else {
+        } else if !session.recovering_receiver() {
             let _ = store.discard_enrollment_key(&session.session_id);
         }
         drop(handoff.pending_add);
@@ -67,6 +67,18 @@ impl ClaimedPairing {
             session.cancel().await;
         }
         Err(result)
+    }
+
+    async fn prepare_report(&mut self) -> Result<Option<Vec<String>>, PairingOutcome> {
+        if self.session.recovering_receiver() {
+            self.store
+                .retained_pairing_ids(&self.session.receiver_id)
+                .map(Some)
+                .map_err(|_| PairingOutcome::Failed)
+        } else {
+            self.verify_and_save().await?;
+            Ok(None)
+        }
     }
 
     async fn verify_and_save(&mut self) -> Result<(), PairingOutcome> {
@@ -87,7 +99,11 @@ impl ClaimedPairing {
         let reference = PairingReference {
             session_id: &self.session.session_id,
             receiver_id: &self.session.receiver_id,
-            pairing_id: &self.claim.pairing_id,
+            pairing_id: self
+                .claim
+                .pairing_id
+                .as_deref()
+                .ok_or(PairingOutcome::Failed)?,
             sender_id: &self.claim.sender_id,
         };
         let adding = self.session.adding_sender();
@@ -97,10 +113,12 @@ impl ClaimedPairing {
         })
     }
 
-    async fn report_confirmation(&mut self) -> PairingOutcome {
+    async fn report_confirmation(&mut self, retained: Option<Vec<String>>) -> PairingOutcome {
         let milestone = self.session.milestone();
         wait_for_confirmation(
-            self.session.service.confirm_receiver(&self.session),
+            self.session
+                .service
+                .confirm_receiver(&self.session, retained),
             confirmation_milestone(&mut self.events, &self.claim, milestone),
             &self.claim,
             milestone,
@@ -223,7 +241,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rejected_receiver_reports_cannot_confirm_in_either_order() {
         let claim = Claim {
-            pairing_id: "pairing-1".into(),
+            pairing_id: Some("pairing-1".into()),
             sender_id: "sender-1".into(),
         };
         let confirmed = PairingOutcome::KeyConfirmed(SessionState::CredentialReady);
@@ -295,7 +313,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn waits_for_cancellation_after_handling_a_closed_session_response() {
         let claim = Claim {
-            pairing_id: "pairing-1".into(),
+            pairing_id: Some("pairing-1".into()),
             sender_id: "sender-1".into(),
         };
         let (send_milestone, milestone) = oneshot::channel();
@@ -334,7 +352,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn processed_supersession_waits_for_a_terminal_state() {
         let claim = Claim {
-            pairing_id: "pairing-1".into(),
+            pairing_id: Some("pairing-1".into()),
             sender_id: "sender-1".into(),
         };
         let (send, receive) = oneshot::channel();

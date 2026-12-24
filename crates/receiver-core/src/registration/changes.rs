@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::RegistrationStore;
+use super::{RegistrationSnapshot, RegistrationStatus, RegistrationStore, SenderDevice};
 use crate::{DeliveryStatus, delivery::usable_correlation};
 
 pub(super) struct RegistrationChanges {
@@ -37,15 +37,46 @@ pub(super) fn for_path(path: &Path) -> Arc<RegistrationChanges> {
 }
 
 impl RegistrationStore {
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn before_reconcile_for_test(&mut self, hook: impl Fn() + Send + Sync + 'static) {
+        self.before_reconcile = Some(Arc::new(hook));
+    }
+
+    pub fn snapshot(&self) -> std::io::Result<RegistrationSnapshot> {
+        let stored = self.read()?;
+        let status = if stored.receiver_revoked {
+            RegistrationStatus::Revoked
+        } else if !stored.has_registration() {
+            RegistrationStatus::Unregistered
+        } else if stored.credential(self).is_ok() {
+            RegistrationStatus::Registered
+        } else {
+            RegistrationStatus::MissingCredential
+        };
+        let pairings = stored
+            .active_pairings
+            .into_iter()
+            .filter(|_| !stored.recovery_refresh_pending)
+            .map(|(pairing_id, pairing)| SenderDevice {
+                pairing_id,
+                needs_repair: pairing.key(&self.storage).is_none(),
+                name: pairing.name.unwrap_or_default(),
+            })
+            .collect();
+        Ok(RegistrationSnapshot { status, pairings })
+    }
+
     /// Whether an active Pairing has recoverable key material.
     pub fn has_pairings(&self) -> std::io::Result<bool> {
         Ok(self.usable_pairings(&self.read()?))
     }
 
     fn usable_pairings(&self, stored: &super::Registration) -> bool {
-        stored.active_pairings.values().any(|pairing| {
-            usable_correlation(&pairing.sender_id) && pairing.key(&self.storage).is_some()
-        })
+        !stored.recovery_refresh_pending
+            && stored.active_pairings.values().any(|pairing| {
+                usable_correlation(&pairing.sender_id) && pairing.key(&self.storage).is_some()
+            })
     }
 
     /// Readiness for a live Delivery connection.

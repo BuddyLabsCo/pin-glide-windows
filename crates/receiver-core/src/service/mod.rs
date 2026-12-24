@@ -90,6 +90,10 @@ impl PairingSession {
         self.mode == pairing_session_view::Mode::AddSender
     }
 
+    pub fn recovering_receiver(&self) -> bool {
+        self.mode == pairing_session_view::Mode::RecoverReceiver
+    }
+
     pub fn expires_at(&self) -> std::time::SystemTime {
         self.expires_at.min(self.pairing_token_expires_at).into()
     }
@@ -144,6 +148,13 @@ impl Service {
             None,
         )
         .await
+    }
+
+    async fn recover_receiver(&self, receiver_id: String) -> Result<PairingSession, CreateError> {
+        let mut request = CreateRequest::new(create_request::Mode::RecoverReceiver);
+        request.receiver_id = Some(receiver_id);
+        self.create_session(request, pairing_session_view::Mode::RecoverReceiver, None)
+            .await
     }
 
     async fn add_sender(
@@ -244,8 +255,15 @@ impl Service {
     async fn confirm_receiver(
         &self,
         session: &PairingSession,
+        retained: Option<Vec<String>>,
     ) -> Result<pairing_snapshot::Snapshot, CompletionError> {
-        let report = CompleteRequest::new(complete_request::KeyConfirmation::Confirmed);
+        use complete_request::KeyConfirmation;
+        let mut report = CompleteRequest::new(if retained.as_ref().is_some_and(Vec::is_empty) {
+            KeyConfirmation::NotAvailable
+        } else {
+            KeyConfirmation::Confirmed
+        });
+        report.retained_pairing_ids = retained.map(Some);
         let config = &self.config;
         let session_id = urlencode(&session.session_id);
         // Retain the response status even if reading the body fails.
@@ -290,7 +308,11 @@ impl Service {
             return Err(CompletionError::InvalidResponse);
         }
         pairing_snapshot::Snapshot::from(snapshot)
-            .validated(&session.session_id, &session.receiver_id)
+            .validated(
+                &session.session_id,
+                &session.receiver_id,
+                session.recovering_receiver(),
+            )
             .ok_or(CompletionError::InvalidResponse)
     }
 }

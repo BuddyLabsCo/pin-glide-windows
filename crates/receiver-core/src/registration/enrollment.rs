@@ -21,6 +21,8 @@ pub struct Enrollment {
     pub operation_id: String,
     pub expires_at: SystemTime,
     pub phase: EnrollmentPhase<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovering_receiver: bool,
 }
 
 impl Enrollment {
@@ -39,6 +41,7 @@ impl Enrollment {
             operation_id,
             expires_at,
             phase: EnrollmentPhase::Attempt0(protected_token),
+            recovering_receiver: false,
         }
     }
 
@@ -46,7 +49,13 @@ impl Enrollment {
         let EnrollmentPhase::Issued(blob) = &self.phase else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        ReceiverCredential::recover(store, &self.receiver_id, blob, true)
+        ReceiverCredential::recover(
+            store,
+            &self.receiver_id,
+            blob,
+            true,
+            self.recovering_receiver,
+        )
     }
 
     pub async fn redeem(
@@ -84,12 +93,51 @@ impl Enrollment {
             .await
     }
 
-    pub(super) fn matches(&self, pairing: &ProvisionalPairing) -> bool {
-        pairing.session_id == self.session_id && pairing.receiver_id == self.receiver_id
+    pub(super) fn matches_staging(&self, pairing: Option<&ProvisionalPairing>) -> bool {
+        match pairing {
+            Some(pairing) => {
+                !self.recovering_receiver
+                    && pairing.session_id == self.session_id
+                    && pairing.receiver_id == self.receiver_id
+            }
+            None => self.recovering_receiver,
+        }
     }
 }
 
 impl RegistrationStore {
+    pub fn recovery_target(&self) -> io::Result<String> {
+        let active = self.read()?;
+        if active.receiver_revoked || active.credential(self).is_ok() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        active
+            .receiver_id
+            .filter(|id| crate::pairing::valid_id(id))
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    pub(crate) fn retained_pairing_ids(&self, receiver_id: &str) -> io::Result<Vec<String>> {
+        let active = self.read()?;
+        if !active.is_recovery_target(receiver_id) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(active
+            .active_pairings
+            .iter()
+            .filter(|(id, pairing)| {
+                crate::delivery::usable_correlation(id)
+                    && crate::delivery::usable_correlation(&pairing.sender_id)
+                    && pairing.key(&self.storage).is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect())
+    }
+
+    pub fn recovery_refresh_pending(&self) -> io::Result<bool> {
+        Ok(self.read()?.recovery_refresh_pending)
+    }
+
     pub(super) fn enrollment_path(&self) -> std::path::PathBuf {
         self.path.with_extension("pending.json")
     }
@@ -167,12 +215,22 @@ impl RegistrationStore {
         phase: &EnrollmentPhase<Vec<u8>>,
     ) -> io::Result<()> {
         let _writer = registration_writer()?;
-        let staged = self.staged_enrollment()?;
-        let (mut registration, path) = if staged.provisional_pairing.is_some() {
-            (staged, self.enrollment_path())
-        } else {
-            (self.read()?, self.path.clone())
-        };
+        let mut staged = self.staged_enrollment()?;
+        if expected.recovering_receiver {
+            if !self.read()?.is_recovery_target(&expected.receiver_id) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            // The current pairing attempt replaces staging abandoned before enrollment was saved.
+            if staged.enrollment.is_none() {
+                staged.provisional_pairing = None;
+            }
+        }
+        let (mut registration, path) =
+            if expected.recovering_receiver || staged.provisional_pairing.is_some() {
+                (staged, self.enrollment_path())
+            } else {
+                (self.read()?, self.path.clone())
+            };
         if rejected(&path, &expected.operation_id)? {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -218,9 +276,14 @@ impl RegistrationStore {
             };
             let pairing_id = active.promote(enrollment, pairing)?;
             replace_json(&self.path, &active)?;
+            if active.recovery_refresh_pending
+                && let Some(receiver_id) = &active.receiver_id
+            {
+                self.refresh_pairing_watch(&active, receiver_id, []);
+            }
             self.changed();
             let _ = remove_file_if_present(&path);
-            return Ok(Some(pairing_id));
+            return Ok(pairing_id);
         }
         if !completed {
             // The credential cleanup overlay can hide the issued legacy attempt.
@@ -246,7 +309,7 @@ impl RegistrationStore {
         let pairing_id = active.promote(enrollment, pairing)?;
         replace_json(&self.path, &active)?;
         self.changed();
-        Ok(Some(pairing_id))
+        Ok(pairing_id)
     }
 }
 
@@ -266,15 +329,18 @@ fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
 }
 
 impl Registration {
+    fn is_recovery_target(&self, receiver_id: &str) -> bool {
+        !self.receiver_revoked && self.receiver_id.as_deref() == Some(receiver_id)
+    }
+
     pub(super) fn enrollment_invalidated_by(&self, cleanup: &[Cleanup]) -> bool {
         cleanup.iter().any(|event| {
             self.provisional_pairing
                 .as_ref()
                 .is_some_and(|pairing| event.revokes(&pairing.receiver_id))
-                || self
-                    .enrollment
-                    .as_ref()
-                    .is_some_and(|entry| event.rejects_enrollment(entry))
+                || self.enrollment.as_ref().is_some_and(|entry| {
+                    event.revokes(&entry.receiver_id) || event.rejects_enrollment(entry)
+                })
         })
     }
 
@@ -282,11 +348,7 @@ impl Registration {
         let Some(enrollment) = &self.enrollment else {
             return Ok(None);
         };
-        if !self
-            .provisional_pairing
-            .as_ref()
-            .is_some_and(|pairing| enrollment.matches(pairing))
-        {
+        if !enrollment.matches_staging(self.provisional_pairing.as_ref()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok((!rejected(path, &enrollment.operation_id)?).then(|| enrollment.clone()))
@@ -297,11 +359,7 @@ impl Registration {
         expected: &Enrollment,
         phase: &EnrollmentPhase<Vec<u8>>,
     ) -> io::Result<bool> {
-        if !self
-            .provisional_pairing
-            .as_ref()
-            .is_some_and(|pairing| expected.matches(pairing))
-        {
+        if !expected.matches_staging(self.provisional_pairing.as_ref()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let next = Enrollment {
@@ -326,28 +384,29 @@ impl Registration {
     fn take_enrollment(
         &mut self,
         operation_id: &str,
-    ) -> io::Result<(Enrollment, ProvisionalPairing)> {
+    ) -> io::Result<(Enrollment, Option<ProvisionalPairing>)> {
         let enrollment = self
             .enrollment
             .take()
             .filter(|pending| pending.operation_id == operation_id)
             .ok_or(io::ErrorKind::InvalidData)?;
-        let pairing = self
-            .provisional_pairing
-            .take()
-            .filter(|pairing| enrollment.matches(pairing))
-            .ok_or(io::ErrorKind::InvalidData)?;
-        Ok((enrollment, pairing))
+        if !enrollment.matches_staging(self.provisional_pairing.as_ref()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((enrollment, self.provisional_pairing.take()))
     }
 
     fn promote(
         &mut self,
         enrollment: Enrollment,
-        pairing: ProvisionalPairing,
-    ) -> io::Result<String> {
+        pairing: Option<ProvisionalPairing>,
+    ) -> io::Result<Option<String>> {
         let EnrollmentPhase::Issued(token) = enrollment.phase else {
             return Err(io::ErrorKind::InvalidData.into());
         };
+        if enrollment.recovering_receiver && !self.is_recovery_target(&enrollment.receiver_id) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if self.receiver_id.as_ref() != Some(&enrollment.receiver_id) {
             self.active_pairings.clear();
         }
@@ -356,8 +415,12 @@ impl Registration {
         self.protected_receiver_token = Some(token);
         self.receiver_revoked = false;
         self.receiver_credential_rejected = false;
+        self.recovery_refresh_pending = enrollment.recovering_receiver;
         self.provisional_pairing = None;
         self.enrollment = None;
+        let Some(pairing) = pairing else {
+            return Ok(None);
+        };
         let name = self
             .active_pairings
             .get(&pairing.pairing_id)
@@ -371,6 +434,6 @@ impl Registration {
                 name: Some(name),
             },
         );
-        Ok(pairing.pairing_id)
+        Ok(Some(pairing.pairing_id))
     }
 }

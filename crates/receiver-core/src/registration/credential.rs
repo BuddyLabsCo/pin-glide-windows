@@ -19,6 +19,7 @@ struct SavedCredential {
     store: RegistrationStore,
     protected: Vec<u8>,
     issued: bool,
+    recovery_refresh_pending: bool,
 }
 
 pub(crate) struct CredentialRejection {
@@ -39,7 +40,9 @@ impl RegistrationStore {
 
     pub(crate) fn has_model_receiver(&self, credential: &ReceiverCredential) -> bool {
         self.read().is_ok_and(|registration| {
-            credential.authorizes(&registration) && !registration.active_pairings.is_empty()
+            credential.authorizes(&registration)
+                && !registration.recovery_refresh_pending
+                && !registration.active_pairings.is_empty()
         })
     }
 
@@ -54,7 +57,8 @@ impl RegistrationStore {
             pause();
         }
         let mut stored = self.read().ok()?;
-        if stored.authorization_failure().is_some()
+        if stored.recovery_refresh_pending
+            || stored.authorization_failure().is_some()
             || stored.receiver_id.as_deref() != Some(receiver_id)
         {
             return None;
@@ -73,6 +77,7 @@ impl ReceiverCredential {
         receiver_id: &str,
         protected: &[u8],
         issued: bool,
+        recovery_refresh_pending: bool,
     ) -> io::Result<Self> {
         let bytes = (store.storage.unprotect)(protected)?;
         let token = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
@@ -81,6 +86,7 @@ impl ReceiverCredential {
             store: store.clone(),
             protected: protected.to_vec(),
             issued,
+            recovery_refresh_pending,
         });
         Ok(credential)
     }
@@ -104,6 +110,12 @@ impl ReceiverCredential {
         self.saved.as_ref().map(|saved| &saved.store)
     }
 
+    pub(crate) fn recovery_refresh_pending(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| {
+            saved.recovery_refresh_pending && saved.store.recovery_refresh_pending().unwrap_or(true)
+        })
+    }
+
     pub(crate) fn authorizes_model(&self, authority: &ModelAuthority) -> bool {
         self.saved
             .as_ref()
@@ -123,6 +135,7 @@ impl ReceiverCredential {
             store,
             protected,
             issued,
+            ..
         }) = &self.saved
         else {
             return Ok(false);

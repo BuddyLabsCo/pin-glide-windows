@@ -135,7 +135,10 @@ async fn connect_and_promote(
         Err(_) => return Err(PairingOutcome::Failed),
     };
     let pairing_id = attempt.promote(|| store.finish_enrollment(&pending.operation_id, true))?;
-    updates.publish(PairingProgress::Completed { pairing_id });
+    updates.publish(match pairing_id {
+        Some(pairing_id) => PairingProgress::Completed { pairing_id },
+        None => PairingProgress::RecoveryConnected,
+    });
     receiver.receive(store, connection).await;
     Ok(())
 }
@@ -148,7 +151,7 @@ fn start(
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| PairingOutcome::Failed)?;
     let operation_id = format!("{:032x}", u128::from_be_bytes(bytes));
-    Ok(Enrollment::new(
+    let mut enrollment = Enrollment::new(
         service.origin().to_owned(),
         session.session_id.clone(),
         session.receiver_id.clone(),
@@ -157,7 +160,9 @@ fn start(
         session
             .protected_token(store.storage())
             .map_err(|_| PairingOutcome::Failed)?,
-    ))
+    );
+    enrollment.recovering_receiver = session.recovering_receiver();
+    Ok(enrollment)
 }
 
 fn reject<T>(

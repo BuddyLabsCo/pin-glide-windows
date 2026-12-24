@@ -81,6 +81,13 @@ within 500 lines.
   In `add_sender`, save the new key provisionally before confirmation and
   promote it on `completed` on the existing Receiver. Keep the delivery
   worker and its connection running during this operation.
+  In `recover_receiver`, the Service binds the Sender's fresh approval to the
+  existing Receiver and session. The Receiver reports the active Pairing IDs
+  whose local keys it can read. Both reports are required before redeeming with
+  B. Recovery stages no Pairing. Save the replacement R before its first
+  Delivery upgrade. The post-upgrade Pairings refresh intersects the Service
+  snapshot with the local associations before exposing them or accepting SMS
+  from them. The same order applies after a restart.
 - The Core delivery transport captures arrival time and order, then attempts
   the Receipt before decryption. It handles heartbeat and Close frames.
   Core manages connection retries, power transitions, ordered delivery release,
@@ -204,6 +211,9 @@ within 500 lines.
   versions 1 through 4 and migrate them on the next successful write.
   Version 5 records whether the saved Receiver credential was rejected.
   A replacement clears that flag when it promotes its own credential.
+  Version 6 records recovery in the enrollment and marks promoted recovery
+  credentials that still need post-upgrade reconciliation. Clear that marker
+  in the same write that removes Pairings absent from the snapshot.
 - Stage new-Receiver enrollment in `registration.pending.json`. A successful
   authenticated delivery upgrade promotes that record atomically. An explicit
   replacement can recover malformed registration data. A failed replacement
@@ -220,8 +230,10 @@ within 500 lines.
   registration replacement off the connection. On normal shutdown, stop
   delivery and flush accepted intents to the journal before exit. After Receiver
   revocation, the registration retains only a revocation marker. Keep settings.
-  Missing R requires explicit new registration. Installation upgrades preserve
-  data. Uninstall removes app-owned data and registrations.
+  With R unavailable and an existing Receiver ID, start recovery through an
+  authorized Sender. Offer explicit new registration when there is no usable
+  Receiver ID, an authorized Sender is unavailable, or the Service reports
+  that the Receiver cannot be recovered. Installation upgrades preserve data. Uninstall removes app-owned data and registrations.
 - Keep SMS bodies in their popups and the latest OTP in memory. Keep both
   out of persistent storage and logs. Leave the OS clipboard alone on cleanup.
 - Core writes UTC timestamps and fixed diagnostic categories to

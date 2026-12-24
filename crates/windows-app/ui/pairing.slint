@@ -1,7 +1,8 @@
 import { Button, Palette } from "std-widgets.slint";
 import { BackButton } from "back_button.slint";
 import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
-
+import { PairingStage } from "pairing_stage.slint";
+export { PairingStage }
 export struct NamePaste {
     text: string,
     error: string,
@@ -280,20 +281,6 @@ component QrLoading inherits Rectangle {
     }
 }
 
-export enum PairingStage {
-    preparing,
-    waiting,
-    confirming,
-    credential-ready,
-    checking,
-    connecting,
-    completed,
-    failed,
-    create-failed,
-    expired,
-    canceled,
-}
-
 export component PairingWindow inherits Window {
     in property <bool> chinese;
     in property <bool> adding-device;
@@ -306,7 +293,9 @@ export component PairingWindow inherits Window {
     in-out property <string> name-error;
     in-out property <bool> invalid-paste;
     out property <bool> name-focused: name-form.name-focused;
+    in property <bool> recovering-receiver;
     callback refresh();
+    callback register-new-receiver();
     callback back();
     callback finish-naming();
     callback read-name-paste() -> NamePaste;
@@ -330,6 +319,7 @@ export component PairingWindow inherits Window {
         : stage == PairingStage.checking ? (chinese ? "正在核实注册结果…" : "Checking the registration result…")
         : stage == PairingStage.connecting ? (chinese ? "正在连接接收服务…" : "Connecting to the delivery service…")
         : stage == PairingStage.completed ? (chinese ? "配对完成" : "Pairing complete")
+        : stage == PairingStage.recovery-unavailable ? (chinese ? "无法恢复此接收端。" : "This Receiver cannot be recovered.")
         : stage == PairingStage.create-failed ? (chinese ? "无法准备配对二维码。" : "Could not prepare the pairing QR code.")
         : stage == PairingStage.expired ? (chinese ? "二维码已过期。" : "The QR code has expired.")
         : stage == PairingStage.canceled ? (chinese ? "配对已取消。" : "Pairing was canceled.")
@@ -366,6 +356,12 @@ export component PairingWindow inherits Window {
                 wrap: word-wrap;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+            }
+
+            if root.recovering-receiver && (root.waiting || (root.problem && root.stage != PairingStage.recovery-unavailable)): Button {
+                horizontal-stretch: 0;
+                text: root.chinese ? "注册新接收端" : "Register a new Receiver";
+                clicked => { root.register-new-receiver(); }
             }
         }
 
@@ -464,8 +460,16 @@ export component PairingWindow inherits Window {
             Button {
                 min-width: 120px;
                 height: 36px;
-                text: root.chinese ? "刷新二维码" : "Refresh QR code";
-                clicked => { root.refresh(); }
+                text: root.stage == PairingStage.recovery-unavailable
+                    ? (root.chinese ? "注册新接收端" : "Register a new Receiver")
+                    : (root.chinese ? "刷新二维码" : "Refresh QR code");
+                clicked => {
+                    if root.stage == PairingStage.recovery-unavailable {
+                        root.register-new-receiver();
+                    } else {
+                        root.refresh();
+                    }
+                }
             }
 
             Rectangle {
