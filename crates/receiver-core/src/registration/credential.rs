@@ -34,6 +34,38 @@ impl CredentialRejection {
 }
 
 impl RegistrationStore {
+    pub fn recovery_target(&self) -> io::Result<String> {
+        let active = self.read()?;
+        if active.receiver_revoked || active.credential(self).is_ok() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        active
+            .receiver_id
+            .filter(|id| crate::pairing::valid_id(id))
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    pub(crate) fn retained_pairing_ids(&self, receiver_id: &str) -> io::Result<Vec<String>> {
+        let active = self.read()?;
+        if !active.is_recovery_target(receiver_id) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(active
+            .active_pairings
+            .iter()
+            .filter(|(id, pairing)| {
+                crate::delivery::usable_correlation(id)
+                    && crate::delivery::usable_correlation(&pairing.sender_id)
+                    && pairing.key(&self.storage).is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect())
+    }
+
+    pub fn recovery_refresh_pending(&self) -> io::Result<bool> {
+        Ok(self.read()?.recovery_refresh_pending)
+    }
+
     pub(crate) fn committed_authority(&self, credential: &ReceiverCredential) -> io::Result<bool> {
         Ok(credential.authorizes(&self.read()?))
     }

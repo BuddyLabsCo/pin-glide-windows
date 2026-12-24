@@ -9,8 +9,10 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::{RegistrationSnapshot, RegistrationStatus, RegistrationStore, SenderDevice};
-use crate::{DeliveryStatus, delivery::usable_correlation};
+use super::{
+    ReceiverCredential, RegistrationSnapshot, RegistrationStatus, RegistrationStore, SenderDevice,
+};
+use crate::{DeliveryStatus, delivery::usable_correlation, pairing::EnrollmentMode};
 
 pub(super) struct RegistrationChanges {
     revision: watch::Sender<u64>,
@@ -19,6 +21,14 @@ pub(super) struct RegistrationChanges {
 
 static WATCHED: LazyLock<Mutex<BTreeMap<PathBuf, Weak<RegistrationChanges>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+pub enum ReceiverStartup {
+    Unregistered,
+    Registered(Box<ReceiverCredential>),
+    UnusableCredential(DeliveryStatus),
+    PendingEnrollment { recovering_receiver: bool },
+    Unavailable,
+}
 
 pub(super) fn for_path(path: &Path) -> Arc<RegistrationChanges> {
     let mut watched = WATCHED
@@ -37,6 +47,26 @@ pub(super) fn for_path(path: &Path) -> Arc<RegistrationChanges> {
 }
 
 impl RegistrationStore {
+    pub fn startup(&self) -> ReceiverStartup {
+        match self.read_enrollment(EnrollmentMode::Resume) {
+            Ok((Some(pending), _)) => ReceiverStartup::PendingEnrollment {
+                recovering_receiver: pending.recovering_receiver,
+            },
+            Ok((None, active)) if active.has_registration() => active.credential(self).map_or_else(
+                |_| {
+                    ReceiverStartup::UnusableCredential(
+                        active
+                            .authorization_failure()
+                            .unwrap_or(DeliveryStatus::MissingCredential),
+                    )
+                },
+                |credential| ReceiverStartup::Registered(Box::new(credential)),
+            ),
+            Ok((None, _)) => ReceiverStartup::Unregistered,
+            Err(_) => ReceiverStartup::Unavailable,
+        }
+    }
+
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn before_reconcile_for_test(&mut self, hook: impl Fn() + Send + Sync + 'static) {

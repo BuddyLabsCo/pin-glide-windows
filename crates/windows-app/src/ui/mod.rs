@@ -38,20 +38,17 @@ pub(crate) fn start_receiver() -> bool {
     let Ok(store) = current_registration() else {
         return false;
     };
-    let pending = store.has_pending_enrollment();
-    let start = if pending {
-        PairingStart::ResumePending
-    } else if store
-        .metadata()
-        .map_or(true, |metadata| metadata.has_registration)
-    {
-        PairingStart::Registered
-    } else {
+    let Some((start, recovering)) = PairingStart::for_startup(store.startup()) else {
         return false;
     };
-    replace_registered(crate::application::start_operation(start));
+    let show_enrollment = !matches!(start, PairingStart::SavedReceiver(_));
+    let mut operation = crate::application::start_operation(start);
+    if let Some(operation) = &mut operation {
+        operation.recovering_receiver = recovering;
+    }
+    replace_registered(operation);
     update_delivery_status();
-    pending
+    show_enrollment
 }
 
 type StartPairing = Rc<dyn Fn(fn(), PairingStart) -> PairingOperation>;

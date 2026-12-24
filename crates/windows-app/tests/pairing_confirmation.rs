@@ -6,6 +6,8 @@ mod add_sender;
 mod delivery;
 #[path = "support/dpapi.rs"]
 mod dpapi;
+#[path = "support/enrollment_restart.rs"]
+mod enrollment_restart;
 #[path = "support/pairing.rs"]
 mod fixture;
 #[path = "support/reconnect.rs"]
@@ -154,16 +156,11 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
         confirmation_service(qr, path.clone(), scenario, attempt_sent, terminal);
     let storage = windows_app::platform_storage(directory.path().to_owned());
     let core = std::sync::Arc::new(Core::start(storage, true, || {}).unwrap());
-    let start = || {
+    let start = |phase| {
         let service = service.clone();
-        PairingOperation::start_on(
-            &core,
-            || Some(7),
-            move || Some(service),
-            PairingStart::ResumePending,
-        )
+        PairingOperation::start_on(&core, || Some(7), move || Some(service), phase)
     };
-    let mut operation = start();
+    let mut operation = start(PairingStart::Fresh);
     let until = std::time::Instant::now() + Duration::from_secs(10);
     let mut send_qr = Some(send_qr);
     let actual = loop {
@@ -178,7 +175,7 @@ fn exercise(scenario: Scenario, expected: PairingOutcome) {
         if first_attempt.try_recv().is_ok() {
             assert_eq!(core.snapshot().pairing, Some(PairingStatus::Registering));
             operation.shutdown();
-            operation = start();
+            operation = start(PairingStart::ResumePending);
         }
         assert!(std::time::Instant::now() < until, "pairing did not finish");
         std::thread::sleep(Duration::from_millis(10));

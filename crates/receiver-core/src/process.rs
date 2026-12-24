@@ -261,9 +261,13 @@ impl Drop for PairingAttempt {
 
 impl PairingAttempt {
     pub fn fail_registration(&self) -> PairingOutcome {
+        self.finish_registration(PairingOutcome::Failed)
+    }
+
+    pub fn finish_registration(&self, outcome: PairingOutcome) -> PairingOutcome {
         match self
             .observer
-            .publish(PairingStatus::Finished(PairingOutcome::Failed), None)
+            .publish(PairingStatus::Finished(outcome), None)
         {
             Some(PairingStatus::Finished(outcome)) => outcome,
             _ => PairingOutcome::Canceled,

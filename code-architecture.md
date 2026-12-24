@@ -14,6 +14,18 @@ instance or retrying the UI loop reuses the running Core and its operations.
 Exit stops commands, clears queued events, cancels work and joins the workers
 before releasing the runtime. The host waits for accepted cleanup intents.
 Registered reception and pending enrollment start before Slint initialization.
+Core checks pending enrollment and committed registration for both visible and
+tray startup. A pending operation takes precedence over committed registration.
+With no pending operation, Core passes the usable saved credential to the
+Delivery adapter. It reports missing, rejected or revoked credentials so
+Windows can offer explicit recovery or replacement. A visible launch with
+empty storage opens Welcome.
+Unreadable storage, or an enrollment that disappears before resume can load it,
+produces a retryable result without starting a Service session or changing
+either registration record. The same rule applies when the pre-redemption
+check rereads either record. Retry checks storage again and resumes the saved
+operation when available. First use, QR refresh after a terminal pairing
+result, replacement and recovery are explicit actions.
 During a backend outage the native tray loop updates readiness, discards
 undisplayable originals and keeps the connection alive. A retry attaches
 the pending view to the existing operation.
@@ -229,11 +241,16 @@ within 500 lines.
   in the same write that removes Pairings absent from the snapshot.
 - Stage new-Receiver enrollment in `registration.pending.json`. A successful
   authenticated delivery upgrade promotes that record atomically. An explicit
-  replacement can recover malformed registration data. A failed replacement
+  replacement can recover malformed registration data, including when startup
+  resumes the confirmed replacement. Temporary read failures and unsupported
+  versions leave the saved enrollment available for retry. After a successful
+  redemption, keep the protected credential in the running operation and
+  retry storage access before opening Delivery. A failed replacement
   leaves the previous registration, including any provisional Pairing, intact.
   Continue reading older in-file enrollment records on startup.
   Try to persist a terminal rejection beside the enrollment file before cleaning
-  up the known attempt. A recorded rejection or successful cleanup prevents a
+  up the known attempt. Reject readable staged work even when the committed
+  file is unreadable. A recorded rejection or successful cleanup prevents a
   retry. The sidecar retains one operation ID per enrollment file. Preserve
   unreadable sidecars and retire rejected in-file enrollment on the next
   registration edit.

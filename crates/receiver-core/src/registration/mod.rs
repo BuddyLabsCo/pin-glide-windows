@@ -22,6 +22,7 @@ mod diagnostics;
 pub use diagnostics::DeliveryRejection;
 pub(crate) use diagnostics::ExtractionFailure;
 mod changes;
+pub use changes::ReceiverStartup;
 mod cleanup;
 pub use cleanup::Cleanup;
 pub(crate) use cleanup::SnapshotUpdate;
@@ -353,23 +354,33 @@ impl RegistrationStore {
     }
 
     fn read(&self) -> io::Result<Registration> {
-        self.read_with_cleanup(&self.path, |registration, cleanup| {
-            for event in cleanup {
-                event.apply(registration);
-            }
-        })
+        self.read_committed(Self::read_file)
+    }
+
+    fn read_committed(
+        &self,
+        read: impl Fn(&Path) -> io::Result<Registration>,
+    ) -> io::Result<Registration> {
+        self.read_with_cleanup(
+            || read(&self.path),
+            |registration, cleanup| {
+                for event in cleanup {
+                    event.apply(registration);
+                }
+            },
+        )
     }
 
     fn read_with_cleanup(
         &self,
-        path: &Path,
+        read: impl Fn() -> io::Result<Registration>,
         apply: impl FnOnce(&mut Registration, Vec<Cleanup>),
     ) -> io::Result<Registration> {
         // Retry if accepting or retiring a journal entry overlapped the file reads.
         loop {
             let before = self.cleanup_revision();
             let cleanup = self.known_cleanup()?;
-            let mut registration = Self::read_file(path)?;
+            let mut registration = read()?;
             if before == self.cleanup_revision() {
                 apply(&mut registration, cleanup);
                 return Ok(registration);

@@ -15,7 +15,9 @@ use super::{
 use crate::{
     Core, PairingObserver, PairingStatus,
     pairing::{PairingMaterial, PairingOutcome, pairing_lifetime},
-    registration::{ReceiverCredential, RegistrationStore, pending_add::AddSenderGuard},
+    registration::{
+        Enrollment, ReceiverCredential, RegistrationStore, pending_add::AddSenderGuard,
+    },
 };
 
 pub enum PairingTarget<'a> {
@@ -44,6 +46,17 @@ impl Core {
     pub fn resume_registration(&self) -> Option<PairingAttempt> {
         let observer = self.commands.begin_pairing(PairingStatus::Registering)?;
         Some(PairingAttempt { observer })
+    }
+
+    /// Load a saved enrollment for resume. Missing or unreadable storage cannot start a session.
+    pub fn resume_pending_enrollment(
+        &self,
+    ) -> Result<(PairingAttempt, Enrollment), PairingOutcome> {
+        let attempt = self.resume_registration().ok_or(PairingOutcome::Canceled)?;
+        match self.registration().resumable_enrollment() {
+            Ok(Some(pending)) => Ok((attempt, pending)),
+            _ => Err(attempt.finish_registration(PairingOutcome::EnrollmentUnavailable)),
+        }
     }
 
     /// Start a fresh session. A returning view reads the snapshot and requests its QR separately.

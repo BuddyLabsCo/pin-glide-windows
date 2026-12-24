@@ -199,7 +199,7 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
         select_test_backend().unwrap();
         let (listener, service) = peer::listen();
         let process = Process::start(Some(service)).unwrap();
-        super::resume_pairing().unwrap();
+        super::open(false).unwrap();
         let tls = peer::acceptor();
         let accept = || peer::accept(&tls, &listener);
         let waiting = peer::snapshot("previous", "awaiting_authorization", 30);
@@ -236,6 +236,60 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
         drop(process);
         exited.send(()).unwrap();
         server.join().unwrap();
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn startup_view_reopens_and_retries_an_unreadable_pending_enrollment() {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+
+    use crate::{application::Process, fixture as peer, startup_tests::wait_for};
+
+    peer::in_test_process(|directory| {
+        select_test_backend().unwrap();
+        let (listener, service) = peer::listen();
+        listener.set_nonblocking(true).unwrap();
+        let path = crate::registration_fixture::issued(directory, &listener);
+        let pending = path.with_extension("pending.json");
+        let blocked = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(&pending)
+            .unwrap();
+        let process = Process::start(Some(service)).unwrap();
+        assert!(ui::start_receiver());
+        super::resume_pairing().unwrap();
+        assert!(ui::visible_pairing().is_none());
+        ui::open();
+        let window = ui::visible_pairing().unwrap();
+        wait_for(
+            || {
+                ui::refresh_progress();
+                window.get_stage() == PairingStage::EnrollmentUnavailable
+            },
+            "startup did not show a retryable enrollment failure",
+        );
+        window.hide().unwrap();
+        ui::open();
+        assert!(window.window().is_visible());
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+
+        drop(blocked);
+        window.invoke_refresh();
+        let mut delivery = peer::accept_delivery(peer::accept(&peer::acceptor(), &listener));
+        wait_for(
+            || {
+                ui::refresh_progress();
+                window.get_stage() == PairingStage::Completed
+            },
+            "the reopened pairing view did not finish the saved enrollment",
+        );
+        assert!(!pending.exists());
+        drop(process);
+        peer::assert_peer_left(&mut delivery);
     });
 }
 

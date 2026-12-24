@@ -358,7 +358,7 @@ export component PairingWindow inherits Window {
                 horizontal-stretch: 1;
             }
 
-            if root.recovering-receiver && (root.waiting || (root.problem && root.stage != PairingStage.recovery-unavailable)): Button {
+            if root.stage == PairingStage.enrollment-unavailable || (root.recovering-receiver && (root.waiting || (root.problem && root.stage != PairingStage.recovery-unavailable))): Button {
                 horizontal-stretch: 0;
                 text: root.chinese ? "注册新接收端" : "Register a new Receiver";
                 clicked => { root.register-new-receiver(); }
@@ -460,8 +460,8 @@ export component PairingWindow inherits Window {
             Button {
                 min-width: 120px;
                 height: 36px;
-                text: root.stage == PairingStage.recovery-unavailable
-                    ? (root.chinese ? "注册新接收端" : "Register a new Receiver")
+                text: root.stage == PairingStage.recovery-unavailable ? (root.chinese ? "注册新接收端" : "Register a new Receiver")
+                    : root.stage == PairingStage.enrollment-unavailable ? (root.chinese ? "重试" : "Try again")
                     : (root.chinese ? "刷新二维码" : "Refresh QR code");
                 clicked => {
                     if root.stage == PairingStage.recovery-unavailable {

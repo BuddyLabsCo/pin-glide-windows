@@ -15,6 +15,7 @@ pub enum SessionState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingOutcome {
     CreateFailed,
+    EnrollmentUnavailable,
     RecoveryUnavailable,
     Failed,
     Expired,
@@ -28,6 +29,12 @@ pub enum EnrollmentPhase<Token> {
     Attempt0(Token),
     Attempt1(Token),
     Issued(Token),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EnrollmentMode {
+    Confirmed,
+    Resume,
 }
 
 pub enum EnrollmentEvent<Token> {

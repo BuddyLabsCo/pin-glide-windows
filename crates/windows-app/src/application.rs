@@ -203,7 +203,7 @@ pub(crate) fn run_with_connection(
     };
     let _process = Process::start(connect())?;
     let mut backend_ready = false;
-    let mut pending_enrollment = ui::start_receiver();
+    let mut show_enrollment = ui::start_receiver();
     loop {
         let ui_result = (|| {
             if !backend_ready {
@@ -211,9 +211,9 @@ pub(crate) fn run_with_connection(
                 backend_ready = true;
             }
             dispatch();
-            if pending_enrollment {
+            if show_enrollment {
                 ui::resume_pairing()?;
-                pending_enrollment = false;
+                show_enrollment = false;
             }
             if explicit {
                 ui::open();

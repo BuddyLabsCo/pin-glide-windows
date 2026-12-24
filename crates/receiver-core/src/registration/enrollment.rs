@@ -3,7 +3,7 @@ use std::{fs, io, path::Path, time::SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    pairing::{EnrollmentEvent, EnrollmentPhase, PairingOutcome},
+    pairing::{EnrollmentEvent, EnrollmentMode, EnrollmentPhase, PairingOutcome},
     service::{Redemption, Service},
 };
 
@@ -106,49 +106,12 @@ impl Enrollment {
 }
 
 impl RegistrationStore {
-    pub fn recovery_target(&self) -> io::Result<String> {
-        let active = self.read()?;
-        if active.receiver_revoked || active.credential(self).is_ok() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        active
-            .receiver_id
-            .filter(|id| crate::pairing::valid_id(id))
-            .ok_or(io::ErrorKind::NotFound.into())
-    }
-
-    pub(crate) fn retained_pairing_ids(&self, receiver_id: &str) -> io::Result<Vec<String>> {
-        let active = self.read()?;
-        if !active.is_recovery_target(receiver_id) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(active
-            .active_pairings
-            .iter()
-            .filter(|(id, pairing)| {
-                crate::delivery::usable_correlation(id)
-                    && crate::delivery::usable_correlation(&pairing.sender_id)
-                    && pairing.key(&self.storage).is_some()
-            })
-            .map(|(id, _)| id.clone())
-            .collect())
-    }
-
-    pub fn recovery_refresh_pending(&self) -> io::Result<bool> {
-        Ok(self.read()?.recovery_refresh_pending)
-    }
-
     pub(super) fn enrollment_path(&self) -> std::path::PathBuf {
         self.path.with_extension("pending.json")
     }
 
     pub(super) fn stage_enrollment_key(&self, pairing: ProvisionalPairing) -> io::Result<()> {
         let _writer = registration_writer()?;
-        if let Err(error) = self.read()
-            && error.kind() == io::ErrorKind::Unsupported
-        {
-            return Err(error);
-        }
         if self.enrollment()?.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
@@ -176,35 +139,81 @@ impl RegistrationStore {
     }
 
     fn staged_enrollment(&self) -> io::Result<Registration> {
-        self.read_with_cleanup(&self.enrollment_path(), |staged, cleanup| {
-            if staged.enrollment_invalidated_by(&cleanup) {
-                *staged = Registration::default();
-            }
-        })
+        let path = self.enrollment_path();
+        self.read_with_cleanup(
+            || Self::read_file(&path),
+            |staged, cleanup| {
+                if staged.enrollment_invalidated_by(&cleanup) {
+                    *staged = Registration::default();
+                }
+            },
+        )
     }
 
     pub fn has_pending_enrollment(&self) -> bool {
         self.enrollment().is_ok_and(|entry| entry.is_some())
     }
 
+    /// Read pending work, including staged replacement of a malformed committed record.
     pub fn enrollment(&self) -> io::Result<Option<Enrollment>> {
+        self.read_enrollment(EnrollmentMode::Confirmed)
+            .map(|(pending, _)| pending)
+    }
+
+    pub(crate) fn resumable_enrollment(&self) -> io::Result<Option<Enrollment>> {
+        self.read_enrollment(EnrollmentMode::Resume)
+            .map(|(pending, _)| pending)
+    }
+
+    pub(super) fn read_enrollment(
+        &self,
+        mode: EnrollmentMode,
+    ) -> io::Result<(Option<Enrollment>, Registration)> {
         let staged = self.staged_enrollment()?;
-        let active = self.read();
-        if let Some(pending) = staged.checked_enrollment(&self.enrollment_path())? {
-            if let Ok(active) = active
-                && active.receiver_id.as_ref() == Some(&pending.receiver_id)
-                && matches!(&pending.phase, EnrollmentPhase::Issued(token)
-                    if active.protected_receiver_token.as_ref() == Some(token))
-            {
-                return Ok(None);
-            }
-            return Ok(Some(pending));
+        let pending = staged.checked_enrollment(&self.enrollment_path())?;
+        let active = self.read_for_enrollment(mode, pending.as_ref())?;
+        Ok((self.pending_from(&staged, pending, &active)?, active))
+    }
+
+    fn read_for_enrollment(
+        &self,
+        mode: EnrollmentMode,
+        pending: Option<&Enrollment>,
+    ) -> io::Result<Registration> {
+        // A saved non-recovery enrollment already records the Sender's confirmation of replacement.
+        if !pending.map_or(mode == EnrollmentMode::Confirmed, |enrollment| {
+            !enrollment.recovering_receiver
+        }) {
+            return self.read();
         }
-        match active {
-            Ok(active) if staged.provisional_pairing.is_none() => {
-                active.checked_enrollment(&self.path)
+        self.read_committed(|path| match Self::read_file(path) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                Ok(Registration::default())
             }
-            _ => Ok(None),
+            result => result,
+        })
+    }
+
+    fn pending_from(
+        &self,
+        staged: &Registration,
+        pending: Option<Enrollment>,
+        active: &Registration,
+    ) -> io::Result<Option<Enrollment>> {
+        if let Some(pending) = pending {
+            let promoted = active.receiver_id.as_ref() == Some(&pending.receiver_id)
+                && matches!(&pending.phase, EnrollmentPhase::Issued(token)
+                    if active.protected_receiver_token.as_ref() == Some(token));
+            Ok((!promoted).then_some(pending))
+        } else if staged.provisional_pairing.is_none() {
+            active.checked_enrollment(&self.path)
+        } else {
+            Ok(None)
         }
     }
 
@@ -214,10 +223,39 @@ impl RegistrationStore {
         expected: &Enrollment,
         phase: &EnrollmentPhase<Vec<u8>>,
     ) -> io::Result<()> {
+        self.save_enrollment_phase(expected, phase, EnrollmentMode::Confirmed)
+    }
+
+    pub fn save_resumed_enrollment(
+        &self,
+        expected: &Enrollment,
+        phase: &EnrollmentPhase<Vec<u8>>,
+    ) -> io::Result<()> {
+        self.save_enrollment_phase(expected, phase, EnrollmentMode::Resume)
+    }
+
+    fn save_enrollment_phase(
+        &self,
+        expected: &Enrollment,
+        phase: &EnrollmentPhase<Vec<u8>>,
+        mode: EnrollmentMode,
+    ) -> io::Result<()> {
         let _writer = registration_writer()?;
         let mut staged = self.staged_enrollment()?;
+        let pending = staged.checked_enrollment(&self.enrollment_path())?;
+        let authorization = if expected.recovering_receiver {
+            Some(expected)
+        } else {
+            pending.as_ref()
+        };
+        let active = self.read_for_enrollment(mode, authorization)?;
+        if mode == EnrollmentMode::Resume
+            && self.pending_from(&staged, pending, &active)?.as_ref() != Some(expected)
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         if expected.recovering_receiver {
-            if !self.read()?.is_recovery_target(&expected.receiver_id) {
+            if !active.is_recovery_target(&expected.receiver_id) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             // The current pairing attempt replaces staging abandoned before enrollment was saved.
@@ -229,7 +267,7 @@ impl RegistrationStore {
             if expected.recovering_receiver || staged.provisional_pairing.is_some() {
                 (staged, self.enrollment_path())
             } else {
-                (self.read()?, self.path.clone())
+                (active, self.path.clone())
             };
         if rejected(&path, &expected.operation_id)? {
             return Err(io::ErrorKind::InvalidData.into());
@@ -244,6 +282,23 @@ impl RegistrationStore {
         &self,
         operation_id: &str,
         completed: bool,
+    ) -> io::Result<Option<String>> {
+        self.finish_enrollment_phase(operation_id, completed, EnrollmentMode::Confirmed)
+    }
+
+    pub fn finish_resumed_enrollment(
+        &self,
+        operation_id: &str,
+        completed: bool,
+    ) -> io::Result<Option<String>> {
+        self.finish_enrollment_phase(operation_id, completed, EnrollmentMode::Resume)
+    }
+
+    fn finish_enrollment_phase(
+        &self,
+        operation_id: &str,
+        completed: bool,
+        mode: EnrollmentMode,
     ) -> io::Result<Option<String>> {
         let _writer = registration_writer()?;
         let path = self.enrollment_path();
@@ -262,18 +317,7 @@ impl RegistrationStore {
             if rejected(&path, operation_id)? {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let mut active = match self.read() {
-                Ok(active) => active,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    Registration::default()
-                }
-                Err(error) => return Err(error),
-            };
+            let mut active = self.read_for_enrollment(mode, Some(&enrollment))?;
             let pairing_id = active.promote(enrollment, pairing)?;
             replace_json(&self.path, &active)?;
             if active.recovery_refresh_pending
@@ -329,7 +373,7 @@ fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
 }
 
 impl Registration {
-    fn is_recovery_target(&self, receiver_id: &str) -> bool {
+    pub(super) fn is_recovery_target(&self, receiver_id: &str) -> bool {
         !self.receiver_revoked && self.receiver_id.as_deref() == Some(receiver_id)
     }
 

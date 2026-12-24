@@ -221,7 +221,7 @@ fn unusable_local_credentials_require_explicit_replacement_and_keep_the_old_pair
             move || Some(service),
             || {},
             path.clone(),
-            PairingStart::ResumePending,
+            PairingStart::Fresh,
         );
         support::wait_for(
             || {
