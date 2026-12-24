@@ -5,6 +5,7 @@ use super::{DeliveryStatus, Snapshot};
 pub enum Command {
     CancelPairing,
     SessionLocked,
+    SessionUnlocked { epoch: u64 },
     PopupClosed { order: u64, reason: PopupClose },
     Refresh,
     Delivery(DeliveryStatus),

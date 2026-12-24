@@ -8,6 +8,8 @@ pub(crate) mod shortcut;
 mod tray;
 
 pub(crate) use clipboard::write_unicode_clipboard;
+#[cfg(test)]
+pub(crate) use clipboard::{CAPTURED_WRITES, copy_latest_otp};
 pub(crate) use clipboard::{ClipboardError, read_unicode_clipboard};
 pub use instance::{ActivationListener, Instance};
 pub(crate) use popup::{

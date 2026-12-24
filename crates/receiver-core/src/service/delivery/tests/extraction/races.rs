@@ -1,6 +1,6 @@
 use super::*;
 
-fn pause_once(
+pub(super) fn pause_once(
     entered: oneshot::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 ) -> Arc<dyn Fn() + Send + Sync> {

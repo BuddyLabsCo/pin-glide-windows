@@ -16,6 +16,7 @@ mod built_in;
 mod custom_http;
 mod ordering;
 mod races;
+mod unlock;
 
 type Peer = WebSocketStream<DuplexStream>;
 async fn with_delivery(

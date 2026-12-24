@@ -222,7 +222,19 @@ where
     ) -> Result<(), DeliveryStatus> {
         match frame {
             Some(Ok(Message::Text(text))) => {
-                let arrival = Arrival::capture(self.updates.unlocked_epoch());
+                let extraction = self
+                    .queue
+                    .commands
+                    .as_ref()
+                    .and_then(|core| core.settings.extraction());
+                let unlocked_epoch = || self.updates.unlocked_epoch();
+                let (arrival, locked) = match &self.queue.commands {
+                    Some(core) => core.capture_delivery(
+                        unlocked_epoch,
+                        extraction.as_ref().map(|settings| settings.revision),
+                    ),
+                    None => (Arrival::capture(unlocked_epoch()), None),
+                };
                 let header: EventHeader =
                     serde_json::from_str(&text).map_err(|_| DeliveryStatus::Protocol)?;
                 if let Some(reply) = receipt(&header).map_err(|_| DeliveryStatus::Protocol)? {
@@ -253,11 +265,8 @@ where
                         text,
                         arrival,
                         hold_capacity,
-                        extraction: self
-                            .queue
-                            .settings
-                            .as_ref()
-                            .and_then(|store| store.extraction()),
+                        extraction,
+                        locked,
                     };
                     self.outbound
                         .push_back((Message::text(reply), Some(incoming)));

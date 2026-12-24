@@ -32,7 +32,7 @@ pub(super) struct SessionNotifications {
 
 impl SessionNotifications {
     pub(super) fn new(window: HWND) -> Self {
-        session_changed(false);
+        hide_until_session_known();
         let mut network = null_mut();
         CONNECTIVITY_RANK.store(0, Ordering::Relaxed);
         #[expect(
@@ -62,7 +62,7 @@ impl SessionNotifications {
         let registered = self.registered
             || unsafe { WTSRegisterSessionNotification(self.window, NOTIFY_FOR_THIS_SESSION) != 0 };
         if registered && !self.registered {
-            session_changed(super::popup::session_unlocked());
+            reconcile_session();
         }
         self.registered = registered;
         registered
@@ -83,7 +83,7 @@ impl Drop for SessionNotifications {
                 CancelMibChangeNotify2(self.network);
             }
         }
-        session_changed(super::popup::session_unlocked());
+        reconcile_session();
     }
 }
 
@@ -100,15 +100,48 @@ unsafe extern "system" fn network_changed(_: *const c_void, hint: NL_NETWORK_CON
 }
 
 pub(super) fn session_changed(unlocked: bool) {
-    let _ = POPUP_EPOCH.try_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
-        Some((previous & !1).wrapping_add(2) | u64::from(!unlocked))
-    });
-    if !unlocked {
-        if let Some(core) = crate::application::current_core() {
-            let _ = core.commands.submit(receiver_core::Command::SessionLocked);
-        }
-        crate::ui::close_sms();
+    use receiver_core::Command;
+
+    let core = crate::application::current_core();
+    if !unlocked && let Some(core) = &core {
+        let _ = core.commands.submit(Command::SessionLocked);
     }
+    let epoch = set_popup_epoch(unlocked);
+    if !unlocked {
+        crate::ui::close_sms();
+    } else if let Some(core) = core {
+        let _ = core.commands.submit(Command::SessionUnlocked { epoch });
+    }
+}
+
+fn reconcile_session() {
+    if let Some(unlocked) = super::popup::session_unlocked() {
+        session_changed(unlocked);
+    } else {
+        hide_until_session_known();
+    }
+}
+
+fn hide_until_session_known() {
+    set_popup_epoch(false);
+    crate::ui::close_sms();
+}
+
+fn set_popup_epoch(unlocked: bool) -> u64 {
+    let next_epoch = |previous: u64| {
+        let locked = u64::from(!unlocked);
+        if previous & 1 == locked {
+            previous
+        } else {
+            (previous & !1).wrapping_add(2) | locked
+        }
+    };
+    let previous = POPUP_EPOCH
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+            Some(next_epoch(previous))
+        })
+        .unwrap();
+    next_epoch(previous)
 }
 
 pub(crate) fn popup_epoch() -> Option<u64> {
@@ -121,7 +154,7 @@ pub(crate) fn popup_epoch() -> Option<u64> {
 pub(crate) fn unlocked_epoch() -> Option<u64> {
     let epoch = POPUP_EPOCH.load(Ordering::Acquire);
     (epoch & 1 == 0
-        && super::popup::session_unlocked()
+        && super::popup::session_unlocked() == Some(true)
         && POPUP_EPOCH.load(Ordering::Acquire) == epoch)
         .then_some(epoch)
 }

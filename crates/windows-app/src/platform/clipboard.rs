@@ -23,6 +23,11 @@ pub(crate) enum ClipboardWrite {
     Blocked,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CAPTURED_WRITES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn write_unicode_clipboard(
     owner: HWND,
     text: &str,
@@ -45,6 +50,12 @@ pub(super) fn write_latest_otp(owner: HWND, otp: &LatestOtp, epoch: u64) -> Clip
     )
 }
 
+pub(crate) fn copy_latest_otp(owner: HWND) -> Option<ClipboardWrite> {
+    let epoch = super::unlocked_epoch()?;
+    let otp = crate::application::current_core()?.latest_otp()?;
+    Some(write_latest_otp(owner, &otp, epoch))
+}
+
 fn write_clipboard(
     owner: HWND,
     text: &str,
@@ -52,6 +63,17 @@ fn write_clipboard(
     is_current: impl Fn() -> bool,
     publish_if_current: impl FnOnce(&mut dyn FnMut() -> ClipboardWrite) -> Option<ClipboardWrite>,
 ) -> ClipboardWrite {
+    #[cfg(test)]
+    if CAPTURED_WRITES.with_borrow(Option::is_some) {
+        if super::unlocked_epoch() != Some(epoch) || !is_current() {
+            return ClipboardWrite::Blocked;
+        }
+        return publish_if_current(&mut || {
+            CAPTURED_WRITES.with_borrow_mut(|writes| writes.as_mut().unwrap().push(text.into()));
+            ClipboardWrite::Written
+        })
+        .unwrap_or(ClipboardWrite::Blocked);
+    }
     let text = zeroize::Zeroizing::new(super::wide(text));
     // SAFETY: transfer the movable allocation to Windows only if SetClipboardData succeeds.
     unsafe {
