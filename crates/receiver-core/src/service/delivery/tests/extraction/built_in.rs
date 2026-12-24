@@ -1,80 +1,52 @@
 use std::{
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read},
     sync::atomic::{AtomicU8, AtomicUsize, Ordering},
     thread,
 };
 
-use serde_json::{Value, json};
+use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::*;
 use crate::{
-    CustomModel, ExtractionProvider, Inference,
     registration::{Cleanup, RegistrationStatus, RegistrationStore},
     service::{
         Service,
         tests::{socket, tls},
     },
 };
+#[path = "../../../../../tests/support/model_credentials.rs"]
+mod model_credentials;
+use model_credentials::{BASE_URL, KEY, MODEL, bundle, respond};
 
-const KEY: &str = "synthetic-temporary-model-key";
-const MODEL: &str = "synthetic-bailian-model";
-const BASE_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+mod timing;
+
+const RECEIVER_TOKEN: &str = "fixture-receiver-secret";
 const REGIONAL_BASE_URL: &str = "https://test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+const REGIONAL_MODEL: &str = "regional-model";
+const REGIONAL_KEY: &str = "other-temporary-key";
 
-type HeldInference = oneshot::Sender<oneshot::Sender<Option<String>>>;
-
-#[derive(Default)]
-struct InferenceCheck {
-    held: Mutex<Option<HeldInference>>,
-}
-
-impl ExtractionProvider for InferenceCheck {
-    fn acquire(&self) -> crate::Acquisition<'_> {
-        panic!("expected real credential acquisition");
-    }
-
-    fn infer_built_in<'a>(
-        &'a self,
-        base_url: &'a str,
-        model: &'a str,
-        key: &'a str,
-        body: &'a str,
-    ) -> Inference<'a> {
-        let expected = if body.starts_with("Refreshed") {
-            (REGIONAL_BASE_URL, "regional-model", "other-temporary-key")
-        } else {
-            (BASE_URL, MODEL, KEY)
-        };
-        assert_eq!((base_url, model, key), expected);
-        assert!(body.contains("AB07"));
-        if body.starts_with("Held") {
-            let (reply, result) = oneshot::channel();
-            self.held
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap()
-                .send(reply)
-                .unwrap();
-            return Box::pin(async { result.await.map_err(|_| ()) });
-        }
-        Box::pin(async { Ok(Some("AB07".into())) })
-    }
-
-    fn infer_custom<'a>(&'a self, _: &'a CustomModel, _: &'a str, _: &'a str) -> Inference<'a> {
-        panic!("expected Built-in inference");
-    }
-}
-
-fn bundle(expires_at: &str) -> Value {
-    json!({
-        "credential": {"apiKey": KEY, "expiresAt": expires_at},
-        "configuration": {
-            "baseUrl": format!("{BASE_URL}///"),
-            "model": MODEL, "provider": "bailian", "region": "cn-beijing"
-        }
-    })
+async fn infer(
+    calls: &mut mpsc::UnboundedReceiver<Call>,
+    expected_body: &str,
+    expected_configuration: (&str, &str, &str),
+) -> oneshot::Sender<Result<Option<String>, ()>> {
+    let Call::BuiltIn {
+        original,
+        base_url,
+        model,
+        key,
+        reply,
+    } = call(calls).await
+    else {
+        panic!("expected inference with acquired Built-in credentials");
+    };
+    assert_eq!(original, expected_body);
+    assert_eq!(
+        (base_url.as_str(), model.as_str(), key.as_str()),
+        expected_configuration
+    );
+    reply
 }
 
 fn clock(second: u8) -> OffsetDateTime {
@@ -86,10 +58,7 @@ fn clock(second: u8) -> OffsetDateTime {
 fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
     static SECOND: AtomicU8 = AtomicU8::new(0);
     let (directory, core) = delivery_fixture::extraction_core();
-    let (hold, held) = oneshot::channel();
-    core.set_test_extraction_provider(Arc::new(InferenceCheck {
-        held: Mutex::new(Some(hold)),
-    }));
+    let mut calls = provider::control(&core);
     let (listener, origin) = tls::listen("localhost");
     let mut service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
     service.model_clock = || clock(SECOND.load(Ordering::Relaxed));
@@ -100,7 +69,7 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             .accept(tls::accept_loopback(&listener))
             .unwrap();
         let mut stream = BufReader::new(stream);
-        assert_request(&mut stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
         requested.send(()).unwrap();
         response.recv_timeout(WRITE_LIMIT).unwrap();
         respond(stream.get_mut(), "200 OK", &bundle("2026-12-24T10:10:00Z"));
@@ -108,13 +77,13 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             .accept(tls::accept_loopback(&listener))
             .unwrap();
         let mut stream = BufReader::new(stream);
-        assert_request(&mut stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
         assert_eq!(SECOND.load(Ordering::Relaxed), 30);
         let mut refreshed = bundle("2026-12-24T10:20:00Z");
         refreshed["configuration"]["baseUrl"] =
             json!("https://test.cn-beijing.maas.aliyuncs.com:443/compatible-mode/v1/");
-        refreshed["configuration"]["model"] = json!("regional-model");
-        refreshed["credential"]["apiKey"] = json!("other-temporary-key");
+        refreshed["configuration"]["model"] = json!(REGIONAL_MODEL);
+        refreshed["credential"]["apiKey"] = json!(REGIONAL_KEY);
         respond(stream.get_mut(), "200 OK", &refreshed);
         listener
     });
@@ -135,6 +104,10 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             update(&core, &first, ExtractionState::Pending).await;
             request.await.unwrap();
             reply.send(()).unwrap();
+            infer(&mut calls, "First AB07", (BASE_URL, MODEL, KEY))
+                .await
+                .send(Ok(Some("AB07".into())))
+                .unwrap();
             update(
                 &core,
                 &first,
@@ -149,6 +122,10 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             });
             let second = original(&core, peer, 4, "Second AB07", true, true).await;
             update(&core, &second, ExtractionState::Pending).await;
+            infer(&mut calls, "Second AB07", (BASE_URL, MODEL, KEY))
+                .await
+                .send(Ok(Some("AB07".into())))
+                .unwrap();
             update(
                 &core,
                 &second,
@@ -157,17 +134,27 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             .await;
             let older = original(&core, peer, 5, "Held AB07", false, true).await;
             update(&core, &older, ExtractionState::Pending).await;
-            let reply = held.await.unwrap();
+            let reply = infer(&mut calls, "Held AB07", (BASE_URL, MODEL, KEY)).await;
+            assert_snapshot_private(&core);
+            assert_state_event_private(&core);
             SECOND.store(30, Ordering::Relaxed);
             let refreshed = original(&core, peer, 6, "Refreshed AB07", false, true).await;
             update(&core, &refreshed, ExtractionState::Pending).await;
+            infer(
+                &mut calls,
+                "Refreshed AB07",
+                (REGIONAL_BASE_URL, REGIONAL_MODEL, REGIONAL_KEY),
+            )
+            .await
+            .send(Ok(Some("AB07".into())))
+            .unwrap();
             update(
                 &core,
                 &refreshed,
                 ExtractionState::Finished(Some("AB07".into())),
             )
             .await;
-            reply.send(Some("AB07".into())).unwrap();
+            reply.send(Ok(Some("AB07".into()))).unwrap();
             update(&core, &older, ExtractionState::Finished(None)).await;
             assert!(core.next_event().is_none());
         },
@@ -195,7 +182,7 @@ fn invalid_service_responses_and_failed_protection_end_progress_without_inferenc
     };
     let core = Core::start_with_registration(RegistrationStore::from_storage(storage), true, || {})
         .unwrap();
-    core.set_test_extraction_provider(Arc::new(InferenceCheck::default()));
+    let mut calls = provider::control(&core);
     core.set_extraction_enabled(true).unwrap();
     let (listener, origin) = tls::listen("localhost");
     let mut service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
@@ -267,7 +254,7 @@ fn invalid_service_responses_and_failed_protection_end_progress_without_inferenc
         for (status, response) in responses {
             let stream = acceptor.accept(tls::accept_loopback(&listener)).unwrap();
             let mut stream = BufReader::new(stream);
-            assert_request(&mut stream);
+            model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
             respond(stream.get_mut(), status, &response);
         }
         listener
@@ -281,7 +268,9 @@ fn invalid_service_responses_and_failed_protection_end_progress_without_inferenc
                 let source = original(&core, peer, id, "Original AB07", false, false).await;
                 update(&core, &source, ExtractionState::Pending).await;
                 update(&core, &source, ExtractionState::Finished(None)).await;
+                assert_snapshot_private(&core);
             }
+            assert_state_event_private(&core);
             let denied = original(&core, peer, 50, "Denied AB07", false, false).await;
             update(&core, &denied, ExtractionState::Pending).await;
             update(&core, &denied, ExtractionState::Finished(None)).await;
@@ -289,6 +278,7 @@ fn invalid_service_responses_and_failed_protection_end_progress_without_inferenc
             assert_eq!(snapshot.status, RegistrationStatus::MissingCredential);
             assert_eq!(snapshot.pairings.len(), 2);
             original(&core, peer, 51, "Still delivered AB07", false, true).await;
+            assert!(calls.try_recv().is_err());
             assert!(core.next_event().is_none());
         },
     ));
@@ -314,7 +304,7 @@ fn delayed_acquisition(revoke: bool) {
     let (directory, core) = delivery_fixture::extraction_core();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     core.set_extraction_enabled(true).unwrap();
-    core.set_test_extraction_provider(Arc::new(InferenceCheck::default()));
+    let mut calls = provider::control(&core);
     let (listener, origin) = tls::listen("localhost");
     let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
     let (requested, request) = oneshot::channel();
@@ -324,7 +314,7 @@ fn delayed_acquisition(revoke: bool) {
             .accept(tls::accept_loopback(&listener))
             .unwrap();
         let mut stream = BufReader::new(stream);
-        assert_request(&mut stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
         requested.send(std::time::Instant::now()).unwrap();
         let result = stream.read(&mut [0u8]);
         assert!(
@@ -363,7 +353,16 @@ fn delayed_acquisition(revoke: bool) {
                     (Duration::from_secs(2)..Duration::from_secs(4)).contains(&started.elapsed())
                 );
             }
-            connection_closed.await.unwrap();
+            if revoke {
+                timeout(Duration::from_secs(1), connection_closed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(started.elapsed() < Duration::from_secs(3));
+            } else {
+                connection_closed.await.unwrap();
+            }
+            assert!(calls.try_recv().is_err());
             assert!(inbox.lock().unwrap().latest().is_none());
             assert!(core.next_event().is_none());
         },
@@ -373,8 +372,61 @@ fn delayed_acquisition(revoke: bool) {
     assert_private(core, &directory);
 }
 
+const PRIVATE_MARKERS: [&str; 6] = [
+    KEY,
+    MODEL,
+    RECEIVER_TOKEN,
+    REGIONAL_KEY,
+    REGIONAL_MODEL,
+    BASE_URL,
+];
+
+fn assert_snapshot_private(core: &Core) {
+    assert_public_text(&format!(
+        "{:?} {:?} {:?}",
+        core.snapshot(),
+        core.settings(),
+        core.registration().snapshot()
+    ));
+}
+
+fn assert_state_event_private(core: &Core) {
+    let status = DeliveryStatus::Connecting;
+    core.commands.submit(Command::Delivery(status)).unwrap();
+    let Some(Event::State(snapshot)) = core.next_event() else {
+        panic!("expected a live Core state event");
+    };
+    assert_eq!(snapshot.delivery, status);
+    assert_event_private(&Event::State(snapshot));
+}
+
+pub(super) fn assert_event_private(event: &Event) {
+    match event {
+        Event::State(snapshot) => assert_public_text(&format!("{snapshot:?}")),
+        Event::Original(sms) => {
+            for field in [
+                &sms.original.body,
+                &sms.original.pairing_id,
+                &sms.sender_name,
+            ] {
+                assert_public_text(field);
+            }
+        }
+        Event::PopupUpdate(update) => {
+            if let ExtractionState::Finished(Some(code)) = &update.state {
+                assert_public_text(code);
+            }
+        }
+        Event::Refresh => {}
+    }
+}
+
+fn assert_public_text(text: &str) {
+    assert!(PRIVATE_MARKERS.iter().all(|marker| !text.contains(marker)));
+}
+
 fn assert_private(core: Core, directory: &tempfile::TempDir) {
-    let snapshot = format!("{:?} {:?}", core.snapshot(), core.settings());
+    assert_snapshot_private(&core);
     drop(core);
     let files: Vec<_> = directory
         .path()
@@ -382,8 +434,7 @@ fn assert_private(core: Core, directory: &tempfile::TempDir) {
         .unwrap()
         .map(|file| std::fs::read(file.unwrap().path()).unwrap())
         .collect();
-    for marker in [KEY, MODEL, "fixture-receiver-secret", "other-temporary-key"] {
-        assert!(!snapshot.contains(marker));
+    for marker in PRIVATE_MARKERS {
         for contents in &files {
             assert!(
                 !contents
@@ -392,32 +443,4 @@ fn assert_private(core: Core, directory: &tempfile::TempDir) {
             );
         }
     }
-}
-
-fn assert_request(stream: &mut impl std::io::BufRead) {
-    let (line, headers, body) = socket::read_request_parts(stream);
-    assert_eq!(line, "POST /v2/model/credentials HTTP/1.1\r\n");
-    assert_eq!(
-        headers
-            .iter()
-            .filter_map(|header| {
-                let (name, value) = header.split_once(':')?;
-                name.eq_ignore_ascii_case("authorization")
-                    .then_some(value.trim())
-            })
-            .collect::<Vec<_>>(),
-        ["Bearer fixture-receiver-secret"]
-    );
-    assert!(headers.iter().all(|header| {
-        !header
-            .to_ascii_lowercase()
-            .starts_with("transfer-encoding:")
-    }));
-    assert!(body.is_empty());
-}
-
-fn respond(stream: &mut impl Write, status: &str, body: &Value) {
-    let body = body.to_string();
-    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    stream.flush().unwrap();
 }

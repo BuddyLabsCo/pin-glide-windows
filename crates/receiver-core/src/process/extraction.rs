@@ -5,7 +5,11 @@ use std::{
 };
 
 use futures_util::future::BoxFuture;
-use tokio::{sync::watch, task::JoinSet, time::timeout};
+use tokio::{
+    sync::watch,
+    task::JoinSet,
+    time::{Instant, timeout, timeout_at},
+};
 
 use super::{Commands, Event, State};
 use crate::{
@@ -28,13 +32,11 @@ pub trait ExtractionProvider: Send + Sync {
     fn acquire(&self) -> Acquisition<'_>;
     fn infer_built_in<'a>(
         &'a self,
-        _base_url: &'a str,
-        _model: &'a str,
-        _api_key: &'a str,
-        _original: &'a str,
-    ) -> Inference<'a> {
-        Box::pin(async { Ok(None) })
-    }
+        base_url: &'a str,
+        model: &'a str,
+        api_key: &'a str,
+        original: &'a str,
+    ) -> Inference<'a>;
 
     fn infer_custom<'a>(
         &'a self,
@@ -286,18 +288,12 @@ impl Work {
         credential_revision: &mut Option<u64>,
     ) -> Result<Option<String>, Failure> {
         let body = &self.original.body;
-        if let ExtractionModel::BuiltIn = self.settings.model.as_ref()
-            && let Some(access) = &self.built_in
-        {
-            return self
-                .extract_built_in(access, provider, credential_revision)
-                .await;
-        }
-        let Some(provider) = provider.filter(|_| self.can_continue()) else {
-            return Ok(None);
-        };
-        match self.settings.model.as_ref() {
-            ExtractionModel::BuiltIn => {
+        match (self.settings.model.as_ref(), &self.built_in, provider) {
+            (ExtractionModel::BuiltIn, Some(access), provider) => {
+                self.extract_built_in(access, provider, credential_revision)
+                    .await
+            }
+            (ExtractionModel::BuiltIn, None, Some(provider)) if self.can_continue() => {
                 let infer = timeout(STAGE_LIMIT, provider.acquire())
                     .await
                     .map_err(|_| Failure::AcquisitionTimedOut)?
@@ -307,7 +303,9 @@ impl Work {
                 }
                 infer_before_deadline(infer(body)).await
             }
-            ExtractionModel::Custom(model, protected_key) => {
+            (ExtractionModel::Custom(model, protected_key), _, Some(provider))
+                if self.can_continue() =>
+            {
                 let key = (self.store.storage().unprotect)(protected_key)
                     .map_err(|_| Failure::InferenceFailed)?;
                 let key = std::str::from_utf8(&key)
@@ -319,6 +317,7 @@ impl Work {
                 }
                 infer_before_deadline(provider.infer_custom(model, key, body)).await
             }
+            _ => Ok(None),
         }
     }
 
@@ -335,7 +334,8 @@ impl Work {
             if !self.can_continue() || !access.is_current(revision) {
                 return Ok(None);
             }
-            let entry = timeout(STAGE_LIMIT, access.acquire(self.store.storage()))
+            let deadline = Instant::now() + STAGE_LIMIT;
+            let entry = timeout_at(deadline, access.acquire(self.store.storage().protect))
                 .await
                 .map_err(|_| Failure::AcquisitionTimedOut)?
                 .map_err(|()| Failure::AcquisitionFailed)?;
@@ -354,7 +354,7 @@ impl Work {
             {
                 return Ok(None);
             }
-            let Some(published) = access.publish(revision, entry.clone()) else {
+            let Some(published) = access.publish(revision, entry.clone(), deadline)? else {
                 return Ok(None);
             };
             revision = published;

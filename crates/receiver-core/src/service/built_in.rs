@@ -1,14 +1,17 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
 use pin_glide_http::models::{ModelConfiguration, ModelCredential, ModelProviderKey};
 use reqwest::{StatusCode, Url};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::{task::JoinSet, time::Instant};
 use zeroize::Zeroizing;
 
 use super::Service;
-use crate::{
-    Storage,
-    registration::{ModelAuthority, ReceiverCredential, RegistrationStore},
+use crate::registration::{
+    ExtractionFailure, ModelAuthority, ReceiverCredential, RegistrationStore,
 };
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -64,14 +67,23 @@ impl BuiltInAccess {
         (cache.revision, cache.entry.clone())
     }
 
-    pub(crate) fn publish(&self, revision: u64, entry: Arc<Credential>) -> Option<u64> {
+    pub(crate) fn publish(
+        &self,
+        revision: u64,
+        entry: Arc<Credential>,
+        deadline: Instant,
+    ) -> Result<Option<u64>, ExtractionFailure> {
         let mut cache = self.cache.lock().unwrap();
-        if cache.revision != revision || !entry.is_usable(self.now()) {
-            return None;
+        let usable = entry.is_usable(self.now());
+        if Instant::now() >= deadline {
+            return Err(ExtractionFailure::AcquisitionTimedOut);
+        }
+        if cache.revision != revision || !usable {
+            return Ok(None);
         }
         cache.revision = cache.revision.wrapping_add(1);
         cache.entry = Some(entry);
-        Some(cache.revision)
+        Ok(Some(cache.revision))
     }
 
     pub(crate) fn is_current(&self, revision: u64) -> bool {
@@ -96,9 +108,16 @@ impl BuiltInAccess {
         }
     }
 
-    pub(crate) async fn acquire(&self, storage: &Storage) -> Result<Arc<Credential>, ()> {
+    pub(crate) async fn acquire(
+        &self,
+        protect: fn(&[u8]) -> io::Result<Vec<u8>>,
+    ) -> Result<Arc<Credential>, ()> {
         let bundle = self.service.model_credential(&self.receiver).await?;
-        Credential::protect(bundle, storage, self.now()).map(Arc::new)
+        let now = self.now();
+        // Dropping acquisition aborts queued protection. Running host calls can only finish locally.
+        let mut protection = JoinSet::new();
+        protection.spawn_blocking(move || Credential::protect(bundle, protect, now).map(Arc::new));
+        protection.join_next().await.ok_or(())?.map_err(|_| ())?
     }
 }
 
@@ -112,7 +131,7 @@ impl Cache {
 impl Credential {
     fn protect(
         bundle: ModelCredential,
-        storage: &Storage,
+        protect: fn(&[u8]) -> io::Result<Vec<u8>>,
         now: OffsetDateTime,
     ) -> Result<Self, ()> {
         let ModelProviderKey {
@@ -132,11 +151,11 @@ impl Credential {
             || model.trim().is_empty()
             || provider != "bailian"
             || region != "cn-beijing"
-            || expires_at - now <= Duration::seconds(30)
+            || !usable_expiry(expires_at, now)
         {
             return Err(());
         }
-        let protected_key = (storage.protect)(api_key.as_bytes()).map_err(|_| ())?;
+        let protected_key = protect(api_key.as_bytes()).map_err(|_| ())?;
         if protected_key.is_empty() {
             return Err(());
         }
@@ -149,8 +168,12 @@ impl Credential {
     }
 
     fn is_usable(&self, now: OffsetDateTime) -> bool {
-        self.expires_at - now > Duration::seconds(30)
+        usable_expiry(self.expires_at, now)
     }
+}
+
+fn usable_expiry(expires_at: OffsetDateTime, now: OffsetDateTime) -> bool {
+    expires_at - now > Duration::seconds(30)
 }
 
 fn approved_base_url(value: &str) -> Option<String> {

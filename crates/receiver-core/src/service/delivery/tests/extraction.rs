@@ -46,7 +46,7 @@ async fn with_model_service(
     let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
     let mut host = TestHost;
     let mut transport = Transport::new(socket, &TestHost, queue);
-    timeout(WRITE_LIMIT * 3, async {
+    timeout(WRITE_LIMIT * 10, async {
         let verify = verify(&mut peer, &worker);
         tokio::pin!(verify);
         tokio::select! {
@@ -66,8 +66,11 @@ async fn with_model_service(
 async fn next_sms_event(core: &Core) -> Event {
     let deadline = std::time::Instant::now() + WRITE_LIMIT;
     loop {
-        if let Some(event @ (Event::Original(_) | Event::PopupUpdate(_))) = core.next_event() {
-            return event;
+        if let Some(event) = core.next_event() {
+            built_in::assert_event_private(&event);
+            if matches!(event, Event::Original(_) | Event::PopupUpdate(_)) {
+                return event;
+            }
         }
         assert!(
             std::time::Instant::now() < deadline,

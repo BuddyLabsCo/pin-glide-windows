@@ -8,6 +8,13 @@ use tokio::sync::{mpsc, oneshot};
 pub enum Call {
     Acquire(oneshot::Sender<Result<(), ()>>),
     Infer(String, oneshot::Sender<Result<Option<String>, ()>>),
+    BuiltIn {
+        original: String,
+        base_url: String,
+        model: String,
+        key: String,
+        reply: oneshot::Sender<Result<Option<String>, ()>>,
+    },
     Custom(
         String,
         CustomModel,
@@ -40,6 +47,28 @@ impl ExtractionProvider for Provider {
                 })
             });
             Ok(inference)
+        })
+    }
+
+    fn infer_built_in<'a>(
+        &'a self,
+        base_url: &'a str,
+        model: &'a str,
+        key: &'a str,
+        original: &'a str,
+    ) -> Inference<'a> {
+        Box::pin(async move {
+            let (reply, wait) = oneshot::channel();
+            self.0
+                .send(Call::BuiltIn {
+                    original: original.into(),
+                    base_url: base_url.into(),
+                    model: model.into(),
+                    key: key.into(),
+                    reply,
+                })
+                .map_err(|_| ())?;
+            wait.await.map_err(|_| ())?
         })
     }
 
