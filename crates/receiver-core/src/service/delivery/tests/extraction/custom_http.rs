@@ -119,7 +119,7 @@ fn custom_rejects_invalid_replies_and_preserves_the_previous_original_and_code()
 
 #[test]
 fn custom_logs_malformed_numeric_otp_and_accepts_null_without_a_failure() {
-    for (content, malformed) in [(r#"{"otp":null}"#, false), (r#"{"otp":1234}"#, true)] {
+    for (content, malformed) in reply_cases::NULL_AND_NUMERIC {
         let (directory, core) = delivery_fixture::extraction_core();
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         core.run(with_delivery(&core, &inbox, async |peer, _| {
@@ -177,7 +177,7 @@ fn custom_rejects_responses_over_sixty_four_kibibytes() {
         let (source, mut stream) =
             pending_custom(&core, peer, &listener, 4, "Example ABCD or 0192").await;
         stream
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n")
+            .write_all(reply_cases::OVERSIZED_HEADERS.as_bytes())
             .await
             .unwrap();
         assert_disconnected(&mut stream).await;

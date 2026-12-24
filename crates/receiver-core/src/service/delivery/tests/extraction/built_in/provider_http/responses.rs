@@ -1,10 +1,34 @@
 use std::io::Write;
 
 use super::*;
-use crate::service::delivery::tests::extraction::reply_cases;
+use reply_cases::{
+    NULL_AND_NUMERIC, OVERSIZED_HEADERS, boundary_reply, reply, response, responses, sms,
+};
 
 #[test]
 fn built_in_validates_the_shared_reply_cases_without_retry() {
+    let _directory = verify_responses(responses());
+}
+
+#[test]
+fn built_in_accepts_null_but_logs_a_numeric_otp_as_an_inference_failure() {
+    for (content, malformed) in NULL_AND_NUMERIC {
+        let directory = verify_responses(vec![
+            (response("200 OK", &boundary_reply()), Some("ABCD")),
+            (response("200 OK", &reply(content)), None),
+        ]);
+        let log = std::fs::read_to_string(directory.path().join("diagnostics.log"));
+        if malformed {
+            let log = log.unwrap();
+            assert_eq!(log.lines().count(), 1);
+            assert!(log.ends_with(" ModelInferenceFailed\n"), "{log}");
+        } else {
+            assert_eq!(log.unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+    }
+}
+
+fn verify_responses(cases: Vec<(String, Option<&'static str>)>) -> tempfile::TempDir {
     let (directory, core) = delivery_fixture::extraction_core();
     core.set_extraction_enabled(true).unwrap();
     let (listener, service) = service_peer();
@@ -15,7 +39,10 @@ fn built_in_validates_the_shared_reply_cases_without_retry() {
         respond(stream.get_mut(), "200 OK", &bundle("2099-01-01T00:00:00Z"));
         listener
     });
-    let cases = responses();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(wire, code)| (wire == OVERSIZED_HEADERS, *code))
+        .collect();
     let provider_thread = thread::spawn(move || {
         for (index, (wire, _)) in cases.into_iter().enumerate() {
             let mut stream = accept(&provider);
@@ -37,6 +64,14 @@ fn built_in_validates_the_shared_reply_cases_without_retry() {
                     "{error}"
                 );
             }
+            if wire == OVERSIZED_HEADERS {
+                stream
+                    .get_ref()
+                    .get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                model_credentials::assert_disconnected(&mut stream);
+            }
         }
         provider
     });
@@ -46,7 +81,8 @@ fn built_in_validates_the_shared_reply_cases_without_retry() {
         &inbox,
         Some(&service),
         async |peer, _| {
-            for (index, (_, expected)) in responses().into_iter().enumerate() {
+            for (index, (headers_only, expected)) in expected.into_iter().enumerate() {
+                let started = Instant::now();
                 let original = original(
                     &core,
                     peer,
@@ -63,6 +99,9 @@ fn built_in_validates_the_shared_reply_cases_without_retry() {
                     ExtractionState::Finished(expected.map(str::to_owned)),
                 )
                 .await;
+                if headers_only {
+                    assert!(started.elapsed() < crate::service::built_in::STAGE_LIMIT);
+                }
                 assert!(original.is_active());
                 assert_eq!(inbox.lock().unwrap().latest(), Some("ABCD"));
             }
@@ -72,25 +111,5 @@ fn built_in_validates_the_shared_reply_cases_without_retry() {
     assert_idle(&service_thread.join().unwrap());
     assert_idle(&provider_thread.join().unwrap());
     assert_private(core, &directory);
-}
-
-fn sms(index: usize) -> String {
-    format!("Case {index}: ABCD, AB07, AB0, AB07ABCDE, AB-07, 汉B07, 1234 and 0192")
-}
-
-fn responses() -> Vec<(String, Option<&'static str>)> {
-    use reply_cases::{boundary_reply, chunked_response, invalid_replies, reply, response};
-    let boundary = boundary_reply();
-    let oversized = boundary.replace("ABCD", "AB07");
-    let mut cases = vec![(response("200 OK", &boundary), Some("ABCD"))];
-    cases.extend(invalid_replies().map(|body| (response("200 OK", &body), None)));
-    cases.extend([
-        (response("200 OK", &reply(r#"{"otp":null}"#)), None),
-        (response("200 OK", &reply(r#"{"otp":1234}"#)), None),
-        (response("500 Internal Server Error", &reply(r#"{"otp":"AB07"}"#)), None),
-        ("HTTP/1.1 307 Temporary Redirect\r\nLocation: /compatible-mode/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), None),
-        (response("200 OK", &format!("{oversized} ")), None),
-        (chunked_response(&oversized, " "), None),
-    ]);
-    cases
+    directory
 }

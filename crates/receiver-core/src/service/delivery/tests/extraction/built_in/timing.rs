@@ -2,6 +2,52 @@ use std::sync::mpsc as blocking;
 
 use super::*;
 
+#[tokio::test]
+async fn a_failed_request_is_retired_while_a_waiter_still_holds_it() {
+    use crate::service::built_in::{Access, BuiltInAccess};
+
+    let (_directory, store) = delivery_fixture::extraction_store();
+    let receiver = store.receiver_credential().unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let server = thread::spawn(move || {
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+        respond(stream.get_mut(), "500 Internal Server Error", &json!({}));
+        listener
+    });
+    let access = Arc::new(BuiltInAccess::new(&service, &receiver));
+    let protect = store.storage().protect;
+    let (first_revision, Access::Acquiring(_, start, first)) = access.access(0, protect) else {
+        panic!("expected the initial acquisition");
+    };
+    let (joined_revision, Access::Acquiring(_, _, retained)) = access.access(0, protect) else {
+        panic!("expected to join the initial acquisition");
+    };
+    assert_eq!(joined_revision, first_revision);
+    start.send_replace(true);
+    assert!(matches!(
+        first.await,
+        Err(crate::registration::ExtractionFailure::AcquisitionFailed)
+    ));
+
+    let (next_revision, Access::Acquiring(_, _, next)) = access.access(0, protect) else {
+        panic!("expected a pending acquisition after the failure");
+    };
+    assert_ne!(next_revision, first_revision);
+    assert!(next.peek().is_none());
+    assert!(matches!(
+        retained.peek(),
+        Some(Err(
+            crate::registration::ExtractionFailure::AcquisitionFailed
+        ))
+    ));
+    assert_idle(&server.join().unwrap());
+}
+
 #[test]
 fn late_waiters_inherit_the_first_deadline_and_inference_gets_a_full_budget() {
     for succeeds in [false, true] {
