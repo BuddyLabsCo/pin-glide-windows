@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    fmt,
+    marker::PhantomData,
+    sync::{Arc, atomic::Ordering},
+};
 
 use pin_glide_http::apis::pairing_api::get_receiver_pairings_response;
 use reqwest::StatusCode;
@@ -93,7 +99,6 @@ impl Service {
 pub(super) async fn reconcile(
     service: &Service,
     credential: &ReceiverCredential,
-    startup: bool,
     queue: &DeliveryQueue,
     host: &dyn DeliveryHost,
     current: watch::Receiver<()>,
@@ -103,17 +108,18 @@ pub(super) async fn reconcile(
     };
     let credential = Arc::new(credential.clone());
     let mut changes = store.watch_changes();
-    let mut replay_cleanup = startup;
     let mut backoff = 0;
     loop {
         let revision = *changes.borrow_and_update();
         let authority = queue
             .reconciliation_job({
                 let credential = credential.clone();
+                let replay_cleanup = queue.replay_cleanup.clone();
                 move || {
                     let store = credential.store().unwrap();
-                    if replay_cleanup {
+                    if replay_cleanup.load(Ordering::Acquire) {
                         store.replay_cleanup()?;
+                        replay_cleanup.store(false, Ordering::Release);
                     }
                     store.committed_authority(&credential)
                 }
@@ -121,7 +127,7 @@ pub(super) async fn reconcile(
             .await;
         match authority {
             Some(Ok(false)) => return Reconciliation::Complete,
-            Some(Ok(true)) => replay_cleanup = false,
+            Some(Ok(true)) => {}
             _ => {
                 tokio::time::sleep(backoff_delay(&mut backoff)).await;
                 continue;
@@ -140,32 +146,19 @@ pub(super) async fn reconcile(
             Snapshot::Pairings(remote) => {
                 let mut pending = pending_add::watch_pending_adds();
                 let previous = pending.borrow_and_update().get(store.path()).cloned();
-                let changed = Arc::new(Notify::new());
-                let job = queue.reconciliation_job({
-                    let (credential, current, changed) =
-                        (credential.clone(), current.clone(), changed.clone());
-                    move || {
-                        credential.store().unwrap().reconcile_pairings(
-                            &credential,
-                            revision,
-                            remote,
-                            || current.has_changed().is_ok(),
-                            || changed.notify_one(),
-                        )
-                    }
-                });
-                let mut job = std::pin::pin!(job);
-                let result = loop {
-                    tokio::select! {
-                        biased;
-                        () = changed.notified() => host.registration_changed(),
-                        result = &mut job => break result,
-                    }
-                };
-                match result {
-                    Some(Ok(SnapshotUpdate::Applied)) => return Reconciliation::Complete,
-                    Some(Ok(SnapshotUpdate::Superseded)) => continue,
-                    Some(Ok(SnapshotUpdate::Deferred)) => {
+                match apply_snapshot(
+                    credential.clone(),
+                    revision,
+                    remote,
+                    queue,
+                    host,
+                    current.clone(),
+                )
+                .await
+                {
+                    Some(SnapshotUpdate::Applied) => return Reconciliation::Complete,
+                    Some(SnapshotUpdate::Superseded) => continue,
+                    Some(SnapshotUpdate::Deferred) => {
                         tokio::select! {
                             _ = pending.wait_for(|entries| entries.get(store.path()) != previous.as_ref()) => {}
                             _ = changes.changed() => {}
@@ -180,6 +173,51 @@ pub(super) async fn reconcile(
         tokio::select! {
             _ = changes.changed() => {}
             () = tokio::time::sleep(backoff_delay(&mut backoff)) => {}
+        }
+    }
+}
+
+async fn apply_snapshot(
+    credential: Arc<ReceiverCredential>,
+    revision: u64,
+    remote: BTreeMap<String, String>,
+    queue: &DeliveryQueue,
+    host: &dyn DeliveryHost,
+    current: watch::Receiver<()>,
+) -> Option<SnapshotUpdate> {
+    let changed = Arc::new(Notify::new());
+    let on_change = changed.clone();
+    let job = queue.reconciliation_job(move || {
+        let store = credential.store().unwrap();
+        #[cfg(test)]
+        if let Some(enter) = &store.before_reconcile {
+            enter();
+        }
+        let committed_change = Cell::new(false);
+        let result = store.reconcile_pairings(
+            &credential,
+            revision,
+            remote,
+            || current.has_changed().is_ok(),
+            || {
+                committed_change.set(true);
+                on_change.notify_one();
+            },
+        );
+        (result, committed_change.get())
+    });
+    let mut job = std::pin::pin!(job);
+    loop {
+        tokio::select! {
+            biased;
+            () = changed.notified() => host.registration_changed(),
+            completion = &mut job => {
+                let (result, committed_change) = completion?;
+                if committed_change {
+                    host.registration_changed();
+                }
+                return result.ok();
+            }
         }
     }
 }

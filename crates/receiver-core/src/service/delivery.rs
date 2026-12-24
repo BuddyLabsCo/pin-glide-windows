@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -75,6 +75,7 @@ pub struct DeliveryQueue {
     cancellation: OnceLock<DeliveryCancellation>,
     settings: Option<Arc<SettingsStore>>,
     reconciliation_jobs: Mutex<JoinSet<()>>,
+    replay_cleanup: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -124,6 +125,7 @@ impl DeliveryQueue {
                 cancellation: OnceLock::new(),
                 settings: None,
                 reconciliation_jobs: Mutex::new(JoinSet::new()),
+                replay_cleanup: Arc::default(),
             },
             Deliveries(receive),
         )

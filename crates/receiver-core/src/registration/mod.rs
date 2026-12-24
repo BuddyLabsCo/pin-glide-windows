@@ -49,6 +49,10 @@ pub struct RegistrationStore {
     #[cfg(test)]
     pub(crate) before_model_authority: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
+    pub(crate) before_reconcile: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) before_repair_persist: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
     pub(crate) extraction_diagnostic: Option<tokio::sync::mpsc::UnboundedSender<bool>>,
 }
 
@@ -155,6 +159,10 @@ impl RegistrationStore {
             before_parse: None,
             #[cfg(test)]
             before_model_authority: None,
+            #[cfg(test)]
+            before_reconcile: None,
+            #[cfg(test)]
+            before_repair_persist: None,
             #[cfg(test)]
             extraction_diagnostic: None,
             path,

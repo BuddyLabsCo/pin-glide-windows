@@ -71,6 +71,7 @@ fn truncated_add_sender_denial_blocks_r_while_delivery_still_answers() {
     let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
     let (ping, pinging) = mpsc::channel();
     let (pong, ponged) = tokio::sync::oneshot::channel();
+    let (stop, stopped) = mpsc::channel();
     let server = thread::spawn(move || {
         let tls = tls::acceptor();
         let accept = || tls.accept(tls::accept_loopback(&listener)).unwrap();
@@ -98,6 +99,7 @@ fn truncated_add_sender_denial_blocks_r_while_delivery_still_answers() {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
     });
     let credential = core.registration().receiver_credential().unwrap();
     core.run(async {
@@ -122,6 +124,7 @@ fn truncated_add_sender_denial_blocks_r_while_delivery_still_answers() {
             }
         }).await.unwrap();
     });
+    stop.send(()).unwrap();
     server.join().unwrap();
     assert_rejected_after_restart(&directory, core, &saved, &credential, &service);
 }

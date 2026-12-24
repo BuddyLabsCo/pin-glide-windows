@@ -151,10 +151,6 @@ impl RegistrationStore {
         }
     }
 
-    pub(crate) fn committed_authority(&self, credential: &ReceiverCredential) -> io::Result<bool> {
-        Ok(credential.authorizes(&self.read()?))
-    }
-
     pub(crate) fn replay_cleanup(&self) -> io::Result<()> {
         if self.known_cleanup()?.is_empty() {
             return Ok(());
@@ -286,14 +282,27 @@ impl RegistrationStore {
             }
             // Later live cleanup intents overlay the replacement until they are persisted.
         }
+        #[cfg(test)]
+        if let Some(pause) = &self.before_repair_persist {
+            pause();
+        }
         stage.persist(&self.path).map_err(|error| error.error)?;
         for event in self.accepted_cleanup() {
             event.apply(&mut next);
         }
         self.refresh_pairing_watch(&next, receiver, None);
-        self.changed();
+        let superseded = {
+            let _queues = pending();
+            let superseded = self.revision() != revision;
+            self.changed();
+            superseded
+        };
         notify();
-        Ok(outcome)
+        Ok(if superseded {
+            SnapshotUpdate::Superseded
+        } else {
+            outcome
+        })
     }
 
     fn flush_unowned_cleanup(&self) {

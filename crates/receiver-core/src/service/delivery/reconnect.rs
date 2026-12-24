@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use tokio::{
     sync::watch,
@@ -156,6 +156,7 @@ impl ConnectionLoop {
         host: &impl DeliveryHost,
         queue: &DeliveryQueue,
     ) {
+        queue.replay_cleanup.store(true, Ordering::Release);
         let connection = {
             let (_lifetime, current) = watch::channel(());
             let open = self.open(
@@ -168,7 +169,7 @@ impl ConnectionLoop {
             let mut open = std::pin::pin!(open);
             tokio::select! {
                 biased;
-                snapshot = reconcile(service, credential, true, queue, host, current) => {
+                snapshot = reconcile(service, credential, queue, host, current) => {
                     match snapshot {
                         Reconciliation::CredentialRejected => {
                             host.delivery_status(DeliveryStatus::Credential);

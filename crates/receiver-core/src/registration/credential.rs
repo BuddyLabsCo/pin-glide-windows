@@ -33,6 +33,10 @@ impl CredentialRejection {
 }
 
 impl RegistrationStore {
+    pub(crate) fn committed_authority(&self, credential: &ReceiverCredential) -> io::Result<bool> {
+        Ok(credential.authorizes(&self.read()?))
+    }
+
     pub(crate) fn model_authority(
         &self,
         receiver_id: &str,

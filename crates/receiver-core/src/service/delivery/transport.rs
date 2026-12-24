@@ -91,7 +91,7 @@ where
         let mut reconciled = false;
         let mut snapshot = std::pin::pin!(async move {
             if let Some((service, credential)) = reconciliation {
-                reconcile(service, credential, false, queue, host, current).await
+                reconcile(service, credential, queue, host, current).await
             } else {
                 Reconciliation::Complete
             }

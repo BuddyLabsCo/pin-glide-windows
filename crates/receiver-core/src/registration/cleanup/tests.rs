@@ -3,21 +3,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::*;
-
-fn store_with(directory: &tempfile::TempDir, change: impl FnOnce(&mut Value)) -> RegistrationStore {
-    let store = RegistrationStore::from_storage(crate::Storage {
-        directory: directory.path().to_owned(),
-        protect: |bytes| Ok(bytes.to_vec()),
-        unprotect: |bytes| Ok(zeroize::Zeroizing::new(bytes.to_vec())),
-    });
-    let mut saved = json!({
-        "version": 4, "receiver_id": "receiver", "protected_receiver_token": [82],
-        "active_pairings": {}
-    });
-    change(&mut saved);
-    fs::write(store.path(), saved.to_string()).unwrap();
-    store
-}
+use crate::registration_fixture::store_with;
 
 #[test]
 fn startup_handles_a_final_revocation_during_the_journal_check() {
