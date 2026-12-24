@@ -34,6 +34,10 @@ impl Commands {
             state.pending.retain(Event::is_current);
         }
         state.delivery_generation = state.delivery_generation.wrapping_add(1);
+        self.observe_delivery(state)
+    }
+
+    pub(super) fn observe_delivery(self: &Arc<Self>, state: &State) -> DeliveryObserver {
         DeliveryObserver {
             commands: self.clone(),
             generation: state.delivery_generation,

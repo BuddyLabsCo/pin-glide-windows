@@ -9,10 +9,7 @@ use serde_json::{Value, json};
 
 use super::{CreateError, PairingSession, Service, client_builder};
 
-#[path = "../../tests/support/socket.rs"]
-pub(super) mod socket;
-#[path = "../../tests/support/tls.rs"]
-pub(super) mod tls;
+pub(super) use crate::pairing_fixture::{socket, tls};
 use tls::TEST_CA;
 use tls::{accept_loopback, acceptor, listen};
 

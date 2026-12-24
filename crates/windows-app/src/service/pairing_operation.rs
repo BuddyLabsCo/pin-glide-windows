@@ -144,16 +144,6 @@ impl PairingOperation {
     }
 
     #[cfg(windows)]
-    pub(crate) fn is_startup(&self) -> bool {
-        matches!(
-            self.start,
-            PairingStart::StartupUnavailable
-                | PairingStart::ResumePending
-                | PairingStart::PairOrResume
-        )
-    }
-
-    #[cfg(windows)]
     pub(crate) fn is_standalone(&self) -> bool {
         self.standalone_core.is_some()
     }

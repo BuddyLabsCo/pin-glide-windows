@@ -193,7 +193,7 @@ async fn connect_and_promote(
         }
         Err(_) => return Err(PairingOutcome::Failed),
     };
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     if let Some(before_promotion) = &work.before_promotion {
         before_promotion();
     }

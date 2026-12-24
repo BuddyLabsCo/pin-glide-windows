@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::{
 mod request_stream;
 use request_stream::RequestStream;
 #[path = "pairing_snapshot.rs"]
-mod pairing_snapshot;
+pub(crate) mod pairing_snapshot;
 #[path = "socket.rs"]
 pub(crate) mod socket;
 use socket::accept_socket;

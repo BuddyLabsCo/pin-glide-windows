@@ -10,8 +10,7 @@ use crate::{
 use processing::StateHost;
 use tokio::sync::oneshot;
 
-#[path = "../../../../tests/support/pairing_snapshot.rs"]
-mod pairing_snapshot;
+use crate::pairing_fixture::pairing_snapshot;
 
 const SURVIVOR: &str = r#"{"items":[{"pairingId":"pair","senderId":"sender"}]}"#;
 const OLDER_REPAIR: &str = r#"{"items":[{"pairingId":"pair","senderId":"sender"},{"pairingId":"remote-only","senderId":"removed-sender"}]}"#;

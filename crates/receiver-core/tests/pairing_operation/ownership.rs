@@ -137,6 +137,38 @@ fn registered_entry_points_share_the_socket_and_inbox_until_replacement() {
     delivery.send(Message::Ping(vec![7].into())).unwrap();
     assert_eq!(delivery.read().unwrap(), Message::Pong(vec![7].into()));
 
+    let stale = core
+        .start_pairing(
+            Some(service.clone()),
+            PairingStart::ResumePending,
+            options.clone(),
+        )
+        .unwrap();
+    wait_for(
+        || stale.progress() == PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable),
+        "late resume found no saved enrollment",
+    );
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Ready);
+    delivery.send(Message::Ping(vec![8].into())).unwrap();
+    assert_eq!(delivery.read().unwrap(), Message::Pong(vec![8].into()));
+    send_authenticated_delivery(
+        &mut delivery,
+        "pairing-1",
+        "sender-1",
+        &[8; 32],
+        ("after-resume", 2),
+        json!({"type":"verification_message","smsText":"Original after the late resume"}),
+    );
+    assert_receipt(&mut delivery, "sender-1", "after-resume");
+    wait_for(
+        || {
+            std::iter::from_fn(|| core.next_event()).any(|event| matches!(
+        event, Event::Original(message) if message.original.body == "Original after the late resume"
+    ))
+        },
+        "the original socket kept delivering after the late resume",
+    );
+
     let replacement = core
         .start_pairing(Some(service), PairingStart::Fresh, options)
         .unwrap();
@@ -154,6 +186,11 @@ fn registered_entry_points_share_the_socket_and_inbox_until_replacement() {
         "replacement creation failed",
     );
     assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
+    assert_eq!(repeated.delivery_status(), DeliveryStatus::Unregistered);
+    assert_eq!(
+        compatibility.delivery_status(),
+        DeliveryStatus::Unregistered
+    );
 }
 
 #[test]
@@ -253,4 +290,71 @@ fn add_sender_waits_for_recovery_reconciliation() {
         || core.snapshot().delivery == DeliveryStatus::Ready,
         "readiness refreshed on the original socket",
     );
+}
+
+#[test]
+fn registered_entry_points_leave_the_first_request_to_the_saved_replacement() {
+    let directory = tempdir().unwrap();
+    let core = Core::start(test_storage::storage(&directory), true, || {}).unwrap();
+    registered(&core, false);
+    let path = core.registration().path();
+    let mut previous = read_registration(path);
+    previous["protected_receiver_token"] = json!(protect(b"previous-r"));
+    fs::write(path, previous.to_string()).unwrap();
+    let pending = path.with_extension("pending.json");
+    let (listener, service) = listen();
+    listener.set_nonblocking(true).unwrap();
+    let options = settings();
+    let unreadable = br#"{"version":"#;
+    fs::write(&pending, unreadable).unwrap();
+    let failed = core
+        .start_pairing(Some(service.clone()), PairingStart::Fresh, options.clone())
+        .unwrap();
+    wait_for(
+        || failed.progress() == PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable),
+        "explicit replacement waited for storage",
+    );
+    for (bytes, expected) in [
+        (br#"{"version":"#.to_vec(), ReceptionStartup::Unavailable),
+        (serde_json::to_vec(&json!({
+            "version": 4,
+            "active_pairings": {},
+            "provisional_pairing": {
+                "session_id": "replacement", "receiver_id": "receiver-1", "pairing_id": "pairing-1",
+                "sender_id": "sender-1", "protected_key": protect(&[8;32])
+            },
+            "enrollment": {
+                "operation_id": "replacement", "session_id": "replacement", "receiver_id": "receiver-1",
+                "origin": service.origin(), "expires_at": std::time::UNIX_EPOCH,
+                "phase": {"Issued": protect(RECEIVER_TOKEN.as_bytes())}
+            }
+        })).unwrap(), ReceptionStartup::PendingEnrollment { recovering_receiver: false }),
+    ] {
+        fs::write(&pending, &bytes).unwrap();
+        let compatibility = core.start_host_pairing(
+            || panic!("pending enrollment must take precedence over the previous R"),
+            PairingStart::Registered, options.clone(), None,
+        ).unwrap();
+        wait_for(|| compatibility.worker_finished(), "registered compatibility startup settled");
+        assert_eq!(core.start_reception(Some(service.clone()), &options.connectivity, || Some(7), || None).unwrap(), expected);
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&pending).unwrap(), bytes);
+    }
+
+    let saved = fs::read(&pending).unwrap();
+    let resume = core
+        .refresh_pairing(&failed, Some(service), options)
+        .unwrap();
+    let tls = acceptor();
+    let first = accept_request(&tls, &listener, Duration::from_secs(5));
+    assert!(!first.is_pairing_snapshot());
+    assert_eq!(fs::read(&pending).unwrap(), saved);
+    let mut socket = accept_delivery(first);
+    wait_for(
+        || matches!(resume.progress(), PairingProgress::Completed { .. }),
+        "the saved issued R was promoted",
+    );
+    assert!(!pending.exists());
+    core.stop();
+    assert_peer_left(&mut socket);
 }

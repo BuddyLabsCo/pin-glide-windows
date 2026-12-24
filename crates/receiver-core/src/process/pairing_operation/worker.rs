@@ -1,11 +1,13 @@
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use super::{
-    DeliveryHost, DeliveryStatus, PairingAttempt, PairingOutcome, PairingProgress, PairingStart,
-    PairingStatus, PairingWork, ProgressUpdates, Service,
+    DeliveryHost, DeliveryStatus, PairingAttempt, PairingOperation, PairingOutcome,
+    PairingProgress, PairingSettings, PairingStart, PairingStatus, PairingWork, ProgressUpdates,
+    ReceptionStartup, Service,
     enrollment::{EnrollmentStart, finish_enrollment},
 };
 use crate::{
+    process::reception::ReceptionAdmission,
     registration::ReceiverStartup,
     service::{ClaimedPairing, PairingHandoff, PairingTarget, delivery::Reception},
 };
@@ -58,6 +60,17 @@ pub(super) async fn run(
         updates.registration_failed(&attempt, PairingOutcome::EnrollmentUnavailable);
         return;
     }
+    let resumed = if start == PairingStart::ResumePending {
+        match store.resumable_enrollment() {
+            Ok(Some(pending)) => Some(pending),
+            _ => {
+                updates.registration_failed(&attempt, PairingOutcome::EnrollmentUnavailable);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     if start != PairingStart::AddSender {
         updates.delivery_observer = work
             .reception
@@ -91,6 +104,18 @@ pub(super) async fn run(
         });
         return;
     }
+    if let Some(pending) = resumed {
+        finish_enrollment(
+            &service,
+            &work,
+            &updates,
+            stopping.as_mut(),
+            attempt,
+            EnrollmentStart::Persisted(pending),
+        )
+        .await;
+        return;
+    }
     drive_pairing(&service, &work, &updates, start, attempt, stopping.as_mut()).await;
 }
 
@@ -103,30 +128,27 @@ async fn receive_registered(
     let owner = &work.reception;
     let task = {
         let mut active = owner.active.lock().unwrap();
-        let observer = {
-            let mut state = owner.commands.state.lock().unwrap();
-            if active.is_some() || state.enrollment.is_some() || *owner.commands.stopping.borrow() {
-                updates.delivery.send_replace(state.snapshot.delivery);
-                return;
-            }
-            Arc::new(owner.commands.reserve_delivery_generation(&mut state))
+        let Ok(ReceptionAdmission::Inspect(startup, observer)) = owner.admit_startup(&active)
+        else {
+            return;
         };
+        let observer = Arc::new(observer);
         updates.delivery_observer = Some(observer.clone());
-        let store = &owner.registration;
-        let receiver = match store.receiver_credential() {
-            Ok(credential) => connect()
+        let receiver = match startup {
+            ReceiverStartup::Registered(credential) => connect()
                 .map(|service| {
                     Reception::new(
                         &service,
-                        credential,
+                        *credential,
                         updates.settings.connectivity.subscribe(),
                         updates.settings.test_code,
                     )
                 })
                 .ok_or(DeliveryStatus::Unconfigured),
-            Err(_) => Err(store
-                .receiver_authorization_failure()
-                .unwrap_or(DeliveryStatus::MissingCredential)),
+            ReceiverStartup::Unavailable => Err(DeliveryStatus::RegistrationUnavailable),
+            ReceiverStartup::UnusableCredential(status) => Err(status),
+            ReceiverStartup::Unregistered => Err(DeliveryStatus::MissingCredential),
+            ReceiverStartup::PendingEnrollment { .. } => unreachable!(),
         };
         match receiver {
             Ok(receiver) => owner
@@ -167,6 +189,39 @@ impl crate::Core {
         })
     }
 
+    /// Restart a terminal attempt using current registration state.
+    pub fn refresh_pairing(
+        &self,
+        previous: &PairingOperation,
+        service: Option<Service>,
+        settings: PairingSettings,
+    ) -> io::Result<PairingOperation> {
+        let PairingProgress::Finished(outcome) = previous.progress() else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
+        let intent = match (previous.intent, outcome) {
+            (_, PairingOutcome::EnrollmentUnavailable) => {
+                match PairingStart::stored_startup(Some(self.registration())) {
+                    ReceptionStartup::Registered => PairingStart::Registered,
+                    ReceptionStartup::PendingEnrollment { .. } => PairingStart::ResumePending,
+                    ReceptionStartup::Unavailable => PairingStart::StartupUnavailable,
+                    ReceptionStartup::Unregistered => PairingStart::PairOrResume,
+                }
+            }
+            (PairingStart::StartupUnavailable, _) => PairingStart::PairOrResume,
+            (PairingStart::ResumePending, _) if previous.recovering_receiver => {
+                PairingStart::RecoverReceiver
+            }
+            (PairingStart::ResumePending, _) => PairingStart::Fresh,
+            (intent, _) => intent,
+        };
+        let observer = previous
+            .observer
+            .as_ref()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        self.launch_pairing(|| service, intent, settings, None, false, Some(observer))
+    }
+
     pub(super) fn spawn_pairing_worker(
         &self,
         run: impl FnOnce() + Send + 'static,
@@ -190,9 +245,11 @@ impl crate::Core {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn before_pairing_promotion_for_test(&mut self, hook: impl Fn() + Send + Sync + 'static) {
+    #[cfg(test)]
+    pub(crate) fn before_pairing_promotion_for_test(
+        &mut self,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) {
         self.before_promotion = Some(Arc::new(hook));
     }
 }
@@ -206,23 +263,6 @@ async fn drive_pairing(
     mut stopping: impl Future<Output = ()> + Unpin,
 ) {
     let store = &work.reception.registration;
-    if start == PairingStart::ResumePending {
-        match store.resumable_enrollment() {
-            Ok(Some(pending)) => {
-                finish_enrollment(
-                    service,
-                    work,
-                    updates,
-                    stopping,
-                    attempt,
-                    EnrollmentStart::Persisted(pending),
-                )
-                .await
-            }
-            _ => updates.registration_failed(&attempt, PairingOutcome::EnrollmentUnavailable),
-        }
-        return;
-    }
     let credential;
     let target = match start {
         PairingStart::Fresh | PairingStart::PairOrResume => PairingTarget::NewReceiver,

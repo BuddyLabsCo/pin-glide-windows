@@ -6,9 +6,6 @@ mod fixture;
 mod ownership;
 #[path = "pairing_operation/restart.rs"]
 mod restart;
-#[cfg(feature = "test-support")]
-#[path = "pairing_operation/stale.rs"]
-mod stale;
 #[path = "support/storage.rs"]
 mod test_storage;
 

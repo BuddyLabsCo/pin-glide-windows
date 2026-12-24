@@ -56,6 +56,8 @@ pub(super) struct ReceptionOwner {
     pub(super) registration: crate::registration::RegistrationStore,
     pub(super) commands: Arc<super::Commands>,
     pub(super) runtime: tokio::runtime::Handle,
+    #[cfg(test)]
+    pub(super) fail_next_launch: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ReceptionOwner {
@@ -69,6 +71,8 @@ impl ReceptionOwner {
             registration,
             commands,
             runtime,
+            #[cfg(test)]
+            fail_next_launch: Arc::default(),
         }
     }
 }
@@ -92,6 +96,11 @@ impl DeliveryHost for ReceptionEvents {
     fn registration_changed(&self) {
         self.observer.refresh_registration();
     }
+}
+
+pub(super) enum ReceptionAdmission {
+    Existing(ReceptionStartup),
+    Inspect(ReceiverStartup, DeliveryObserver),
 }
 
 type StartupStatus = (DeliveryObserver, DeliveryStatus);
@@ -126,36 +135,9 @@ impl Core {
         test_code: fn() -> Option<&'static str>,
     ) -> io::Result<(ReceptionStartup, Option<StartupStatus>)> {
         let mut task = self.reception.active.lock().unwrap();
-        if *self.commands.stopping.borrow() {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
-        if let Some(startup) = self.commands.state.lock().unwrap().enrollment_startup() {
-            return Ok((startup, None));
-        }
-        if task.is_some() {
-            return Ok((ReceptionStartup::Registered, None));
-        }
-        let startup = self.registration.startup();
-        if let ReceiverStartup::PendingEnrollment {
-            recovering_receiver,
-        } = startup
-        {
-            return Ok((
-                ReceptionStartup::PendingEnrollment {
-                    recovering_receiver,
-                },
-                None,
-            ));
-        }
-        let observer = {
-            let mut state = self.commands.state.lock().unwrap();
-            if *self.commands.stopping.borrow() {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
-            if let Some(startup) = state.enrollment_startup() {
-                return Ok((startup, None));
-            }
-            self.commands.reserve_delivery_generation(&mut state)
+        let (startup, observer) = match self.reception.admit_startup(&task)? {
+            ReceptionAdmission::Existing(decision) => return Ok((decision, None)),
+            ReceptionAdmission::Inspect(startup, observer) => (startup, observer),
         };
         let (decision, status) = match startup {
             ReceiverStartup::Registered(credential) => {
@@ -218,6 +200,47 @@ impl Core {
 }
 
 impl ReceptionOwner {
+    pub(super) fn admit_startup(
+        &self,
+        active: &Option<ReceptionTask>,
+    ) -> io::Result<ReceptionAdmission> {
+        if *self.commands.stopping.borrow() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if let Some(startup) = self.commands.state.lock().unwrap().enrollment_startup() {
+            return Ok(ReceptionAdmission::Existing(startup));
+        }
+        if active.is_some() {
+            return Ok(ReceptionAdmission::Existing(ReceptionStartup::Registered));
+        }
+        let startup = self.registration.startup();
+        if let ReceiverStartup::PendingEnrollment {
+            recovering_receiver,
+        } = startup
+        {
+            return Ok(ReceptionAdmission::Existing(
+                ReceptionStartup::PendingEnrollment {
+                    recovering_receiver,
+                },
+            ));
+        }
+        let observer = {
+            let mut state = self.commands.state.lock().unwrap();
+            if *self.commands.stopping.borrow() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            if let Some(startup) = state.enrollment_startup() {
+                return Ok(ReceptionAdmission::Existing(startup));
+            }
+            if matches!(startup, ReceiverStartup::Unavailable) {
+                self.commands.observe_delivery(&state)
+            } else {
+                self.commands.reserve_delivery_generation(&mut state)
+            }
+        };
+        Ok(ReceptionAdmission::Inspect(startup, observer))
+    }
+
     /// Take ownership of the authenticated socket after enrollment is promoted.
     /// The returned future observes completion. Core owns cancellation and joining.
     pub(super) fn adopt(
@@ -256,6 +279,13 @@ impl ReceptionOwner {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
             active.take().unwrap().stop();
+        }
+        #[cfg(test)]
+        if self
+            .fail_next_launch
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         let runtime = self.runtime.clone();
         let store = self.registration.clone();

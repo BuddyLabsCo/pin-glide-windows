@@ -27,8 +27,10 @@ Unreadable storage, or an enrollment that disappears before resume can load it,
 produces a retryable result without starting a Service session or changing
 either registration record. The same rule applies when the pre-redemption
 check rereads either record. Retry checks storage again and resumes the saved
-operation when available. First use, QR refresh after a terminal pairing
-result, replacement and recovery are explicit actions.
+operation when available. If enrollment already promoted, retry starts
+registered reception. A late resume without a pending record leaves running
+reception attached. First use, QR refresh after a terminal pairing result,
+replacement and recovery are explicit actions.
 During a backend outage the native tray loop updates readiness, discards
 undisplayable originals and keeps the connection alive. A retry attaches
 the pending view to the existing operation.

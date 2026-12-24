@@ -5,6 +5,9 @@ extern crate self as receiver_core;
 
 pub mod delivery;
 pub mod pairing;
+#[cfg(test)]
+#[path = "../tests/support/pairing_peer.rs"]
+mod pairing_fixture;
 mod process;
 pub mod registration;
 #[cfg(test)]

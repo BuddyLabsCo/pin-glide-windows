@@ -104,7 +104,7 @@ pub struct Core {
     before_startup_status: Option<Box<dyn Fn() + Send + Sync>>,
     #[cfg(feature = "test-support")]
     fail_pairing_spawn: std::sync::atomic::AtomicBool,
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     before_promotion: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) settings: Arc<SettingsStore>,
     pub commands: Arc<Commands>,
@@ -313,7 +313,7 @@ impl Core {
             before_startup_status: None,
             #[cfg(feature = "test-support")]
             fail_pairing_spawn: Default::default(),
-            #[cfg(feature = "test-support")]
+            #[cfg(test)]
             before_promotion: None,
             settings,
             commands,

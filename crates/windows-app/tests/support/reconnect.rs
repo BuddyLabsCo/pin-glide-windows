@@ -18,41 +18,37 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("registration.json");
     let key = dpapi::protect(&[11; 32]);
-    std::fs::write(
-        &path,
-        json!({
-            "version": 4, "receiver_id": "receiver-1",
-            "protected_receiver_token": dpapi::protect(RECEIVER_TOKEN.as_bytes()),
-            "active_pairings": {
-                "pairing-1": {"sender_id": "sender-1", "protected_key": key},
-                "pairing-2": {"sender_id": "sender-2", "protected_key": key},
-            },
-            "provisional_pairing": {
-                "session_id": "session-add", "receiver_id": "receiver-1",
-                "pairing_id": "pairing-add", "sender_id": "sender-add", "protected_key": key,
-            },
-            "enrollment": {
-                "origin": "https://fixture.invalid", "session_id": "session-add",
-                "receiver_id": "receiver-1", "operation_id": "fixture-revocation",
-                "expires_at": {"secs_since_epoch": 1, "nanos_since_epoch": 0},
-                "phase": {"Issued": dpapi::protect(RECEIVER_TOKEN.as_bytes())},
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let locked = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&path)
-        .unwrap();
-    let old_bytes = fs::read(&path).unwrap();
-    let mut pending: serde_json::Value = serde_json::from_slice(&old_bytes).unwrap();
+    let active = json!({
+        "version": 4, "receiver_id": "receiver-1",
+        "protected_receiver_token": dpapi::protect(RECEIVER_TOKEN.as_bytes()),
+        "active_pairings": {
+            "pairing-1": {"sender_id": "sender-1", "protected_key": key},
+            "pairing-2": {"sender_id": "sender-2", "protected_key": key},
+        },
+        "provisional_pairing": {
+            "session_id": "session-add", "receiver_id": "receiver-1",
+            "pairing_id": "pairing-add", "sender_id": "sender-add", "protected_key": key,
+        },
+        "enrollment": {
+            "origin": "https://fixture.invalid", "session_id": "session-add",
+            "receiver_id": "receiver-1", "operation_id": "fixture-revocation",
+            "expires_at": {"secs_since_epoch": 1, "nanos_since_epoch": 0},
+            "phase": {"Issued": dpapi::protect(RECEIVER_TOKEN.as_bytes())},
+        }
+    });
+    let mut registered = active.clone();
+    registered.as_object_mut().unwrap().remove("enrollment");
+    registered
+        .as_object_mut()
+        .unwrap()
+        .remove("provisional_pairing");
+    fs::write(&path, registered.to_string()).unwrap();
+    let old_bytes = active.to_string().into_bytes();
+    let mut pending = active;
     pending["receiver_id"] = serde_json::Value::Null;
     pending["protected_receiver_token"] = serde_json::Value::Null;
     pending["active_pairings"] = json!({});
     let pending_path = path.with_extension("pending.json");
-    fs::write(&pending_path, pending.to_string()).unwrap();
     let settings = [
         (
             "settings.json",
@@ -68,12 +64,16 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     }
     let journal = path.with_extension("cleanup.json");
     let (listener, service) = listen();
+    let (connected, admitted) = mpsc::channel();
+    let (remove, removing) = mpsc::channel();
     let (pong, ready) = mpsc::channel();
     let (revoke, revoking) = mpsc::channel();
     let server = thread::spawn(move || {
         let tls = acceptor();
         let mut socket = accept_delivery(accept(&tls, &listener));
         let initial_query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
+        connected.send(()).unwrap();
+        removing.recv_timeout(Duration::from_secs(5)).unwrap();
         send_event(
             &mut socket,
             json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}),
@@ -104,6 +104,16 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         path.clone(),
         PairingStart::Registered,
     );
+    admitted.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Seed a replacement after admission so startup cannot take the pending enrollment path.
+    fs::write(&path, &old_bytes).unwrap();
+    fs::write(&pending_path, pending.to_string()).unwrap();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    remove.send(()).unwrap();
     ready.recv_timeout(Duration::from_secs(5)).unwrap();
     let read =
         || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();

@@ -20,11 +20,10 @@ pub(in crate::ui) fn main_action(
 pub(super) fn retry_startup() -> bool {
     let retry = PAIRING.with_borrow(|pairing| {
         let view = pairing.as_ref()?;
-        (view.operation.is_startup()
-            && matches!(
-                view.operation.current(),
-                PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable)
-            ))
+        matches!(
+            view.operation.current(),
+            PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable)
+        )
         .then(|| view.operation.registration().cloned())
     });
     let Some(store) = retry else { return false };

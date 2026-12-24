@@ -23,6 +23,9 @@ use crate::{
 };
 
 mod enrollment;
+#[cfg(test)]
+#[path = "../../tests/pairing_operation/stale.rs"]
+mod stale;
 mod worker;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -134,6 +137,7 @@ pub struct PairingOperation {
     delivery: watch::Receiver<DeliveryStatus>,
     worker: Worker,
     inbox: Arc<Mutex<Inbox>>,
+    registered_delivery: Option<Arc<super::Commands>>,
     pub recovering_receiver: bool,
 }
 
@@ -181,6 +185,9 @@ impl PairingOperation {
     }
 
     pub fn delivery_status(&self) -> DeliveryStatus {
+        if let Some(commands) = &self.registered_delivery {
+            return commands.state.lock().unwrap().snapshot.delivery;
+        }
         if matches!(
             self.progress(),
             PairingProgress::Finished(PairingOutcome::Canceled | PairingOutcome::Superseded)
@@ -207,7 +214,7 @@ impl PairingOperation {
 }
 
 struct PairingWork {
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     before_promotion: Option<Arc<dyn Fn() + Send + Sync>>,
     reception: ReceptionOwner,
     scoped_reception: bool,
@@ -322,37 +329,6 @@ impl Core {
             .cloned()
     }
 
-    /// Restart a terminal attempt using current registration state.
-    pub fn refresh_pairing(
-        &self,
-        previous: &PairingOperation,
-        service: Option<Service>,
-        settings: PairingSettings,
-    ) -> io::Result<PairingOperation> {
-        let PairingProgress::Finished(outcome) = previous.progress() else {
-            return Err(io::ErrorKind::WouldBlock.into());
-        };
-        let intent = match (previous.intent, outcome) {
-            (PairingStart::StartupUnavailable, _) => PairingStart::PairOrResume,
-            (PairingStart::ResumePending, PairingOutcome::EnrollmentUnavailable) => {
-                PairingStart::ResumePending
-            }
-            (PairingStart::ResumePending, _) => {
-                if previous.recovering_receiver {
-                    PairingStart::RecoverReceiver
-                } else {
-                    PairingStart::Fresh
-                }
-            }
-            (intent, _) => intent,
-        };
-        let observer = previous
-            .observer
-            .as_ref()
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        self.launch_pairing(|| service, intent, settings, None, false, Some(observer))
-    }
-
     #[doc(hidden)]
     pub fn start_host_pairing(
         &self,
@@ -391,6 +367,11 @@ impl Core {
             _ => (intent, intent == PairingStart::RecoverReceiver),
         };
         let observer = if start == PairingStart::Registered {
+            if let Some(previous) = previous
+                && (!Arc::ptr_eq(&previous.commands, &self.commands) || previous.status().is_none())
+            {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             None
         } else {
             let phase = if start == PairingStart::ResumePending {
@@ -426,7 +407,7 @@ impl Core {
         };
         let inbox = updates.inbox.clone();
         let work = PairingWork {
-            #[cfg(feature = "test-support")]
+            #[cfg(test)]
             before_promotion: self.before_promotion.clone(),
             reception: self.reception.clone(),
             scoped_reception,
@@ -475,6 +456,7 @@ impl Core {
             delivery,
             worker,
             inbox,
+            registered_delivery: (start == PairingStart::Registered).then(|| self.commands.clone()),
             recovering_receiver,
         };
         if let Some(observer) = &operation.observer {
