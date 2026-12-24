@@ -33,8 +33,22 @@ pub fn assert_disconnected(stream: &mut impl Read) {
 }
 
 pub fn assert_request(stream: &mut impl BufRead, receiver_token: &str) {
+    let (headers, body) = assert_authorized_post(stream, "/v2/model/credentials", receiver_token);
+    assert!(headers.iter().all(|header| {
+        !header
+            .to_ascii_lowercase()
+            .starts_with("transfer-encoding:")
+    }));
+    assert!(body.is_empty());
+}
+
+fn assert_authorized_post(
+    stream: &mut impl BufRead,
+    path: &str,
+    token: &str,
+) -> (Vec<String>, Vec<u8>) {
     let (line, headers, body) = read_request_parts(stream);
-    assert_eq!(line, "POST /v2/model/credentials HTTP/1.1\r\n");
+    assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
     assert_eq!(
         headers
             .iter()
@@ -44,14 +58,9 @@ pub fn assert_request(stream: &mut impl BufRead, receiver_token: &str) {
                     .then_some(value.trim())
             })
             .collect::<Vec<_>>(),
-        [format!("Bearer {receiver_token}")]
+        [format!("Bearer {token}")]
     );
-    assert!(headers.iter().all(|header| {
-        !header
-            .to_ascii_lowercase()
-            .starts_with("transfer-encoding:")
-    }));
-    assert!(body.is_empty());
+    (headers, body)
 }
 
 pub fn respond(stream: &mut impl Write, status: &str, body: &Value) {
@@ -84,6 +93,22 @@ pub mod core {
         "regional-model",
         "other-temporary-key",
     );
+
+    pub fn assert_provider_request(stream: &mut impl io::BufRead, key: &str) -> Value {
+        let (headers, body) =
+            super::assert_authorized_post(stream, "/compatible-mode/v1/chat/completions", key);
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.eq_ignore_ascii_case("host: dashscope.aliyuncs.com\r\n"))
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.eq_ignore_ascii_case("content-type: application/json\r\n"))
+        );
+        serde_json::from_slice(&body).unwrap()
+    }
 
     pub fn regional_bundle(expires_at: &str) -> Value {
         let (_, model, key) = REGIONAL;

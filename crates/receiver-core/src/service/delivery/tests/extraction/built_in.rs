@@ -23,9 +23,14 @@ use model_credentials::{
     respond,
 };
 
+mod provider_http;
 mod timing;
 
 const RECEIVER_TOKEN: &str = "fixture-receiver-secret";
+
+fn assert_idle(listener: &std::net::TcpListener) {
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+}
 
 pub(super) async fn with_model_service(
     core: &Core,
@@ -100,9 +105,33 @@ fn eligible_messages_acquire_once_and_reuse_the_protected_configuration() {
             let first = original(&core, peer, 3, "First AB07", false, false).await;
             update(&core, &first, ExtractionState::Pending).await;
             request.await.unwrap();
+            let concurrent = original(&core, peer, 7, "Concurrent 0192", false, true).await;
+            update(&core, &concurrent, ExtractionState::Pending).await;
             reply.send(()).unwrap();
-            infer(&mut calls, "First AB07", (BASE_URL, MODEL, KEY))
-                .await
+            let mut replies = std::collections::HashMap::new();
+            for _ in 0..2 {
+                let call = call(&mut calls).await;
+                let Call::BuiltIn { original, .. } = &call else {
+                    panic!("expected Built-in inference");
+                };
+                let original = original.clone();
+                let response = call.expect_built_in(&original, (BASE_URL, MODEL, KEY));
+                assert!(replies.insert(original, response).is_none());
+            }
+            replies
+                .remove("Concurrent 0192")
+                .unwrap()
+                .send(Ok(Some("0192".into())))
+                .unwrap();
+            update(
+                &core,
+                &concurrent,
+                ExtractionState::Finished(Some("0192".into())),
+            )
+            .await;
+            replies
+                .remove("First AB07")
+                .unwrap()
                 .send(Ok(Some("AB07".into())))
                 .unwrap();
             update(

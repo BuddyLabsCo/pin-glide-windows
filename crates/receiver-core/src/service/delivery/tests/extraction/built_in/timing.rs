@@ -3,6 +3,117 @@ use std::sync::mpsc as blocking;
 use super::*;
 
 #[test]
+fn late_waiters_inherit_the_first_deadline_and_inference_gets_a_full_budget() {
+    for succeeds in [false, true] {
+        let (_directory, core) = delivery_fixture::extraction_core();
+        let mut calls = provider::control(&core);
+        core.set_extraction_enabled(true).unwrap();
+        let (listener, origin) = tls::listen("localhost");
+        let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+        let (requested, seen) = oneshot::channel();
+        let (release, released) = blocking::channel();
+        let server = thread::spawn(move || {
+            let stream = tls::acceptor()
+                .accept(tls::accept_loopback(&listener))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            model_credentials::assert_request(&mut stream, RECEIVER_TOKEN);
+            requested.send(()).unwrap();
+            if succeeds {
+                released.recv_timeout(WRITE_LIMIT).unwrap();
+                respond(stream.get_mut(), "200 OK", &bundle("2099-01-01T00:00:00Z"));
+            } else {
+                model_credentials::assert_disconnected(&mut stream);
+            }
+            listener
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(with_model_service(
+            &core,
+            &Default::default(),
+            Some(&service),
+            async |peer, _| {
+                // Keep paused time from auto-advancing while the external HTTPS peer is held.
+                tokio::time::pause();
+                let clock_guard = tokio::spawn(async {
+                    loop {
+                        tokio::task::yield_now().await;
+                    }
+                });
+                let start = Instant::now();
+                let first = original(&core, peer, 1, "First AB07", false, false).await;
+                update(&core, &first, ExtractionState::Pending).await;
+                let second = original(&core, peer, 2, "Second 0192", false, true).await;
+                update(&core, &second, ExtractionState::Pending).await;
+                seen.await.unwrap();
+                tokio::time::advance(Duration::from_millis(2800)).await;
+                let late = original(&core, peer, 3, "Late 0421", false, false).await;
+                update(&core, &late, ExtractionState::Pending).await;
+                if succeeds {
+                    release.send(()).unwrap();
+                    let mut replies = std::collections::HashMap::new();
+                    let wall_deadline = std::time::Instant::now() + WRITE_LIMIT;
+                    for _ in 0..3 {
+                        let call = loop {
+                            if let Ok(call) = calls.try_recv() {
+                                break call;
+                            }
+                            assert!(
+                                std::time::Instant::now() < wall_deadline,
+                                "missing inference"
+                            );
+                            tokio::task::yield_now().await;
+                        };
+                        let Call::BuiltIn { original, .. } = &call else {
+                            panic!("expected Built-in inference");
+                        };
+                        let original = original.clone();
+                        let response = call.expect_built_in(&original, (BASE_URL, MODEL, KEY));
+                        assert!(replies.insert(original, response).is_none());
+                    }
+                    tokio::time::advance(Duration::from_millis(2900)).await;
+                    assert_eq!(start.elapsed(), Duration::from_millis(5700));
+                    for (source, body, otp) in [
+                        (&late, "Late 0421", "0421"),
+                        (&second, "Second 0192", "0192"),
+                        (&first, "First AB07", "AB07"),
+                    ] {
+                        replies
+                            .remove(body)
+                            .unwrap()
+                            .send(Ok(Some(otp.into())))
+                            .unwrap();
+                        update(&core, source, ExtractionState::Finished(Some(otp.into()))).await;
+                    }
+                } else {
+                    tokio::time::advance(Duration::from_millis(201)).await;
+                    let mut pending = std::collections::BTreeSet::from([
+                        first.order(),
+                        second.order(),
+                        late.order(),
+                    ]);
+                    for _ in 0..3 {
+                        let Event::PopupUpdate(update) = next_sms_event(&core).await else {
+                            panic!("expected acquisition timeout");
+                        };
+                        assert!(pending.remove(&update.source.order()));
+                        assert!(update.state == ExtractionState::Finished(None));
+                    }
+                    assert_eq!(start.elapsed(), Duration::from_millis(3001));
+                }
+                assert!(calls.try_recv().is_err());
+                clock_guard.abort();
+                tokio::time::resume();
+            },
+        ));
+        assert_idle(&server.join().unwrap());
+    }
+}
+
+#[test]
 fn stalled_protection_expires_before_publication_and_the_next_message_fetches_again() {
     let (directory, store) = delivery_fixture::extraction_store();
     let mut storage = store.storage().clone();
@@ -137,7 +248,7 @@ fn blocked_post_protection_authority_read_clears_progress_before_it_returns() {
         },
     ));
     let listener = server.join().unwrap();
-    assert_idle_sync(&listener);
+    assert_idle(&listener);
     assert!(
         std::fs::read_to_string(directory.path().join("diagnostics.log"))
             .unwrap()
@@ -183,7 +294,7 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
         Some(&service),
         async |peer, _| {
             original(&core, peer, 1, "No code", false, false).await;
-            assert_idle(&probe).await;
+            assert_stays_idle(&probe).await;
             expected.send(()).unwrap();
             let source = original(&core, peer, 2, "First AB07", false, false).await;
             update(&core, &source, ExtractionState::Pending).await;
@@ -211,9 +322,9 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
                 );
             }
             tokio::time::resume();
-            assert_idle(&probe).await;
+            assert_stays_idle(&probe).await;
             original(&core, peer, 3, "Still no code", false, false).await;
-            assert_idle(&probe).await;
+            assert_stays_idle(&probe).await;
             assert!(calls.try_recv().is_err());
             expected.send(()).unwrap();
             let source = original(&core, peer, 4, "Later AB07", false, false).await;
@@ -234,11 +345,7 @@ fn saved_consent_does_not_fetch_until_eligible_delivery_even_across_idle_expiry(
     assert_private(core, &directory);
 }
 
-async fn assert_idle(listener: &std::net::TcpListener) {
+async fn assert_stays_idle(listener: &std::net::TcpListener) {
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_idle_sync(listener);
-}
-
-fn assert_idle_sync(listener: &std::net::TcpListener) {
-    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_idle(listener);
 }

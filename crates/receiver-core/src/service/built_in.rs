@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use futures_util::future::{BoxFuture, FutureExt, Shared, WeakShared};
 use pin_glide_http::models::{ModelConfiguration, ModelCredential, ModelProviderKey};
 use reqwest::{StatusCode, Url};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -19,6 +20,14 @@ use crate::registration::{
 };
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+pub(crate) const STAGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+type Acquisition = BoxFuture<'static, Result<Option<Arc<Credential>>, ExtractionFailure>>;
+
+pub(crate) enum Access {
+    Cached(Arc<Credential>),
+    Acquiring(Instant, Shared<Acquisition>),
+}
 
 pub(crate) struct BuiltInAccess {
     service: Service,
@@ -39,10 +48,11 @@ impl Drop for AbortQueued {
 struct Cache {
     revision: u64,
     entry: Option<Arc<Credential>>,
+    acquiring: Option<(u64, Instant, WeakShared<Acquisition>)>,
 }
 
 pub(crate) struct Credential {
-    pub(crate) base_url: String,
+    pub(crate) base_url: Url,
     pub(crate) model: String,
     pub(crate) protected_key: Zeroizing<Vec<u8>>,
     expires_at: OffsetDateTime,
@@ -69,22 +79,45 @@ impl BuiltInAccess {
         return OffsetDateTime::now_utc();
     }
 
-    pub(crate) fn cached(&self) -> (u64, Option<Arc<Credential>>) {
+    pub(crate) fn access(
+        self: &Arc<Self>,
+        consent_revision: u64,
+        protect: fn(&[u8]) -> io::Result<Vec<u8>>,
+    ) -> (u64, Access) {
         let mut cache = self.cache.lock().unwrap();
-        if cache
-            .entry
-            .as_ref()
-            .is_some_and(|entry| !entry.is_usable(self.now()))
-        {
-            cache.clear();
+        cache.expire(self.now());
+        if let Some(entry) = &cache.entry {
+            return (cache.revision, Access::Cached(entry.clone()));
         }
-        (cache.revision, cache.entry.clone())
+        if let Some((consent, deadline, pending)) = &cache.acquiring
+            && *consent == consent_revision
+            && let Some(pending) = pending.upgrade()
+        {
+            return (cache.revision, Access::Acquiring(*deadline, pending));
+        }
+        let deadline = Instant::now() + STAGE_LIMIT;
+        let access = self.clone();
+        let pending = async move {
+            let result = access.acquire(protect).await;
+            if Instant::now() >= deadline {
+                return Err(ExtractionFailure::AcquisitionTimedOut);
+            }
+            result.map_err(|()| ExtractionFailure::AcquisitionFailed)
+        }
+        .boxed()
+        .shared();
+        // The waiters own the request. Dropping the last waiter drops the HTTP future.
+        cache.revision = cache.revision.wrapping_add(1);
+        cache.acquiring = pending
+            .downgrade()
+            .map(|pending| (consent_revision, deadline, pending));
+        (cache.revision, Access::Acquiring(deadline, pending))
     }
 
     pub(crate) fn publish(
         &self,
         revision: u64,
-        entry: Arc<Credential>,
+        entry: &Arc<Credential>,
         deadline: Instant,
     ) -> Result<Option<u64>, ExtractionFailure> {
         let mut cache = self.cache.lock().unwrap();
@@ -92,21 +125,25 @@ impl BuiltInAccess {
         if Instant::now() >= deadline {
             return Err(ExtractionFailure::AcquisitionTimedOut);
         }
-        if cache.revision != revision || !usable {
+        if !usable {
             return Ok(None);
         }
-        cache.revision = cache.revision.wrapping_add(1);
-        cache.entry = Some(entry);
+        if cache.revision != revision {
+            return Ok(None);
+        }
+        cache.entry = Some(entry.clone());
+        cache.acquiring = None;
         Ok(Some(cache.revision))
     }
 
-    pub(crate) fn is_current(&self, revision: u64) -> bool {
+    pub(crate) fn is_current_revision(&self, revision: u64) -> bool {
         self.cache.lock().unwrap().revision == revision
     }
 
     pub(crate) fn usable_for_request(&self, revision: u64) -> bool {
-        let (current, entry) = self.cached();
-        current == revision && entry.is_some()
+        let mut cache = self.cache.lock().unwrap();
+        cache.expire(self.now());
+        cache.revision == revision && cache.entry.is_some()
     }
 
     pub(crate) fn invalidate(&self, revision: u64) {
@@ -122,7 +159,7 @@ impl BuiltInAccess {
         }
     }
 
-    pub(crate) async fn acquire(
+    async fn acquire(
         &self,
         protect: fn(&[u8]) -> io::Result<Vec<u8>>,
     ) -> Result<Option<Arc<Credential>>, ()> {
@@ -160,8 +197,19 @@ impl BuiltInAccess {
 }
 
 impl Cache {
+    fn expire(&mut self, now: OffsetDateTime) {
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|entry| !entry.is_usable(now))
+        {
+            self.clear();
+        }
+    }
+
     fn clear(&mut self) {
         self.entry = None;
+        self.acquiring = None;
         self.revision = self.revision.wrapping_add(1);
     }
 }
@@ -211,10 +259,10 @@ fn usable_expiry(expires_at: OffsetDateTime, now: OffsetDateTime) -> bool {
     expires_at - now > Duration::seconds(30)
 }
 
-fn approved_base_url(value: &str) -> Option<String> {
+fn approved_base_url(value: &str) -> Option<Url> {
     let (_, rest) = value.split_once("://")?;
     let (authority, path) = rest.split_once('/')?;
-    let url = Url::parse(value).ok()?;
+    let mut url = Url::parse(value).ok()?;
     let host = url.host_str()?;
     let approved_host = host == "dashscope.aliyuncs.com"
         || host
@@ -234,10 +282,8 @@ fn approved_base_url(value: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!(
-        "{}/compatible-mode/v1",
-        url.origin().ascii_serialization()
-    ))
+    url.set_path("/compatible-mode/v1");
+    Some(url)
 }
 
 impl Service {
@@ -283,19 +329,18 @@ mod tests {
         let service = Service::new("https://localhost").unwrap();
         let access = BuiltInAccess::new(&service, &receiver);
         let deadline = Instant::now() + std::time::Duration::from_secs(3);
-        let (revision, cached) = access.cached();
-        assert!(cached.is_none());
+        let revision = access.cache.lock().unwrap().revision;
         let entry = Arc::new(Credential {
-            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            base_url: Url::parse("https://dashscope.aliyuncs.com/compatible-mode/v1").unwrap(),
             model: "fixture-model".into(),
             protected_key: Zeroizing::new(vec![1]),
             expires_at: access.now() + Duration::minutes(10),
         });
         tokio::time::advance(std::time::Duration::from_secs(3)).await;
         assert!(matches!(
-            access.publish(revision, entry, deadline),
+            access.publish(revision, &entry, deadline),
             Err(ExtractionFailure::AcquisitionTimedOut)
         ));
-        assert!(access.cached().1.is_none());
+        assert!(access.cache.lock().unwrap().entry.is_none());
     }
 }

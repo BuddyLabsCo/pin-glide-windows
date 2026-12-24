@@ -4,11 +4,15 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use receiver_core::{Core, Event, delivery::ExtractionState};
+use receiver_core::{
+    Core, Event,
+    delivery::{ExtractionState, PopupClose},
+};
 use serde_json::json;
 use slint::ComponentHandle;
 use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
 
+use super::timeout::TimedPopup;
 use super::{
     Duration, Instant, STACK, SmsWindow, WORK_AREA, fixture_area, platform, popup_count, until,
 };
@@ -107,12 +111,13 @@ fn with_desktop_delivery(
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn authenticated_extraction_follows_the_live_popup_lifetime() {
-    with_desktop_delivery(false, |_, service, send, _, _| {
+    with_desktop_delivery(false, |directory, service, send, _, _| {
         let _process = application::Process::start(Some(service)).unwrap();
         let core = application::current_core().unwrap();
         core.set_extraction_enabled(true).unwrap();
         let mut calls = provider::control(&core);
         let operation = application::start_operation(PairingStart::Registered).unwrap();
+        let settings_path = directory.join("settings.json");
         slint::spawn_local(async move {
             let (completed, reply) = pending(&send, &mut calls, "First AB07").await;
             reply.send(Ok(Some("AB07".into()))).unwrap();
@@ -158,6 +163,7 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
                 .unwrap();
             core.set_extraction_enabled(true).unwrap();
             check_growth_cancellation(&send, &mut calls).await;
+            check_extraction_deadlines(&settings_path, &send, &mut calls).await;
             drop(send);
             slint::quit_event_loop().unwrap();
         })
@@ -165,6 +171,47 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
         slint::run_event_loop_until_quit().unwrap();
         operation.shutdown();
     });
+}
+
+async fn check_extraction_deadlines(
+    settings_path: &Path,
+    send: &mpsc::Sender<&'static str>,
+    calls: &mut UnboundedReceiver<Call>,
+) {
+    let settings = crate::ui::settings::test_window(settings_path);
+    settings.invoke_apply_popup_duration("2".into());
+    let first_opened = Instant::now();
+    let (first, first_reply) = pending(send, calls, "First deadline AB07").await;
+    let first_source = source_for("First deadline AB07");
+    let first = TimedPopup::displayed(first, first_source.order(), first_opened);
+    super::pause(300).await;
+    let second_opened = Instant::now();
+    let (second, second_reply) = pending(send, calls, "Second deadline 0192").await;
+    let second_source = source_for("Second deadline 0192");
+    let second = TimedPopup::displayed(second, second_source.order(), second_opened);
+    super::pause(400).await;
+    second_reply.send(Ok(Some("0192".into()))).unwrap();
+    until(Duration::from_secs(1), || second.window.get_otp() == "0192").await;
+    first_reply.send(Ok(Some("AB07".into()))).unwrap();
+    until(Duration::from_secs(1), || first.window.get_otp() == "AB07").await;
+    first.assert_expiry(2).await;
+    assert_eq!(first_source.closed(), Some(PopupClose::Expired));
+    assert!(second.window.window().is_visible());
+    second.assert_expiry(2).await;
+    assert_eq!(second_source.closed(), Some(PopupClose::Expired));
+}
+
+fn source_for(text: &str) -> receiver_core::delivery::PopupSource {
+    STACK.with_borrow(|stack| {
+        stack
+            .visible
+            .values()
+            .find_map(|popup| {
+                let source = popup.source.as_ref()?;
+                (popup.window.get_sms() == text).then(|| source.clone())
+            })
+            .unwrap()
+    })
 }
 
 async fn check_growth_cancellation(
