@@ -67,14 +67,23 @@ pub fn visible_pairing() -> Option<PairingWindow> {
     })
 }
 
-pub(super) fn enrolling() -> bool {
+fn active_enrollment() -> Option<PairingStart> {
     PAIRING.with_borrow(|view| {
-        view.as_ref().is_some_and(|view| {
-            !view.window.get_adding_device()
-                && !matches!(
-                    view.operation.current(),
-                    PairingProgress::Completed { .. } | PairingProgress::RecoveryConnected
-                )
+        let view = view.as_ref()?;
+        if view.window.get_adding_device()
+            || matches!(
+                view.operation.current(),
+                PairingProgress::Completed { .. }
+                    | PairingProgress::RecoveryConnected
+                    | PairingProgress::Finished(_)
+            )
+        {
+            return None;
+        }
+        Some(if view.window.get_recovering_receiver() {
+            PairingStart::RecoverReceiver
+        } else {
+            PairingStart::ResumePending
         })
     })
 }
@@ -116,7 +125,6 @@ fn create_view(
         .window()
         .on_close_requested(|| CloseRequestResponse::HideWindow);
     window.on_refresh(refresh);
-    window.on_register_new_receiver(recovery::register_new_receiver);
     window.on_back(back);
     window.on_finish_naming(finish_naming);
     let weak = window.as_weak();
@@ -293,6 +301,9 @@ fn back() {
 
 fn refresh() {
     retirement::retire_unavailable();
+    if recovery::register_new_receiver() {
+        return;
+    }
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {
@@ -446,6 +457,7 @@ impl View {
             PairingProgress::Completed { .. } => PairingStage::Completed,
             PairingProgress::Finished(outcome) => match outcome {
                 PairingOutcome::CreateFailed => PairingStage::CreateFailed,
+                PairingOutcome::RecoveryUnavailable => PairingStage::RecoveryUnavailable,
                 PairingOutcome::Failed | PairingOutcome::Superseded => PairingStage::Failed,
                 PairingOutcome::Expired => PairingStage::Expired,
                 PairingOutcome::Canceled => PairingStage::Canceled,

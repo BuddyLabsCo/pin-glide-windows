@@ -41,32 +41,7 @@ fn recovery_reports_usable_local_keys_and_waits_for_both_participants() {
                 });
                 result.unwrap()
             });
-            let mut request = BufReader::new(peer.accept());
-            let (line, headers, body) = socket::read_request_parts(&mut request);
-            assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
-            assert!(
-                !headers
-                    .iter()
-                    .any(|h| h.to_lowercase().starts_with("authorization:"))
-            );
-            assert_eq!(
-                serde_json::from_slice::<Value>(&body).unwrap(),
-                json!({"mode":"recover_receiver","receiverId":"receiver-1"})
-            );
-            let mut session = json!({
-                "sessionId":"recovery", "mode":"recover_receiver", "receiverId":"receiver-1",
-                "state":"awaiting_authorization", "expiresAt":EXPIRY,
-                "senderConfirmed":false, "receiverConfirmed":false
-            });
-            respond(
-                request.get_mut(),
-                &json!({
-                    "session":session, "pairingToken":"recovery-b", "pairingTokenExpiresAt":EXPIRY
-                }),
-                "201 Created",
-            );
-            drop(request);
-            let mut events = peer.open("recovery", "recovery-b", &session);
+            let (mut session, mut events) = open_recovery(&peer);
             wait_for(&core, PairingStatus::Waiting { seconds: 300 });
             let qr = sender::decode_qr(&core.observe_pairing().unwrap().qr().unwrap().0);
             assert_eq!(qr["receiverId"], "receiver-1");
@@ -111,7 +86,13 @@ fn recovery_reports_usable_local_keys_and_waits_for_both_participants() {
                     .write_all(NO_CONTENT)
                     .unwrap();
                 assert_eq!(worker.join().unwrap().err(), Some(PairingOutcome::Failed));
-                assert!(!core.registration().has_pending_enrollment());
+                assert!(
+                    !core
+                        .registration()
+                        .path()
+                        .with_extension("pending.json")
+                        .exists()
+                );
                 return;
             }
             respond(request.get_mut(), &session, "200 OK");
@@ -125,9 +106,111 @@ fn recovery_reports_usable_local_keys_and_waits_for_both_participants() {
             }
             let handoff = worker.join().unwrap().unwrap();
             assert_eq!(handoff.session.receiver_id, "receiver-1");
+            assert!(
+                !core
+                    .registration()
+                    .path()
+                    .with_extension("pending.json")
+                    .exists()
+            );
             assert_eq!(core.registration().snapshot().unwrap().pairings.len(), 2);
         });
     }
+}
+
+#[test]
+fn recovery_rejects_a_reserved_pairing_id_on_both_channels() {
+    for http_completion in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let core = Core::start(platform::storage(&directory), true, || {}).unwrap();
+        std::fs::write(
+            core.registration().path(),
+            r#"{"version":5,"receiver_id":"receiver-1","active_pairings":{}}"#,
+        )
+        .unwrap();
+        let peer = Peer::new();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let mut error = None;
+                core.run(async {
+                    error = match core
+                        .pair(
+                            &peer.service,
+                            PairingTarget::RecoverReceiver,
+                            std::future::pending::<()>(),
+                            |_| {},
+                        )
+                        .await
+                    {
+                        Ok(claim) => claim.confirm(std::future::pending::<()>()).await.err(),
+                        Err(outcome) => Some(outcome),
+                    };
+                });
+                error
+            });
+            let (mut session, mut events) = open_recovery(&peer);
+            wait_for(&core, PairingStatus::Waiting { seconds: 300 });
+            session["state"] = json!("awaiting_confirmation");
+            session["senderId"] = json!("approving-sender");
+            session["senderConfirmed"] = json!(true);
+            if !http_completion {
+                session["pairingId"] = json!("impossible");
+            }
+            send_state(&mut events, &session);
+            if http_completion {
+                let mut request = BufReader::new(peer.accept());
+                assert_eq!(
+                    socket::read_request_parts(&mut request).0,
+                    "POST /v2/pairing-sessions/recovery/complete HTTP/1.1\r\n"
+                );
+                session["state"] = json!("credential_ready");
+                session["pairingId"] = json!("impossible");
+                session["receiverConfirmed"] = json!(true);
+                respond(request.get_mut(), &session, "200 OK");
+            }
+            peer.delete("recovery", "recovery-b")
+                .write_all(NO_CONTENT)
+                .unwrap();
+            assert_eq!(worker.join().unwrap(), Some(PairingOutcome::Failed));
+            assert!(
+                !core
+                    .registration()
+                    .path()
+                    .with_extension("pending.json")
+                    .exists()
+            );
+        });
+    }
+}
+
+fn open_recovery(peer: &Peer) -> (Value, Socket) {
+    let mut request = BufReader::new(peer.accept());
+    let (line, headers, body) = socket::read_request_parts(&mut request);
+    assert_eq!(line, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+    assert!(
+        !headers
+            .iter()
+            .any(|h| h.to_lowercase().starts_with("authorization:"))
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"mode":"recover_receiver","receiverId":"receiver-1"})
+    );
+    let session = json!({
+        "sessionId":"recovery", "mode":"recover_receiver", "receiverId":"receiver-1",
+        "state":"awaiting_authorization", "expiresAt":EXPIRY,
+        "senderConfirmed":false, "receiverConfirmed":false
+    });
+    respond(
+        request.get_mut(),
+        &json!({
+            "session":session, "pairingToken":"recovery-b", "pairingTokenExpiresAt":EXPIRY
+        }),
+        "201 Created",
+    );
+    drop(request);
+    let events = peer.open("recovery", "recovery-b", &session);
+    (session, events)
 }
 
 fn respond(connection: &mut Connection, body: &Value, status: &str) {

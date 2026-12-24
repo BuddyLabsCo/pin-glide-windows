@@ -87,7 +87,10 @@ fn reject_recovery_creation(connection: Connection) {
     write_response(
         request.get_mut(),
         "404 Not Found",
-        &json!({"code":"resource_not_found"}),
+        &json!({
+            "code":"resource_not_found","status":404,"requestId":"fixture",
+            "type":"about:blank","title":"Not found","detail":"Receiver cannot be recovered"
+        }),
     );
 }
 
@@ -146,6 +149,8 @@ pub(super) async fn re_enroll() {
     let (scan, qr) = mpsc::channel::<Value>();
     let (second_scan, second_qr) = mpsc::channel::<Value>();
     let (prepared, capture_done) = mpsc::channel();
+    let (stalled, upgrade_waiting) = mpsc::channel();
+    let (resume, finish_upgrade) = mpsc::channel();
     let server = thread::spawn(move || {
         let tls = acceptor();
         capture_done.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -154,7 +159,10 @@ pub(super) async fn re_enroll() {
         let mut delivery = accept_delivery(accept(&tls, &listener));
         reject_recovery_creation(accept(&tls, &listener));
         issue_replacement(&tls, &listener, "replacement", 30, &second_qr);
-        reject_first_upgrade(accept(&tls, &listener));
+        let upgrade = accept(&tls, &listener);
+        stalled.send(()).unwrap();
+        finish_upgrade.recv_timeout(Duration::from_secs(8)).unwrap();
+        reject_first_upgrade(upgrade);
         assert_peer_left(&mut delivery);
     });
     let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
@@ -165,6 +173,7 @@ pub(super) async fn re_enroll() {
         "unreadable R in tray",
     )
     .await;
+    verify_recovery_terminal_buttons();
     verify_pair_button(main.window());
     click(main.window(), 200.0, 188.0);
     let window = ui::visible_pairing().unwrap();
@@ -199,6 +208,14 @@ pub(super) async fn re_enroll() {
     second_scan
         .send(decode_pixels(width, width, &pixels))
         .unwrap();
+    stage(&replacement, PairingStage::Connecting).await;
+    wait_for(
+        || upgrade_waiting.try_recv().is_ok(),
+        "replacement R reached its first upgrade",
+    )
+    .await;
+    reopen_pending_replacement(&main, &replacement, &path.with_extension("pending.json")).await;
+    resume.send(()).unwrap();
     stage(&replacement, PairingStage::Failed).await;
     assert!(replacement.get_qr().to_rgb8().is_none());
     assert_eq!(fs::read_to_string(&path).unwrap(), stored.to_string());
@@ -210,9 +227,86 @@ pub(super) async fn re_enroll() {
 
 async fn register_after_unavailable_recovery(recovery: PairingWindow) -> PairingWindow {
     assert!(recovery.get_recovering_receiver());
-    stage(&recovery, PairingStage::CreateFailed).await;
-    recovery.invoke_register_new_receiver();
+    stage(&recovery, PairingStage::RecoveryUnavailable).await;
+    click(recovery.window(), 220.0, 333.0);
     let pairing = ui::visible_pairing().unwrap();
     assert!(!pairing.get_recovering_receiver());
     pairing
+}
+
+async fn reopen_pending_replacement(
+    main: &windows_app::MainWindow,
+    replacement: &PairingWindow,
+    pending: &std::path::Path,
+) {
+    let staged = fs::read(pending).unwrap();
+    ui::open_settings();
+    assert!(ui::settings_visible());
+    assert!(!replacement.window().is_visible());
+    wait_for(
+        || crate::main_capture::fixture_window(420, 392).is_some(),
+        "the native Settings window appeared",
+    )
+    .await;
+    click_settings_back();
+    wait_for(
+        || main.window().is_visible(),
+        "Settings Back returned to Main",
+    )
+    .await;
+    main.invoke_open_pairing();
+    assert!(
+        replacement.window().is_visible(),
+        "Main reopened the original replacement window"
+    );
+    assert_eq!(replacement.get_stage(), PairingStage::Connecting);
+    assert_eq!(fs::read(pending).unwrap(), staged);
+}
+
+fn click_settings_back() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+    let window = crate::main_capture::fixture_window(420, 392).expect("visible Settings window");
+    // SAFETY: the handle belongs to this fixture's visible Settings window.
+    unsafe {
+        let point = (36 * crate::window_size::logical_dpi(window) / 96) as isize;
+        let position = point | (point << 16);
+        assert_ne!(PostMessageW(window, WM_MOUSEMOVE, 0, position), 0);
+        assert_ne!(PostMessageW(window, WM_LBUTTONDOWN, 1, position), 0);
+        assert_ne!(PostMessageW(window, WM_LBUTTONUP, 0, position), 0);
+    }
+}
+
+fn verify_recovery_terminal_buttons() {
+    use std::{cell::Cell, rc::Rc};
+
+    let window = PairingWindow::new().unwrap();
+    window.set_chinese(true);
+    window.show().unwrap();
+    let action = Rc::new(Cell::new(None));
+    let record = action.clone();
+    window.on_refresh(move || record.set(Some("refresh")));
+
+    for terminal in [
+        PairingStage::Failed,
+        PairingStage::Expired,
+        PairingStage::Canceled,
+    ] {
+        window.set_stage(terminal);
+        window.set_recovering_receiver(false);
+        let reference = window.window().take_snapshot().unwrap();
+        window.set_recovering_receiver(true);
+        let recovery = window.window().take_snapshot().unwrap();
+        assert!(
+            reference.as_slice() == recovery.as_slice(),
+            "recovery uses the regular retry layout for {terminal:?}"
+        );
+        assert!(pixel(&recovery, 170, 333) == pixel(&recovery, 270, 333));
+        assert!(pixel(&recovery, 170, 333) != pixel(&recovery, 150, 333));
+        click(window.window(), 220.0, 333.0);
+        assert_eq!(action.take(), Some("refresh"));
+        window.window().dispatch_event(WindowEvent::PointerExited);
+    }
+    window.hide().unwrap();
 }

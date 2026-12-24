@@ -1,19 +1,20 @@
 use receiver_core::registration::RegistrationStatus;
 use slint::ComponentHandle;
 
-use super::{PAIRING, PairingProgress, PairingStart, View, create_view};
+use super::{PAIRING, PairingOutcome, PairingProgress, PairingStart, View, create_view};
 use crate::storage::RegistrationStore;
 
 pub(in crate::ui) fn main_action(
     store: &RegistrationStore,
     unavailable: bool,
 ) -> Option<PairingStart> {
+    if let Some(phase) = super::active_enrollment() {
+        return Some(phase);
+    }
     match super::super::registration_snapshot(store) {
         Ok(snapshot) if snapshot.status == RegistrationStatus::Registered => {
             if store.recovery_refresh_pending().unwrap_or(true) {
                 None
-            } else if super::enrolling() {
-                Some(PairingStart::ResumePending)
             } else {
                 Some(PairingStart::AddSender)
             }
@@ -57,14 +58,20 @@ pub(super) fn return_to_main(view: &mut View) {
     }
 }
 
-pub(super) fn register_new_receiver() {
+pub(super) fn register_new_receiver() -> bool {
     let restart = PAIRING.with_borrow(|pairing| {
         let view = pairing.as_ref()?;
         (view.window.get_recovering_receiver()
-            && matches!(view.operation.current(), PairingProgress::Finished(_)))
+            && matches!(
+                view.operation.current(),
+                PairingProgress::Finished(PairingOutcome::RecoveryUnavailable)
+            ))
         .then(|| (view.window.get_chinese(), view.start.clone()))
     });
     if let Some((chinese, start)) = restart {
         let _ = create_view(chinese, start, true, PairingStart::Fresh);
+        true
+    } else {
+        false
     }
 }

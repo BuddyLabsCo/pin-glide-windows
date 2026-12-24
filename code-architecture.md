@@ -230,7 +230,9 @@ within 500 lines.
   registration replacement off the connection. On normal shutdown, stop
   delivery and flush accepted intents to the journal before exit. After Receiver
   revocation, the registration retains only a revocation marker. Keep settings.
-  Missing R requires explicit new registration. Installation upgrades preserve
+  With R unavailable and an existing Receiver ID, start recovery through an
+  authorized Sender. Offer explicit new registration when there is no usable
+  Receiver ID or the Service reports that the Receiver cannot be recovered. Installation upgrades preserve
   data. Uninstall removes app-owned data and registrations.
 - Keep SMS bodies in their popups and the latest OTP in memory. Keep both
   out of persistent storage and logs. Leave the OS clipboard alone on cleanup.

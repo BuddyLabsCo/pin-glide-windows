@@ -189,7 +189,7 @@ async fn apply_snapshot(
     let on_change = changed.clone();
     let job = queue.reconciliation_job(move || {
         let store = credential.store().unwrap();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(enter) = &store.before_reconcile {
             enter();
         }

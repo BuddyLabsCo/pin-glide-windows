@@ -42,6 +42,7 @@ impl Snapshot {
     pub fn validated(self, session_id: &str, receiver_id: &str, recovering: bool) -> Option<Self> {
         if self.session_id != session_id
             || self.receiver_id != receiver_id
+            || (recovering && self.pairing_id.is_some())
             || self.pairing_id.as_deref() == Some("")
             || self.sender_id.as_deref() == Some("")
         {

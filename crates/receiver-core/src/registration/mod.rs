@@ -48,7 +48,7 @@ pub struct RegistrationStore {
     pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     pub(crate) before_model_authority: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) before_reconcile: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     pub(crate) before_repair_persist: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -161,7 +161,7 @@ impl RegistrationStore {
             before_parse: None,
             #[cfg(test)]
             before_model_authority: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_reconcile: None,
             #[cfg(test)]
             before_repair_persist: None,
@@ -289,6 +289,7 @@ impl RegistrationStore {
             names: stored
                 .active_pairings
                 .into_iter()
+                .filter(|_| !stored.recovery_refresh_pending)
                 .filter_map(|(id, pairing)| pairing.name.map(|name| (id, name)))
                 .collect(),
         })

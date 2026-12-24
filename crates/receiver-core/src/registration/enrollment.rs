@@ -215,9 +215,15 @@ impl RegistrationStore {
         phase: &EnrollmentPhase<Vec<u8>>,
     ) -> io::Result<()> {
         let _writer = registration_writer()?;
-        let staged = self.staged_enrollment()?;
-        if expected.recovering_receiver && !self.read()?.is_recovery_target(&expected.receiver_id) {
-            return Err(io::ErrorKind::PermissionDenied.into());
+        let mut staged = self.staged_enrollment()?;
+        if expected.recovering_receiver {
+            if !self.read()?.is_recovery_target(&expected.receiver_id) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            // The current pairing attempt replaces staging abandoned before enrollment was saved.
+            if staged.enrollment.is_none() {
+                staged.provisional_pairing = None;
+            }
         }
         let (mut registration, path) =
             if expected.recovering_receiver || staged.provisional_pairing.is_some() {

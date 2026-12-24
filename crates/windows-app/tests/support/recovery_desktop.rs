@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 #[cfg(debug_assertions)]
 use std::sync::OnceLock;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{
+    Message,
+    protocol::{CloseFrame, frame::coding::CloseCode},
+};
 use windows_app::{PairingStage, service::DeliveryStatus, set_animation_preference_override, ui};
 
 #[cfg(debug_assertions)]
@@ -28,9 +31,9 @@ use windows_sys::Win32::{
 
 #[test]
 #[ignore = "requires an unlocked Windows desktop"]
-fn denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registration() {
+fn denied_receiver_credential_opens_recovery_and_canceled_approval_keeps_registration() {
     if !desktop_child(
-        "denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registration",
+        "denied_receiver_credential_opens_recovery_and_canceled_approval_keeps_registration",
     ) {
         return;
     }
@@ -48,6 +51,7 @@ fn denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registrat
         let (listener, service) = listen();
         let (creation, requested) = mpsc::channel();
         let (finish, finishing) = mpsc::channel();
+        let (close_ui, ui_closed) = mpsc::channel();
         let server = thread::spawn(move || {
             let tls = acceptor();
             let mut upgrade = BufReader::new(accept(&tls, &listener));
@@ -82,8 +86,13 @@ fn denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registrat
             let mut events = accept_events(accept(&tls, &listener), "recovery");
             send_state(&mut events, &waiting);
             finishing.recv_timeout(Duration::from_secs(10)).unwrap();
-            events.close(None).unwrap();
-            assert_delete(accept(&tls, &listener), "recovery");
+            waiting["state"] = json!("canceled");
+            send_state(&mut events, &waiting);
+            events.close(Some(CloseFrame {
+                code: CloseCode::Policy, reason: "pairing_session_closed".into(),
+            })).unwrap();
+            ui_closed.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         });
         let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
             .unwrap()
@@ -111,10 +120,9 @@ fn denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registrat
         wait_for(|| pairing.get_stage() == PairingStage::Waiting, "recovery QR").await;
         assert!(pairing.get_qr().to_rgb8().is_some());
         finish.send(()).unwrap();
-        server.join().unwrap();
         wait_for(
-            || pairing.get_stage() == PairingStage::Failed,
-            "approval failure reached the UI",
+            || pairing.get_stage() == PairingStage::Canceled,
+            "Sender declined approval and canceled the session",
         )
         .await;
         wait_for(
@@ -135,7 +143,10 @@ fn denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registrat
             initial["protected_receiver_token"]
         );
         assert_eq!(stored["active_pairings"], initial["active_pairings"]);
+        assert!(pairing.get_qr().to_rgb8().is_none());
         ui::close();
+        close_ui.send(()).unwrap();
+        server.join().unwrap();
         slint::quit_event_loop().unwrap();
     })
     .unwrap();

@@ -37,6 +37,12 @@ pub(super) fn for_path(path: &Path) -> Arc<RegistrationChanges> {
 }
 
 impl RegistrationStore {
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn before_reconcile_for_test(&mut self, hook: impl Fn() + Send + Sync + 'static) {
+        self.before_reconcile = Some(Arc::new(hook));
+    }
+
     pub fn snapshot(&self) -> std::io::Result<RegistrationSnapshot> {
         let stored = self.read()?;
         let status = if stored.receiver_revoked {
@@ -67,9 +73,10 @@ impl RegistrationStore {
     }
 
     fn usable_pairings(&self, stored: &super::Registration) -> bool {
-        stored.active_pairings.values().any(|pairing| {
-            usable_correlation(&pairing.sender_id) && pairing.key(&self.storage).is_some()
-        })
+        !stored.recovery_refresh_pending
+            && stored.active_pairings.values().any(|pairing| {
+                usable_correlation(&pairing.sender_id) && pairing.key(&self.storage).is_some()
+            })
     }
 
     /// Readiness for a live Delivery connection.
@@ -77,7 +84,6 @@ impl RegistrationStore {
         match self.read() {
             Ok(stored)
                 if stored.receiver_id.as_deref() == Some(receiver_id)
-                    && !stored.recovery_refresh_pending
                     && self.usable_pairings(&stored) =>
             {
                 DeliveryStatus::Ready

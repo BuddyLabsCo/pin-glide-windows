@@ -47,12 +47,16 @@ pub(super) fn seed_sender_names(path: &Path, duplicate: bool, hidden: bool) {
 }
 
 pub(super) fn main_window() -> Option<HWND> {
-    let mut main: HWND = ptr::null_mut();
-    // SAFETY: the output pointer is valid for the synchronous enumeration.
+    fixture_window(WIDTH, HEIGHT)
+}
+
+pub(super) fn fixture_window(width: i32, height: i32) -> Option<HWND> {
+    let mut search = (width, height, ptr::null_mut::<std::ffi::c_void>());
+    // SAFETY: the search pointer is valid for the synchronous enumeration.
     unsafe {
-        EnumWindows(Some(find_main), (&raw mut main) as LPARAM);
+        EnumWindows(Some(find_fixture_window), (&raw mut search) as LPARAM);
     }
-    (!main.is_null()).then_some(main)
+    (!search.2.is_null()).then_some(search.2)
 }
 
 pub(super) fn check_main(
@@ -223,16 +227,17 @@ fn with_automation<T>(
     }
 }
 
-unsafe extern "system" fn find_main(window: HWND, output: LPARAM) -> i32 {
-    // SAFETY: this is the current enumeration entry and the caller supplies a writable HWND.
+unsafe extern "system" fn find_fixture_window(window: HWND, output: LPARAM) -> i32 {
+    // SAFETY: this is the current enumeration entry and the caller supplies the search pointer.
     unsafe {
+        let (width, height, matched) = &mut *(output as *mut (i32, i32, HWND));
         let mut process = 0;
         GetWindowThreadProcessId(window, &mut process);
         if process == std::process::id()
             && IsWindowVisible(window) != 0
-            && super::window_size::client_size(window, WIDTH, HEIGHT).is_some()
+            && super::window_size::client_size(window, *width, *height).is_some()
         {
-            *(output as *mut HWND) = window;
+            *matched = window;
             return 0;
         }
     }

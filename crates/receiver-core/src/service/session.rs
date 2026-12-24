@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use zeroize::Zeroizing;
 
 use super::{
-    PairingAttempt, PairingSession, Service, SessionState, SubscriptionError,
+    CreateError, PairingAttempt, PairingSession, Service, SessionState, SubscriptionError,
     pairing_events::{PairingEvent, PairingEvents},
     pairing_snapshot::Claim,
 };
@@ -94,7 +94,15 @@ impl Core {
             };
             result
                 .map(|session| (material, session))
-                .map_err(|_| PairingOutcome::CreateFailed)
+                .map_err(|error| match (target, error) {
+                    (
+                        PairingTarget::RecoverReceiver,
+                        CreateError::Business {
+                            status: 404, code, ..
+                        },
+                    ) if code == "resource_not_found" => PairingOutcome::RecoveryUnavailable,
+                    _ => PairingOutcome::CreateFailed,
+                })
         };
         let created = tokio::select! {
             biased;
