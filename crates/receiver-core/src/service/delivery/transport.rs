@@ -234,11 +234,14 @@ where
                     self.updates.delivery_status(self.queue.refresh_readiness());
                 }
             }
-            Some(Ok(Message::Close(_))) => {
+            Some(Ok(Message::Close(frame))) => {
                 if self.probe.is_none() {
                     let _ = timeout(WRITE_LIMIT, self.socket.flush()).await;
                 }
-                return Err(DeliveryStatus::Disconnected);
+                return Err(match frame {
+                    Some(frame) if frame.code == CloseCode::Policy => DeliveryStatus::Credential,
+                    _ => DeliveryStatus::Disconnected,
+                });
             }
             Some(Err(SocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
                 return Err(DeliveryStatus::Disconnected);

@@ -47,6 +47,25 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         .open(&path)
         .unwrap();
     let old_bytes = fs::read(&path).unwrap();
+    let mut pending: serde_json::Value = serde_json::from_slice(&old_bytes).unwrap();
+    pending["receiver_id"] = serde_json::Value::Null;
+    pending["protected_receiver_token"] = serde_json::Value::Null;
+    pending["active_pairings"] = json!({});
+    let pending_path = path.with_extension("pending.json");
+    fs::write(&pending_path, pending.to_string()).unwrap();
+    let settings = [
+        (
+            "settings.json",
+            r#"{"version":3,"popup_duration_seconds":42}"#,
+        ),
+        (
+            "core-settings.json",
+            r#"{"version":1,"enabled":true,"source":"custom"}"#,
+        ),
+    ];
+    for (file, content) in settings {
+        fs::write(directory.path().join(file), content).unwrap();
+    }
     let journal = path.with_extension("cleanup.json");
     let (listener, service) = listen();
     let (pong, ready) = mpsc::channel();
@@ -98,7 +117,17 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     let restarted_directory = tempfile::tempdir().unwrap();
     let restarted_path = restarted_directory.path().join("registration.json");
     fs::copy(&path, &restarted_path).unwrap();
+    fs::copy(&pending_path, restarted_path.with_extension("pending.json")).unwrap();
     fs::copy(&journal, restarted_path.with_extension("cleanup.json")).unwrap();
+    let restarted = receiver_core::registration::RegistrationStore::from_storage(
+        windows_app::platform_storage(restarted_directory.path().to_owned()),
+    );
+    assert!(restarted.enrollment().unwrap().is_none());
+    assert!(
+        restarted
+            .finish_enrollment("fixture-revocation", true)
+            .is_err()
+    );
     assert_revoked_on_startup(restarted_path);
     server.join().unwrap();
     drop(locked);
@@ -112,6 +141,13 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     assert!(stored["active_pairings"].as_object().unwrap().is_empty());
     assert!(stored["provisional_pairing"].is_null());
     assert!(stored["enrollment"].is_null());
+    assert!(!pending_path.exists());
+    for (file, content) in settings {
+        assert_eq!(
+            fs::read_to_string(directory.path().join(file)).unwrap(),
+            content
+        );
+    }
     support::wait_for(
         || operation.delivery_status() == DeliveryStatus::Revoked,
         "Revocation did not stop the Receiver",

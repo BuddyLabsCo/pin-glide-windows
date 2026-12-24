@@ -145,7 +145,11 @@ impl ConnectionLoop {
         loop {
             let loss = connection.run(host, &mut self.state, queue).await;
             host.delivery_status(loss.status);
-            if loss.status == DeliveryStatus::Revoked || queue.is_cancelled() {
+            if matches!(
+                loss.status,
+                DeliveryStatus::Credential | DeliveryStatus::Revoked
+            ) || queue.is_cancelled()
+            {
                 return;
             }
             if !loss.resume_failed {

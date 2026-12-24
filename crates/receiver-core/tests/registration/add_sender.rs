@@ -5,6 +5,45 @@ use receiver_core::delivery::{Inbox, Original};
 use super::*;
 
 #[test]
+fn deleting_a_pairing_with_an_unreadable_key_retires_its_original_and_latest_code() {
+    let directory = tempdir().unwrap();
+    let store = RegistrationStore::from_storage(storage(&directory));
+    fs::write(
+        store.path(),
+        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{"lost":{"sender_id":"sender","name":"Home","protected_key":[1]},"spare":{"sender_id":"other","name":"Spare","protected_key":[2]}}}"#,
+    )
+    .unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let _senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
+    let original = |pairing_id: &str| {
+        let arrival = Arrival::capture(Some(0));
+        Original {
+            arrival,
+            source_time: std::time::UNIX_EPOCH,
+            pairing_id: pairing_id.into(),
+            body: "Synthetic original".into(),
+        }
+    };
+    let spare = original("spare");
+    let lost = original("lost");
+    inbox.lock().unwrap().record_code(&lost, "482913");
+    let removed = lost.from_sender("Home".into(), &inbox).source;
+
+    store.delete_unreadable_pairing("lost").unwrap();
+
+    assert!(!removed.is_active());
+    let mut codes = inbox.lock().unwrap();
+    assert!(codes.latest().is_none());
+    codes.record_code(&spare, "913482");
+    assert!(codes.latest().is_none());
+    let fresh = original("spare");
+    codes.record_code(&fresh, "246810");
+    assert_eq!(codes.latest(), Some("246810"));
+    drop(codes);
+    assert!(fresh.from_sender("Spare".into(), &inbox).source.is_active());
+}
+
+#[test]
 fn only_the_current_replacement_retires_the_previous_popup_source() {
     let directory = tempdir().unwrap();
     let store = RegistrationStore::from_storage(storage(&directory));

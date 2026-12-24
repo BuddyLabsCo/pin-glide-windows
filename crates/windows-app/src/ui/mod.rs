@@ -6,7 +6,7 @@ use receiver_core::registration::{
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
 
-use crate::service::{DeliveryStatus, PairingOperation, PairingStart, Service};
+use crate::service::{DeliveryStatus, PairingOperation, PairingProgress, PairingStart, Service};
 use crate::storage::{RegistrationStore, current_registration, registration_at};
 use crate::{MainWindow, SenderRowData, WelcomeWindow, platform};
 
@@ -131,25 +131,35 @@ pub(crate) fn update_delivery_status() {
     platform::set_delivery_status(status);
 }
 
-fn registered_revoked() -> bool {
-    REGISTERED.with_borrow(|operation| {
-        operation
-            .as_ref()
-            .is_some_and(|operation| operation.delivery_status() == DeliveryStatus::Revoked)
-    })
+fn registered_delivery_status() -> Option<DeliveryStatus> {
+    REGISTERED.with_borrow(|operation| operation.as_ref().map(PairingOperation::delivery_status))
+}
+
+fn retire_add_sender(progress: &PairingProgress) -> bool {
+    match registered_delivery_status() {
+        Some(DeliveryStatus::Revoked) => true,
+        Some(DeliveryStatus::Credential) => matches!(progress, PairingProgress::Finished(_)),
+        _ => false,
+    }
 }
 
 fn registration_snapshot(store: &RegistrationStore) -> RegistrationSnapshot {
-    if registered_revoked() {
-        return RegistrationSnapshot {
-            status: RegistrationStatus::Revoked,
+    let status = match registered_delivery_status() {
+        Some(DeliveryStatus::Revoked) => Some(RegistrationStatus::Revoked),
+        Some(DeliveryStatus::Credential) => Some(RegistrationStatus::MissingCredential),
+        _ => None,
+    };
+    if let Some(status) = status {
+        RegistrationSnapshot {
+            status,
             pairings: Vec::new(),
-        };
+        }
+    } else {
+        store.snapshot().unwrap_or(RegistrationSnapshot {
+            status: RegistrationStatus::MissingCredential,
+            pairings: Vec::new(),
+        })
     }
-    store.snapshot().unwrap_or(RegistrationSnapshot {
-        status: RegistrationStatus::MissingCredential,
-        pairings: Vec::new(),
-    })
 }
 
 fn notify_progress() {
@@ -303,7 +313,10 @@ fn registered_window(
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
         let adding = !pairing::enrolling()
-            && !registered_revoked()
+            && !matches!(
+                registered_delivery_status(),
+                Some(DeliveryStatus::Credential | DeliveryStatus::Revoked)
+            )
             && pairing_store.receiver_credential().is_ok();
         let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
         match result {
@@ -419,14 +432,13 @@ fn register_sender_actions(window: &MainWindow, store: RegistrationStore) {
             && store.delete_unreadable_pairing(&row.pairing_id).is_ok()
         {
             window.invoke_close_editor();
-            refresh_visible_main();
+            refresh_delivery_ui();
             let weak = window.as_weak();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = weak.upgrade() {
                     window.invoke_focus_first_sender(pointer);
                 }
             });
-            update_delivery_status();
             return "".into();
         }
         if window.get_chinese() {

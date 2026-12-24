@@ -311,7 +311,11 @@ impl RegistrationStore {
                 next.active_pairings.remove(pairing_id);
                 Ok(())
             },
-            |_, ()| {},
+            |committed, ()| {
+                if let Some(receiver_id) = &committed.receiver_id {
+                    self.refresh_pairing_watch(committed, receiver_id, Some(pairing_id));
+                }
+            },
         )?;
         self.changed();
         Ok(())

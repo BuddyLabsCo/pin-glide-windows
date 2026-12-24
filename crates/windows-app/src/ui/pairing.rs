@@ -261,16 +261,19 @@ pub(crate) fn refresh_progress() {
 fn retire_unavailable() {
     let view = PAIRING.with_borrow_mut(|pairing| {
         let view = pairing.as_ref()?;
-        let revoked = view.operation.delivery_status() == DeliveryStatus::Revoked;
+        let progress = view.operation.current();
+        let unavailable = match view.operation.delivery_status() {
+            DeliveryStatus::Revoked => true,
+            DeliveryStatus::Credential => matches!(progress, PairingProgress::Completed { .. }),
+            _ => view.window.get_adding_device() && super::retire_add_sender(&progress),
+        };
         let removed = !view.named
             && matches!(
-                view.operation.current(),
+                progress,
                 PairingProgress::Completed { pairing_id }
                     if view.operation.sender_label(&pairing_id).is_ok_and(|name| name.is_none())
             );
-        (revoked || removed || (view.window.get_adding_device() && super::registered_revoked()))
-            .then(|| pairing.take())
-            .flatten()
+        (unavailable || removed).then(|| pairing.take()).flatten()
     });
     if let Some(view) = view {
         let visible = view.window.window().is_visible();
@@ -299,6 +302,7 @@ fn back() {
 }
 
 fn refresh() {
+    retire_unavailable();
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {

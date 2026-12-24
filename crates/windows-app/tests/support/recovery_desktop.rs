@@ -1,6 +1,6 @@
 use std::{
-    fs, os::windows::fs::OpenOptionsExt, path::PathBuf, process::Command, sync::mpsc, thread,
-    time::Duration,
+    fs, io::BufReader, os::windows::fs::OpenOptionsExt, path::PathBuf, process::Command,
+    sync::mpsc, thread, time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ mod support;
 use super::sms_windows;
 use crate::{
     add_sender_desktop::{dpapi, evidence, registration, wait_for},
+    click,
     fixture::*,
     main_capture::{capture_rgb, write_ppm},
     select_backend,
@@ -25,6 +26,96 @@ use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::GetWindowRect,
 };
+
+#[test]
+#[ignore = "requires an unlocked Windows desktop"]
+fn denied_receiver_credential_opens_explicit_replacement_from_main() {
+    const CHILD: &str = "PIN_GLIDE_DENIED_R_DESKTOP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "denied_receiver_credential_opens_explicit_replacement_from_main",
+                "--ignored",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(child.success());
+        return;
+    }
+    select_backend();
+    set_animation_preference_override(Some(false));
+    slint::spawn_local(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registration.json");
+        let saved = registration(
+            Some(dpapi::protect(RECEIVER_TOKEN.as_bytes())),
+            &[("我的设备", "sender-1")],
+        )
+        .to_string();
+        fs::write(&path, &saved).unwrap();
+        let (listener, service) = listen();
+        let (creation, requested) = mpsc::channel();
+        let (finish, finishing) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let tls = acceptor();
+            let mut upgrade = BufReader::new(accept(&tls, &listener));
+            assert_eq!(
+                read_request_parts(&mut upgrade).0,
+                "GET /v2/receiver/events HTTP/1.1\r\n"
+            );
+            write_response(
+                upgrade.get_mut(),
+                "401 Unauthorized",
+                &json!({"code":"credential_invalid"}),
+            );
+            let mut replacement = BufReader::new(accept(&tls, &listener));
+            let (request, headers, body) = read_request_parts(&mut replacement);
+            assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
+            assert!(
+                headers
+                    .iter()
+                    .all(|header| !header.to_ascii_lowercase().starts_with("authorization:"))
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["mode"],
+                "new_receiver"
+            );
+            creation.send(()).unwrap();
+            finishing.recv_timeout(Duration::from_secs(10)).unwrap();
+            write_response(replacement.get_mut(), "503 Service Unavailable", &json!({}));
+        });
+        let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
+            .unwrap()
+            .unwrap();
+        wait_for(
+            || ui::delivery_status() == DeliveryStatus::Credential,
+            "the Service rejected R",
+        )
+        .await;
+        assert!(main.get_receiver_credential_missing());
+        assert!(!main.get_receiver_revoked());
+        assert_eq!(main.get_sender_devices().row_count(), 0);
+        evidence(main.window(), "main-rejected-r");
+        click(main.window(), 200.0, 188.0);
+        let pairing = ui::visible_pairing().unwrap();
+        assert!(!pairing.get_adding_device());
+        assert_eq!(pairing.get_stage(), windows_app::PairingStage::Preparing);
+        evidence(pairing.window(), "pair-rejected-r-preparing");
+        wait_for(
+            || requested.try_recv().is_ok(),
+            "replacement starts without the denied R",
+        )
+        .await;
+        finish.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), saved);
+        ui::close();
+        slint::quit_event_loop().unwrap();
+    })
+    .unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+}
 
 #[cfg(debug_assertions)]
 #[test]
@@ -334,22 +425,27 @@ async fn capture_popup_stack(windows: &[HWND], bottom: i32, name: &str) {
         "both layered popups have rendered on the desktop",
     )
     .await;
-    let (width, height) = (404, 340);
-    let mut image = [232, 240, 237].repeat(width * height);
+    let popup = window_bounds(windows[0]);
+    let popup_width = popup.right - popup.left;
+    let margin = (12 * popup_width + 190) / 380;
+    let width = popup_width + 2 * margin;
+    let height = windows
+        .iter()
+        .map(|&window| bottom - window_bounds(window).top)
+        .max()
+        .unwrap()
+        + 2 * margin;
+    let mut image = [232, 240, 237].repeat((width * height) as usize);
     for &window in windows {
         let bounds = window_bounds(window);
         let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-        assert_eq!(size.0, 380);
+        assert_eq!(size.0, popup_width);
         let pixels = capture_rgb(std::ptr::null_mut(), (bounds.left, bounds.top), size);
-        let top = height as i32 - 12 + bounds.top - bottom;
-        for (row, pixels) in pixels.as_chunks::<{ 380 * 3 }>().0.iter().enumerate() {
-            let offset = ((top as usize + row) * width + 12) * 3;
+        let top = height - margin + bounds.top - bottom;
+        for (row, pixels) in pixels.chunks_exact((popup_width * 3) as usize).enumerate() {
+            let offset = (((top + row as i32) * width + margin) * 3) as usize;
             image[offset..offset + pixels.len()].copy_from_slice(pixels);
         }
     }
-    write_ppm(
-        &folder.join(format!("{name}.ppm")),
-        (width as i32, height as i32),
-        &image,
-    );
+    write_ppm(&folder.join(format!("{name}.ppm")), (width, height), &image);
 }

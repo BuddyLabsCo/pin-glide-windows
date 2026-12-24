@@ -106,6 +106,10 @@ within 500 lines.
   changes and successful authentication following an unavailable key check,
   without delaying socket control frames. Cancellation and connectivity use
   portable Core operations.
+  A Delivery upgrade denied with HTTP 401 or 403, or a Delivery Close 1008,
+  stops retries with that credential. Preserve registration and Pairings and
+  show the existing unavailable-credential view. A verified `device_revoked`
+  for the authenticated Receiver applies permanent revocation.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
@@ -134,6 +138,8 @@ within 500 lines.
   through one writer. Main reads a registration snapshot with status, Pairing
   IDs, local names and repair flags. Rename by Pairing ID and display the
   committed name only after replacement succeeds.
+  Deleting a Pairing whose key is unreadable also invalidates its popup
+  sources and clears its latest code after the deletion commits.
   Stage and flush the new file before replacing the current
   one. Keep the previous committed data on failure. Read supported older
   formats and leave unreadable or newer unsupported files intact.
