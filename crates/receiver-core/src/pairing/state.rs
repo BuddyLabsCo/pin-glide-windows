@@ -31,6 +31,12 @@ pub enum EnrollmentPhase<Token> {
     Issued(Token),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EnrollmentMode {
+    Confirmed,
+    Resume,
+}
+
 pub enum EnrollmentEvent<Token> {
     Start,
     Resume,

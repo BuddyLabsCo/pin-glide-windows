@@ -237,11 +237,16 @@ within 500 lines.
   in the same write that removes Pairings absent from the snapshot.
 - Stage new-Receiver enrollment in `registration.pending.json`. A successful
   authenticated delivery upgrade promotes that record atomically. An explicit
-  replacement can recover malformed registration data. A failed replacement
+  replacement can recover malformed registration data, including when startup
+  resumes the confirmed replacement. Temporary read failures and unsupported
+  versions leave the saved enrollment available for retry. After a successful
+  redemption, keep the protected credential in the running operation and
+  retry storage access before opening Delivery. A failed replacement
   leaves the previous registration, including any provisional Pairing, intact.
   Continue reading older in-file enrollment records on startup.
   Try to persist a terminal rejection beside the enrollment file before cleaning
-  up the known attempt. A recorded rejection or successful cleanup prevents a
+  up the known attempt. Reject readable staged work even when the committed
+  file is unreadable. A recorded rejection or successful cleanup prevents a
   retry. The sidecar retains one operation ID per enrollment file. Preserve
   unreadable sidecars and retire rejected in-file enrollment on the next
   registration edit.

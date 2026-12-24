@@ -20,7 +20,7 @@ use windows_app::service::{
 use super::{dpapi, fixture::*, support::wait_for};
 
 #[path = "../../../receiver-core/tests/support/storage.rs"]
-mod test_storage;
+pub(super) mod test_storage;
 
 fn previous_registration() -> String {
     json!({
@@ -33,7 +33,7 @@ fn previous_registration() -> String {
     .to_string()
 }
 
-fn block_reads(path: &std::path::Path) -> fs::File {
+pub(super) fn block_reads(path: &std::path::Path) -> fs::File {
     fs::OpenOptions::new()
         .write(true)
         .share_mode(0)

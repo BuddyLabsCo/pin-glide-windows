@@ -6,6 +6,8 @@ mod add_sender;
 mod delivery;
 #[path = "support/dpapi.rs"]
 mod dpapi;
+#[path = "support/enrollment_restart.rs"]
+mod enrollment_restart;
 #[path = "support/pairing.rs"]
 mod fixture;
 #[path = "support/reconnect.rs"]

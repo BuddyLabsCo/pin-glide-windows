@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use super::{
     ReceiverCredential, RegistrationSnapshot, RegistrationStatus, RegistrationStore, SenderDevice,
 };
-use crate::{DeliveryStatus, delivery::usable_correlation};
+use crate::{DeliveryStatus, delivery::usable_correlation, pairing::EnrollmentMode};
 
 pub(super) struct RegistrationChanges {
     revision: watch::Sender<u64>,
@@ -48,7 +48,7 @@ pub(super) fn for_path(path: &Path) -> Arc<RegistrationChanges> {
 
 impl RegistrationStore {
     pub fn startup(&self) -> ReceiverStartup {
-        match self.read_enrollment(false) {
+        match self.read_enrollment(EnrollmentMode::Resume) {
             Ok((Some(pending), _)) => ReceiverStartup::PendingEnrollment {
                 recovering_receiver: pending.recovering_receiver,
             },

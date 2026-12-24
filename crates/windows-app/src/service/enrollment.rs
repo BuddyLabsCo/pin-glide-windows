@@ -1,12 +1,15 @@
-use std::time::SystemTime;
+use std::{
+    io,
+    time::{Duration, SystemTime},
+};
 
 use receiver_core::{
-    pairing::{EnrollmentAction, EnrollmentEvent},
+    pairing::{EnrollmentAction, EnrollmentEvent, EnrollmentMode},
     service::{PairingAttempt, PairingSession, SubscriptionError},
 };
 
 use super::{
-    PairingOutcome, PairingProgress, Service, pairing_operation::ProgressUpdates,
+    DeliveryStatus, PairingOutcome, PairingProgress, Service, pairing_operation::ProgressUpdates,
     reconnect::Reconnect,
 };
 use crate::storage::{Enrollment, RegistrationStore};
@@ -41,26 +44,26 @@ async fn register(
     attempt: &PairingAttempt,
     source: EnrollmentStart,
 ) -> Result<(), PairingOutcome> {
-    let (pending, event) = match source {
+    let (pending, mode) = match source {
         EnrollmentStart::Confirmed(session) => {
-            (start(service, store, &session)?, EnrollmentEvent::Start)
+            (start(service, store, &session)?, EnrollmentMode::Confirmed)
         }
-        EnrollmentStart::Persisted(pending) => (pending, EnrollmentEvent::Resume),
+        EnrollmentStart::Persisted(pending) => (pending, EnrollmentMode::Resume),
     };
     if pending.origin != service.origin() {
         return Err(PairingOutcome::Failed);
     }
-    let resuming = matches!(event, EnrollmentEvent::Resume);
     let operation_id = pending.operation_id.clone();
     let session_id = pending.session_id.clone();
     let result = async {
         let pending = tokio::select! {
             biased;
             _ = attempt.cancelled() => return Err(PairingOutcome::Canceled),
-            pending = issue_credential(service, store, updates, attempt, pending, event) => pending?,
+            pending = issue_credential(service, store, updates, attempt, pending, mode) => pending?,
         };
-        connect_and_promote(service, store, updates, pending, attempt, resuming).await
-    }.await;
+        connect_and_promote(service, store, updates, pending, attempt, mode).await
+    }
+    .await;
     if result == Err(PairingOutcome::Canceled) {
         attempt.discard_cancelled_registration(|| {
             let _ = store.finish_enrollment(&operation_id, false);
@@ -76,19 +79,20 @@ async fn issue_credential(
     updates: &ProgressUpdates,
     registration: &PairingAttempt,
     mut pending: Enrollment,
-    mut event: EnrollmentEvent<Vec<u8>>,
+    mode: EnrollmentMode,
 ) -> Result<Enrollment, PairingOutcome> {
-    let resuming = matches!(event, EnrollmentEvent::Resume);
+    let mut event = match mode {
+        EnrollmentMode::Confirmed => EnrollmentEvent::Start,
+        EnrollmentMode::Resume => EnrollmentEvent::Resume,
+    };
+    let write = |pending: &Enrollment, phase: &_| match mode {
+        EnrollmentMode::Confirmed => store.save_enrollment(pending, phase),
+        EnrollmentMode::Resume => store.save_resumed_enrollment(pending, phase),
+    };
     let save = |pending: &Enrollment, phase: &_| {
         registration
-            .save_registration(|| {
-                if resuming {
-                    store.save_resumed_enrollment(pending, phase)
-                } else {
-                    store.save_enrollment(pending, phase)
-                }
-            })
-            .map_err(|outcome| enrollment_storage_error(outcome, resuming))
+            .save_registration(|| write(pending, phase))
+            .map_err(|outcome| enrollment_storage_error(outcome, mode))
     };
     loop {
         let newly_issued = matches!(event, EnrollmentEvent::Issued(_));
@@ -108,18 +112,44 @@ async fn issue_credential(
                 event = pending.redeem(service, store).await?;
             }
             EnrollmentAction::Connect(phase) => {
-                if newly_issued || resuming {
+                if newly_issued {
+                    persist_issued(updates, registration, mode, || write(&pending, &phase)).await?;
+                } else if mode == EnrollmentMode::Resume {
                     save(&pending, &phase)?;
                 }
                 pending.phase = phase;
                 break;
             }
             EnrollmentAction::Fail => {
-                return reject(store, registration, &pending.operation_id, resuming);
+                return reject(store, registration, &pending.operation_id, mode);
             }
         }
     }
     Ok(pending)
+}
+
+async fn persist_issued(
+    updates: &ProgressUpdates,
+    attempt: &PairingAttempt,
+    mode: EnrollmentMode,
+    write: impl Fn() -> io::Result<()>,
+) -> Result<(), PairingOutcome> {
+    loop {
+        let mut retry = false;
+        let result = attempt.save_registration(|| {
+            write().inspect_err(|error| {
+                retry =
+                    error.raw_os_error().is_some() || error.kind() == io::ErrorKind::Unsupported;
+            })
+        });
+        if !retry {
+            return result.map_err(|outcome| enrollment_storage_error(outcome, mode));
+        }
+        updates.publish(PairingProgress::Checking);
+        updates.delivery_status(DeliveryStatus::RegistrationUnavailable);
+        // Keep the protected reply in this attempt while storage is unavailable.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 async fn connect_and_promote(
@@ -128,7 +158,7 @@ async fn connect_and_promote(
     updates: &ProgressUpdates,
     pending: Enrollment,
     attempt: &PairingAttempt,
-    resuming: bool,
+    mode: EnrollmentMode,
 ) -> Result<(), PairingOutcome> {
     updates.publish(PairingProgress::Connecting);
     let credential = pending
@@ -143,13 +173,13 @@ async fn connect_and_promote(
     let connection = match opened {
         Ok(connection) => connection,
         Err(SubscriptionError::Rejected { .. } | SubscriptionError::CredentialUnavailable) => {
-            return reject(store, attempt, &pending.operation_id, resuming);
+            return reject(store, attempt, &pending.operation_id, mode);
         }
         Err(_) => return Err(PairingOutcome::Failed),
     };
     let pairing_id = attempt
-        .promote(|| finish(store, &pending.operation_id, true, resuming))
-        .map_err(|outcome| enrollment_storage_error(outcome, resuming))?;
+        .promote(|| finish(store, &pending.operation_id, true, mode))
+        .map_err(|outcome| enrollment_storage_error(outcome, mode))?;
     updates.publish(match pairing_id {
         Some(pairing_id) => PairingProgress::Completed { pairing_id },
         None => PairingProgress::RecoveryConnected,
@@ -184,11 +214,11 @@ fn reject<T>(
     store: &RegistrationStore,
     attempt: &PairingAttempt,
     operation_id: &str,
-    resuming: bool,
+    mode: EnrollmentMode,
 ) -> Result<T, PairingOutcome> {
     attempt
-        .save_registration(|| finish(store, operation_id, false, resuming).map(drop))
-        .map_err(|outcome| enrollment_storage_error(outcome, resuming))?;
+        .save_registration(|| finish(store, operation_id, false, mode).map(drop))
+        .map_err(|outcome| enrollment_storage_error(outcome, mode))?;
     Err(PairingOutcome::Failed)
 }
 
@@ -196,17 +226,16 @@ fn finish(
     store: &RegistrationStore,
     operation_id: &str,
     completed: bool,
-    resuming: bool,
-) -> std::io::Result<Option<String>> {
-    if resuming {
-        store.finish_resumed_enrollment(operation_id, completed)
-    } else {
-        store.finish_enrollment(operation_id, completed)
+    mode: EnrollmentMode,
+) -> io::Result<Option<String>> {
+    match mode {
+        EnrollmentMode::Confirmed => store.finish_enrollment(operation_id, completed),
+        EnrollmentMode::Resume => store.finish_resumed_enrollment(operation_id, completed),
     }
 }
 
-fn enrollment_storage_error(outcome: PairingOutcome, resuming: bool) -> PairingOutcome {
-    if resuming && outcome == PairingOutcome::Failed {
+fn enrollment_storage_error(outcome: PairingOutcome, mode: EnrollmentMode) -> PairingOutcome {
+    if mode == EnrollmentMode::Resume && outcome == PairingOutcome::Failed {
         PairingOutcome::EnrollmentUnavailable
     } else {
         outcome

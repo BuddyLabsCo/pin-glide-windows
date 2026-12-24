@@ -69,11 +69,12 @@ fn startup_distinguishes_absent_unreadable_pending_and_registered_storage() {
 fn startup_reports_why_a_saved_receiver_cannot_receive() {
     let directory = tempfile::tempdir().unwrap();
     let store = RegistrationStore::from_storage(fixture::storage(&directory));
+    let protected = (store.storage().protect)(R.as_bytes()).unwrap();
     for (flags, expected) in [
         (json!({}), DeliveryStatus::MissingCredential),
         (json!({"receiver_revoked": true}), DeliveryStatus::Revoked),
         (
-            json!({"receiver_credential_rejected": true}),
+            json!({"receiver_credential_rejected": true, "protected_receiver_token": protected}),
             DeliveryStatus::Credential,
         ),
     ] {
