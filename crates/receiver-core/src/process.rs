@@ -15,6 +15,9 @@ use crate::{
     settings::{ModelSource, SettingsSnapshot, SettingsStore},
 };
 
+mod delivery_status;
+pub use delivery_status::DeliveryObserver;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingStatus {
     Preparing,
@@ -51,6 +54,7 @@ pub use events::{Command, Event};
 
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
+    delivery_generation: u64,
     qr: Option<(Arc<QrCode>, Instant)>,
     snapshot: Snapshot,
     pending: VecDeque<Event>,
@@ -149,11 +153,8 @@ impl Commands {
                 Event::Refresh
             }
             Command::Delivery(delivery) => {
-                if state.snapshot.delivery == delivery {
-                    return Ok(());
-                }
-                state.snapshot.delivery = delivery;
-                Event::State(state.snapshot())
+                self.set_delivery(state, delivery);
+                return Ok(());
             }
             Command::Received(message) => {
                 if !message.source.is_active() {
@@ -378,6 +379,7 @@ impl Core {
             stopping: watch::channel(false).0,
             state: Mutex::new(State {
                 pairing: None,
+                delivery_generation: 0,
                 qr: None,
                 snapshot,
                 pending: VecDeque::from([Event::State(snapshot)]),

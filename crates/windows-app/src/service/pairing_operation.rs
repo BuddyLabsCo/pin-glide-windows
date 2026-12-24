@@ -6,7 +6,7 @@ use std::{
 
 use qrcode::QrCode;
 use receiver_core::{
-    Command, Core, PairingObserver, PairingStatus,
+    Command, Core, DeliveryObserver, PairingObserver, PairingStatus,
     delivery::{Inbox, ReceivedSms, Sms},
     pairing::PairingOutcome,
     service::{
@@ -64,6 +64,7 @@ type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
 pub(super) struct ProgressUpdates {
     snapshot: watch::Sender<Progress>,
     pub(super) delivery: watch::Sender<DeliveryStatus>,
+    delivery_observer: Option<DeliveryObserver>,
     notify: Arc<dyn Fn() + Send + Sync>,
     pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
@@ -100,6 +101,9 @@ impl ProgressUpdates {
             *previous = status;
             true
         }) {
+            if let Some(observer) = &self.delivery_observer {
+                observer.publish(status);
+            }
             (self.notify)();
         }
     }

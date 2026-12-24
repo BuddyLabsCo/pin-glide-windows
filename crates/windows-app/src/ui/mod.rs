@@ -121,17 +121,14 @@ pub(crate) fn latest_otp() -> Option<zeroize::Zeroizing<String>> {
 }
 
 pub(crate) fn update_delivery_status() {
+    if crate::application::current_core().is_some() {
+        return;
+    }
     let status = REGISTERED
         .with_borrow(|operation| operation.as_ref().map(PairingOperation::delivery_status))
         .or_else(pairing::delivery_status)
         .unwrap_or(DeliveryStatus::Unregistered);
-    if let Some(core) = crate::application::current_core() {
-        let _ = core
-            .commands
-            .submit(receiver_core::Command::Delivery(status));
-    } else {
-        platform::set_delivery_status(status);
-    }
+    platform::set_delivery_status(status);
 }
 
 fn registered_revoked() -> bool {

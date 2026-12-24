@@ -56,6 +56,65 @@ fn explicit_registration_uses_its_own_storage_connector_and_callback() {
 }
 
 #[test]
+fn registered_operation_publishes_connection_changes_without_ui_dispatch() {
+    use DeliveryStatus::{Disconnected, Ready, Unconfigured};
+
+    in_test_process(|directory| {
+        register(directory, "Phone");
+        let core = Arc::new(
+            Core::start(crate::platform_storage(directory.to_owned()), true, || {}).unwrap(),
+        );
+        let (listener, service) = listen();
+        let operation = PairingOperation::start_on(
+            &core,
+            || None,
+            move || Some(service),
+            PairingStart::Registered,
+        );
+        let mut first = accept_delivery(accept(&acceptor(), &listener));
+        wait_for(
+            || core.snapshot().delivery == Ready,
+            "Core did not become ready without UI dispatch",
+        );
+        let add_sender =
+            PairingOperation::start_on(&core, || None, || None, PairingStart::AddSender);
+        wait_for(
+            || add_sender.delivery_status() == Unconfigured,
+            "Add Sender fixture did not finish",
+        );
+        assert_eq!(core.snapshot().delivery, Ready);
+        add_sender.shutdown();
+        first.close(None).unwrap();
+        let mut second = accept_delivery(accept(&acceptor(), &listener));
+
+        let mut states = Vec::new();
+        wait_for(
+            || {
+                states.extend(
+                    std::iter::from_fn(|| core.next_event()).filter_map(|event| match event {
+                        Event::State(snapshot)
+                            if matches!(snapshot.delivery, Ready | Disconnected) =>
+                        {
+                            Some(snapshot.delivery)
+                        }
+                        _ => None,
+                    }),
+                );
+                states == [Ready, Disconnected, Ready]
+            },
+            "Core missed the loss or recovery transition",
+        );
+        while core.next_event().is_some() {}
+        operation.shutdown();
+        assert_peer_left(&mut second);
+        assert_eq!(core.snapshot().delivery, Disconnected);
+        assert!(std::iter::from_fn(|| core.next_event()).any(|event| {
+            matches!(event, Event::State(snapshot) if snapshot.delivery == Disconnected)
+        }));
+    });
+}
+
+#[test]
 fn registered_login_receives_during_backend_failure() {
     in_test_process(|directory| {
         register(directory, "Phone");

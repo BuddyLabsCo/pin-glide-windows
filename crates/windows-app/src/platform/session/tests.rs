@@ -7,6 +7,7 @@ use std::{
 use receiver_core::{Core, Event, delivery::Sms};
 use serde_json::json;
 use slint::ComponentHandle;
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SendMessageW, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
@@ -20,6 +21,15 @@ use crate::{
     startup_tests::{select_test_backend, wait_for},
     ui,
 };
+
+#[cfg(debug_assertions)]
+#[path = "../../../../receiver-core/tests/support/retry.rs"]
+mod retry;
+
+fn signal_tray(handle: HWND, message: u32, event: u32) {
+    // SAFETY: the fixture owns the live tray window on this thread until the test ends.
+    unsafe { SendMessageW(handle, message, event as usize, 0) };
+}
 
 fn next_original(core: &Core) -> Option<ReceivedSms> {
     std::iter::from_fn(|| core.next_event()).find_map(|event| match event {
@@ -38,6 +48,179 @@ fn receive_original(core: &Core) -> ReceivedSms {
         "missing authenticated original",
     );
     original.unwrap()
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn connectivity_hint_adapter_only_advances_retry_on_improvement() {
+    use super::{
+        CONSTRAINED_ACCESS, INTERNET_ACCESS, LOCAL_ACCESS, NL_NETWORK_CONNECTIVITY_HINT,
+        network_changed,
+    };
+    use receiver_core::{
+        DeliveryStatus,
+        service::{SubscriptionError, delivery::ConnectionLoop},
+    };
+    use std::{cell::Cell, ptr::null};
+    use tokio::time::timeout;
+
+    in_test_process(|_| {
+        let hint = |level| {
+            // SAFETY: the callback ignores its context and the hint is a complete fixture value.
+            unsafe {
+                network_changed(
+                    null(),
+                    NL_NETWORK_CONNECTIVITY_HINT {
+                        ConnectivityLevel: level,
+                        ..Default::default()
+                    },
+                )
+            };
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let before_retry = Duration::from_millis(100);
+                for (initial, unchanged_or_lower, improvement) in [
+                    (CONSTRAINED_ACCESS, LOCAL_ACCESS, Some(CONSTRAINED_ACCESS)),
+                    (INTERNET_ACCESS, INTERNET_ACCESS, None),
+                ] {
+                    hint(initial);
+                    let mut connection =
+                        ConnectionLoop::new(crate::service::connectivity_events_for_test());
+                    let attempts = Cell::new(0);
+                    let pending = connection.open(
+                        false,
+                        || std::future::ready(Err(retry::fail_then_deny(&attempts))),
+                        |_| {},
+                    );
+                    tokio::pin!(pending);
+                    assert!(timeout(before_retry, &mut pending).await.is_err());
+                    hint(unchanged_or_lower);
+                    assert!(timeout(before_retry, &mut pending).await.is_err());
+                    assert_eq!(attempts.get(), 1);
+                    if let Some(level) = improvement {
+                        hint(level);
+                        let result = timeout(before_retry, &mut pending).await.unwrap();
+                        assert!(matches!(
+                            result,
+                            Err(SubscriptionError::Rejected { status: 403, .. })
+                        ));
+                        assert_eq!(attempts.get(), 2);
+                    }
+                }
+
+                crate::service::power_changed(true);
+                hint(LOCAL_ACCESS);
+                let mut connection =
+                    ConnectionLoop::new(crate::service::connectivity_events_for_test());
+                let status = Cell::new(None);
+                let suspended = connection.open(
+                    false,
+                    || async { panic!("suspended hint caused an upgrade") },
+                    |value| status.set(Some(value)),
+                );
+                tokio::pin!(suspended);
+                assert!(
+                    timeout(Duration::from_secs(1), &mut suspended)
+                        .await
+                        .is_err()
+                );
+                hint(INTERNET_ACCESS);
+                assert!(
+                    timeout(Duration::from_secs(60), &mut suspended)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(status.get(), Some(DeliveryStatus::Suspended));
+                crate::service::power_changed(false);
+            });
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn tray_reports_simulated_resume_recovery_while_logically_locked() {
+    use crate::{
+        application, platform::tray::TOOLTIP_UPDATES, service::DeliveryStatus,
+        storage::settings::Language,
+    };
+    use std::sync::atomic::Ordering;
+
+    in_test_process(|directory| {
+        register(directory, "Phone");
+        let (listener, service) = listen();
+        let _process = application::Process::start(Some(service.clone())).unwrap();
+        platform::set_language(Language::English);
+        let tray = platform::Tray::new(&platform::wide("Pin Glide recovery fixture")).unwrap();
+        let logical_epoch = || {
+            let epoch = super::POPUP_EPOCH.load(Ordering::Acquire);
+            (epoch & 1 == 0).then_some(epoch)
+        };
+        let wait_for_status = |expected| {
+            wait_for(
+                || {
+                    application::dispatch();
+                    platform::delivery_status() == expected
+                },
+                "tray missed the connection state",
+            );
+        };
+        let tooltip_updated = |label| {
+            TOOLTIP_UPDATES.with_borrow(|updates| {
+                updates
+                    .iter()
+                    .any(|tip| tip.starts_with(&platform::wide(label)))
+            })
+        };
+        let core = application::current_core().unwrap();
+        signal_tray(tray.window(), WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        let operation = PairingOperation::start_on(
+            &core,
+            logical_epoch,
+            move || Some(service),
+            PairingStart::Registered,
+        );
+        let mut first = accept_delivery(accept(&acceptor(), &listener));
+        wait_for_status(DeliveryStatus::Ready);
+        assert!(tooltip_updated("Pin Glide · Ready"));
+        TOOLTIP_UPDATES.with_borrow_mut(Vec::clear);
+
+        signal_tray(tray.window(), WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        assert!(logical_epoch().is_none());
+        signal_tray(tray.window(), WM_POWERBROADCAST, PBT_APMSUSPEND);
+        wait_for_status(DeliveryStatus::Suspended);
+        assert!(tooltip_updated("Pin Glide · Not Ready: Windows suspended"));
+        signal_tray(tray.window(), WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+        assert!(first.read().unwrap().is_ping());
+        // Leave the probe unanswered; the test never performs a real power transition.
+        let mut second = accept_delivery(
+            acceptor()
+                .accept(tls::accept_loopback_with_timeout(
+                    &listener,
+                    Duration::from_secs(8),
+                ))
+                .unwrap(),
+        );
+        wait_for_status(DeliveryStatus::Ready);
+        assert!(logical_epoch().is_none());
+        assert!(tooltip_updated(
+            "Pin Glide · Not Ready: Connection timed out"
+        ));
+        assert!(tooltip_updated("Pin Glide · Ready"));
+
+        signal_tray(tray.window(), WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        assert!(logical_epoch().is_some());
+        deliver_sms(&mut second, 3);
+        let fresh = receive_original(&core);
+        assert_eq!(fresh.original.body, "Synthetic SMS 3");
+        assert_eq!(fresh.original.arrival.unlocked_epoch, logical_epoch());
+        operation.shutdown();
+        assert_peer_left(&mut second);
+    });
 }
 
 #[cfg(debug_assertions)]
@@ -84,7 +267,7 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
         .chain([0])
         .collect();
     let tray = platform::Tray::new(&name).unwrap();
-    let handle = tray.window() as usize;
+    let handle = tray.window();
     let (listener, service) = listen();
     let fixture_dir = tempfile::tempdir().unwrap();
     register(fixture_dir.path(), "我的设备");
@@ -127,14 +310,10 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
             .await
             .unwrap();
         assert!(first.window().is_visible() && second.window().is_visible());
-        let signal = |message, event| {
-            // SAFETY: the test owns the live tray window on the current thread.
-            unsafe { SendMessageW(handle as _, message, event as usize, 0) };
-        };
         deliver.send(1).unwrap();
         assert_eq!(receipts.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
         ui::receive_sms(receive_original(&core));
-        signal(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        signal_tray(handle, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
         for popup in [&first, &second] {
             assert!(!popup.window().is_visible());
             assert!(popup.get_sms().is_empty() && popup.get_otp().is_empty());
@@ -148,10 +327,10 @@ fn lock_immediately_closes_every_sms_and_unlock_only_shows_new_sms() {
         );
         assert!(operation.latest_otp().is_none());
         assert!(next_original(&core).is_none());
-        signal(WM_POWERBROADCAST, PBT_APMSUSPEND);
-        signal(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+        signal_tray(handle, WM_POWERBROADCAST, PBT_APMSUSPEND);
+        signal_tray(handle, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
         assert!(show("SMS received on resume while locked").await.is_none());
-        signal(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        signal_tray(handle, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
         assert!(!first.window().is_visible() && !second.window().is_visible());
         next_gui_turn().await;
         assert_eq!(ui::popup_count(), 0, "queued SMS reappeared after unlock");

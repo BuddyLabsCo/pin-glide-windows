@@ -35,6 +35,9 @@ use super::{
 use crate::service::{DeliveryStatus, power_changed};
 use crate::storage::settings::Shortcut;
 
+#[cfg(test)]
+mod tests;
+
 const TRAY_EVENT: u32 = WM_APP + 1;
 pub(super) const ACTIVATE: u32 = WM_APP + 2;
 const CORE_WAKE: u32 = WM_APP + 4;
@@ -52,6 +55,8 @@ thread_local! {
     static SESSION: RefCell<Option<SessionNotifications>> = const { RefCell::new(None) };
     static TRAY_WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
     static DELIVERY_STATUS: Cell<DeliveryStatus> = const { Cell::new(DeliveryStatus::Unregistered) };
+    #[cfg(test)]
+    pub(super) static TOOLTIP_UPDATES: RefCell<Vec<[u16; 128]>> = const { RefCell::new(Vec::new()) };
 }
 
 static FALLBACK_WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
@@ -231,8 +236,10 @@ pub(crate) fn refresh_tooltip() {
         clippy::undocumented_unsafe_blocks,
         reason = "data identifies the current tray icon"
     )]
-    unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &data);
+    let _modified = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    #[cfg(test)]
+    if _modified != 0 {
+        TOOLTIP_UPDATES.with_borrow_mut(|updates| updates.push(data.szTip));
     }
 }
 

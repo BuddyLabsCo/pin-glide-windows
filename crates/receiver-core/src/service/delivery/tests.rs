@@ -14,6 +14,7 @@ use tokio_tungstenite::{
 use super::*;
 mod fixtures;
 mod processing;
+mod readiness;
 
 #[tokio::test]
 async fn delivery_worker_joins_after_cancellation_with_an_open_queue() {
@@ -173,6 +174,40 @@ impl Sink<Message> for ReceiptSocket {
     fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_peer_times_out_after_successive_heartbeats() {
+    let (queue, _receive) = DeliveryQueue::channel();
+    let (client, peer) = tokio::io::duplex(4096);
+    let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut transport = Transport::new(socket, &TestHost, &queue);
+    let mut state = TestHost;
+    let replies = std::cell::Cell::new(0);
+
+    let loss = timeout(Duration::from_secs(70), async {
+        tokio::select! {
+            loss = transport.run(&mut state) => loss,
+            () = async {
+                for sequence in 0..3 {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    let payload = vec![sequence];
+                    peer.send(Message::Ping(payload.clone().into())).await.unwrap();
+                    assert_eq!(
+                        timeout(Duration::from_secs(5), peer.next()).await.unwrap().unwrap().unwrap(),
+                        Message::Pong(payload.into()),
+                    );
+                    replies.set(replies.get() + 1);
+                }
+                std::future::pending::<()>().await;
+            } => unreachable!(),
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(replies.get(), 3);
+    assert_eq!(loss.status, DeliveryStatus::Heartbeat);
 }
 
 #[tokio::test(start_paused = true)]
