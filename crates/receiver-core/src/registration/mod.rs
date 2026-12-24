@@ -17,6 +17,7 @@ use crate::{
     storage::replace_json,
 };
 
+mod add_sender;
 mod diagnostics;
 pub use diagnostics::DeliveryRejection;
 mod changes;
@@ -199,16 +200,7 @@ impl RegistrationStore {
         if !adding_sender {
             return self.stage_enrollment_key(pairing);
         }
-        self.update(|next| {
-            if next.enrollment.is_some() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            next.validate_add_sender(&pairing)?;
-            next.provisional_pairing = Some(pairing);
-            Ok::<(), io::Error>(())
-        })?;
-        self.remember_pairing_sender(reference);
-        Ok(())
+        self.stage_add_sender(pairing)
     }
 
     pub fn receive(
@@ -423,18 +415,6 @@ impl Registration {
             return Err(io::ErrorKind::NotFound.into());
         };
         ReceiverCredential::recover(storage, id, protected)
-    }
-
-    fn validate_add_sender(&self, pairing: &ProvisionalPairing) -> io::Result<()> {
-        if self.receiver_id.as_ref() != Some(&pairing.receiver_id)
-            || self.protected_receiver_token.is_none()
-        {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        match self.active_pairings.get(&pairing.pairing_id) {
-            Some(_) => Err(io::ErrorKind::AlreadyExists.into()),
-            None => Ok(()),
-        }
     }
 }
 

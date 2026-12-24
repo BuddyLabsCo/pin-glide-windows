@@ -174,6 +174,7 @@ async fn finish_add_sender(
         verify_fade(window, fade_start, reduced).await;
         assert_eq!(window.get_sender_name(), "未命名设备");
         if reduced {
+            window.set_sender_name("备用设备".into());
             evidence(window.window(), "pair-added");
         }
         window.set_sender_name("我的设备".into());
@@ -183,10 +184,10 @@ async fn finish_add_sender(
         if reduced {
             evidence(window.window(), "pair-added-error-duplicate");
         }
-        window.set_sender_name("备用设备".into());
+        window.set_sender_name("办公室手机".into());
         window.invoke_finish_naming();
         assert!(main.window().is_visible());
-        assert_eq!(sender_names(main), ["我的设备", "备用设备"]);
+        assert_eq!(sender_names(main), ["我的设备", "办公室手机"]);
         if reduced {
             evidence(main.window(), "pair-added-name-saved");
         }
