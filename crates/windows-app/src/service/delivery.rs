@@ -2,7 +2,13 @@ use std::sync::Arc;
 
 use super::{DeliveryStatus, pairing_operation::ProgressUpdates};
 use crate::storage::{PairingSenders, RegistrationStore};
-use receiver_core::service::delivery::{DeliveryHost, DeliveryQueue, hold_pending_delivery};
+use receiver_core::{
+    registration::ReceiverCredential,
+    service::{
+        Service,
+        delivery::{DeliveryHost, DeliveryQueue, hold_pending_delivery},
+    },
+};
 
 #[cfg(test)]
 mod tests;
@@ -91,16 +97,19 @@ fn sender_labels_and_registration_presence_need_no_key_recovery() {
 pub(super) fn start_processing<'a>(
     store: &RegistrationStore,
     updates: &'a ProgressUpdates,
-    receiver_id: String,
+    service: &Service,
+    credential: &ReceiverCredential,
 ) -> Receiver<'a> {
+    let receiver_id = credential.receiver_id();
     let pairing_senders = store
-        .watch_pairing_senders(&receiver_id, &updates.inbox)
+        .watch_pairing_senders(receiver_id, &updates.inbox)
         .ok();
     let queue = updates.authentication.start_authenticated(
         store,
-        &receiver_id,
+        receiver_id,
         updates.inbox.clone(),
         updates.original_target.clone(),
+        Some((service, credential)),
         || {
             #[cfg(all(windows, debug_assertions))]
             {
@@ -117,6 +126,6 @@ pub(super) fn start_processing<'a>(
         updates,
         store: store.clone(),
         pairing_senders,
-        receiver_id,
+        receiver_id: receiver_id.to_owned(),
     }
 }

@@ -102,7 +102,7 @@ fn held_snapshot(remove_unknown: bool) {
         let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
         let queue = worker.start_authenticated(
             &store, "receiver", inbox.clone(),
-            OriginalTarget::Host(Arc::new(drop)), || None,
+            OriginalTarget::Host(Arc::new(drop)), None, || None,
         );
         let host = ControlHost { core: &core, worker: &worker, senders, inbox };
         let (client, peer) = tokio::io::duplex(4096);
@@ -233,7 +233,7 @@ fn an_immediate_upgrade_serves_delivery_while_a_startup_journal_delays_the_first
         let mut worker = DeliveryWorker::default();
         let queue = worker.start_authenticated(
             &store, "receiver", Default::default(),
-            OriginalTarget::Host(Arc::new(drop)), || None,
+            OriginalTarget::Host(Arc::new(drop)), None, || None,
         );
         let connectivity = ConnectivitySource::default();
         let mut connections = ConnectionLoop::new(connectivity.subscribe());

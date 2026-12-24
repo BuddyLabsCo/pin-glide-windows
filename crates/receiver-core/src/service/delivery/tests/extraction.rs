@@ -12,6 +12,7 @@ mod provider;
 use provider::Call;
 use tokio::sync::{mpsc, oneshot};
 
+mod built_in;
 mod races;
 
 type Peer = WebSocketStream<DuplexStream>;
@@ -21,12 +22,23 @@ async fn with_delivery(
     inbox: &Arc<Mutex<Inbox>>,
     verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
 ) {
+    with_model_service(core, inbox, None, verify).await;
+}
+
+async fn with_model_service(
+    core: &Core,
+    inbox: &Arc<Mutex<Inbox>>,
+    service: Option<&crate::service::Service>,
+    verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
+) {
     let mut worker = DeliveryWorker::default();
+    let credential = core.registration().receiver_credential().unwrap();
     let queue = worker.start_authenticated(
         core.registration(),
         "receiver",
         inbox.clone(),
         OriginalTarget::Events(core.commands.clone()),
+        service.map(|service| (service, &credential)),
         || None,
     );
     let (client, peer) = tokio::io::duplex(4096);

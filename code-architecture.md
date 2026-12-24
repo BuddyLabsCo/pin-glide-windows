@@ -127,6 +127,11 @@ within 500 lines.
   alphanumerics with a digit makes the message eligible. Eligible originals
   carry targeted progress and finish
   once. Credential acquisition and inference each have a three-second limit.
+  Built-in acquisition sends an empty Service request with the current R.
+  The Delivery worker keeps the validated endpoint, model, actual expiry and
+  host-protected temporary key together in memory. Reuse requires more than
+  30 seconds remaining. Check Receiver and originating Pairing authority and
+  the cache revision before publishing credentials or accepting results.
   Disabling AI, losing authority and stopping Core cancel outstanding work.
   Disabling AI invalidates queued and buffered loading events. The delivery
   worker joins its extraction tasks before returning.

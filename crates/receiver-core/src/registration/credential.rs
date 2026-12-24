@@ -37,6 +37,12 @@ impl RegistrationStore {
         Ok(credential.authorizes(&self.read()?))
     }
 
+    pub(crate) fn has_model_receiver(&self, credential: &ReceiverCredential) -> bool {
+        self.read().is_ok_and(|registration| {
+            credential.authorizes(&registration) && !registration.active_pairings.is_empty()
+        })
+    }
+
     pub(crate) fn model_authority(
         &self,
         receiver_id: &str,
@@ -96,6 +102,12 @@ impl ReceiverCredential {
 
     pub(crate) fn store(&self) -> Option<&RegistrationStore> {
         self.saved.as_ref().map(|saved| &saved.store)
+    }
+
+    pub(crate) fn authorizes_model(&self, authority: &ModelAuthority) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| saved.protected == authority.0)
     }
 
     pub(super) fn authorizes(&self, registration: &Registration) -> bool {

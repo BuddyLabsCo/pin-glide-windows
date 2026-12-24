@@ -8,7 +8,11 @@ use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery,
 use crate::{
     Commands, DeliveryStatus,
     delivery::{Envelope, Inbox, ReceivedSms},
-    registration::{Cleanup, DeliveryRejection, PairingSenders, RegistrationStore, pending_add},
+    registration::{
+        Cleanup, DeliveryRejection, PairingSenders, ReceiverCredential, RegistrationStore,
+        pending_add,
+    },
+    service::{Service, built_in::BuiltInAccess},
     settings::SettingsStore,
 };
 use pin_glide_wss::{Delivery, DeviceRevoked, PairingRemoved};
@@ -118,6 +122,7 @@ impl DeliveryWorker {
         receiver_id: &str,
         inbox: Arc<Mutex<Inbox>>,
         target: OriginalTarget,
+        model_service: Option<(&Service, &ReceiverCredential)>,
         test_code: fn() -> Option<&'static str>,
     ) -> &DeliveryQueue {
         let worker_store = store.clone();
@@ -126,10 +131,15 @@ impl DeliveryWorker {
             OriginalTarget::Events(commands) => Some(commands.settings.clone()),
             OriginalTarget::Host(_) => None,
         };
+        let built_in = settings
+            .as_ref()
+            .and(model_service)
+            .map(|(service, credential)| Arc::new(BuiltInAccess::new(service, credential)));
+        let access = built_in.clone();
         self.start_ordered(
             store,
             receiver_id,
-            settings,
+            (settings, built_in),
             move |mut queued, sender, envelope, cancelled, tasks| {
                 if queued.held()
                     && inbox
@@ -163,7 +173,12 @@ impl DeliveryWorker {
                             &inbox,
                             &worker_store,
                             (&worker_receiver, sender, authority),
-                            (queued.incoming.extraction.take(), cancelled, tasks),
+                            (
+                                queued.incoming.extraction.take(),
+                                cancelled,
+                                tasks,
+                                access.as_ref(),
+                            ),
                         ),
                         OriginalTarget::Host(notify) => {
                             if arrival.unlocked_epoch.is_some() && message.source.is_active() {
@@ -181,7 +196,7 @@ impl DeliveryWorker {
         &self,
         store: &RegistrationStore,
         receiver_id: &str,
-        settings: Option<Arc<SettingsStore>>,
+        (settings, built_in): (Option<Arc<SettingsStore>>, Option<Arc<BuiltInAccess>>),
         process: impl Fn(
             QueuedDelivery,
             &str,
@@ -230,8 +245,15 @@ impl DeliveryWorker {
                     biased;
                     _ = cancelled.cancelled() => break,
                     _ = tasks.join_next(), if !tasks.is_empty() => continue,
-                    _ = changes.changed(), if !drained => {
-                        refresh(&mut changes, &mut requested);
+                    _ = changes.changed() => {
+                        if let Some(access) = &built_in {
+                            access.registration_changed(&store);
+                        }
+                        if drained {
+                            changes.borrow_and_update();
+                        } else {
+                            refresh(&mut changes, &mut requested);
+                        }
                         None
                     },
                     _ = requested.changed(), if !drained => {
