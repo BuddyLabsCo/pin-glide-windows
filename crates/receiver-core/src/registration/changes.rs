@@ -72,7 +72,7 @@ impl RegistrationStore {
         Ok(self.usable_pairings(&self.read()?))
     }
 
-    fn usable_pairings(&self, stored: &super::Registration) -> bool {
+    pub(super) fn usable_pairings(&self, stored: &super::Registration) -> bool {
         !stored.recovery_refresh_pending
             && stored.active_pairings.values().any(|pairing| {
                 usable_correlation(&pairing.sender_id) && pairing.key(&self.storage).is_some()

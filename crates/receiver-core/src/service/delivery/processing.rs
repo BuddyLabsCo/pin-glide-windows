@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness};
+use super::{
+    Deliveries, DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness,
+};
 use crate::{
     Commands, DeliveryStatus,
     delivery::{Envelope, Inbox, ReceivedSms},
@@ -33,18 +35,21 @@ pub(super) struct DeliveryRegistration {
 }
 
 impl DeliveryRegistration {
-    fn ensure_sender_index(&self) -> bool {
+    fn connected_status(&self) -> DeliveryStatus {
         if self.senders.get().is_some() {
-            return true;
+            return self.store.connected_delivery_status(&self.receiver_id);
         }
-        let Ok(senders) = self
+        match self
             .store
-            .watch_pairing_senders(&self.receiver_id, &self.inbox)
-        else {
-            return false;
-        };
-        let _ = self.senders.set(senders);
-        true
+            .watch_registered_pairing_senders(&self.receiver_id, &self.inbox)
+        {
+            Ok(Some(index)) => {
+                let _ = self.senders.set(index.senders.clone());
+                index.delivery_status(&self.store)
+            }
+            Ok(None) => DeliveryStatus::Unregistered,
+            Err(_) => DeliveryStatus::RegistrationUnavailable,
+        }
     }
 }
 
@@ -242,7 +247,11 @@ impl DeliveryWorker {
             senders: OnceLock::new(),
             inbox,
         });
-        registration.ensure_sender_index();
+        if let Ok(Some(index)) =
+            store.watch_registered_pairing_senders(receiver_id, &registration.inbox)
+        {
+            let _ = registration.senders.set(index.senders);
+        }
         let mut pending = pending_add::watch_pending_adds();
         let mut changes = store.watch_changes();
         let (requests, mut requested) = watch::channel(0u64);
@@ -252,7 +261,8 @@ impl DeliveryWorker {
             requests: requests.clone(),
             status,
         };
-        let queue = self.start(commands, Some(registration.clone()), move |mut receive, cancelled| async move {
+        let watched = registration.clone();
+        let run = move |mut receive: Deliveries, cancelled: DeliveryCancellation| async move {
             let store = &registration.store;
             let receiver_id = &registration.receiver_id;
             // Keep the request channel open while draining accepted work after disconnect.
@@ -261,12 +271,7 @@ impl DeliveryWorker {
                            requested: &mut watch::Receiver<u64>| {
                 let revision = *changes.borrow_and_update();
                 let request = *requested.borrow_and_update();
-                let status = if registration.ensure_sender_index() {
-                    store.connected_delivery_status(receiver_id)
-                } else {
-                    DeliveryStatus::RegistrationUnavailable
-                };
-                ready.send_replace((revision, request, status));
+                ready.send_replace((revision, request, registration.connected_status()));
             };
             let mut held = VecDeque::new();
             let mut tasks = JoinSet::new();
@@ -297,7 +302,8 @@ impl DeliveryWorker {
                         refresh(&mut changes, &mut requested);
                         None
                     },
-                    _ = retry_read.tick(), if !drained && ready.borrow().2 == DeliveryStatus::RegistrationUnavailable => {
+                    _ = retry_read.tick(), if !drained && (registration.senders.get().is_none()
+                        || ready.borrow().2 == DeliveryStatus::RegistrationUnavailable) => {
                         refresh(&mut changes, &mut requested);
                         None
                     },
@@ -307,50 +313,54 @@ impl DeliveryWorker {
                         queued
                     }
                 };
-                let mut process_one =
-                    |queued: QueuedDelivery| {
-                        if cancelled.is_cancelled() {
-                            return;
+                let mut process_one = |queued: QueuedDelivery| {
+                    if cancelled.is_cancelled() {
+                        return;
+                    }
+                    let result = match serde_json::from_str::<Delivery>(queued.text()) {
+                        Ok(delivery) if delivery.receiver_id != *receiver_id => {
+                            Err(DeliveryRejection::ReceiverMismatch)
                         }
-                        let result = match serde_json::from_str::<Delivery>(queued.text()) {
-                            Ok(delivery) if delivery.receiver_id != *receiver_id => {
-                                Err(DeliveryRejection::ReceiverMismatch)
-                            }
-                            Ok(delivery) => process(
-                                queued,
-                                &delivery.sender_id,
-                                Envelope {
-                                    pairing_id: &delivery.pairing_id,
-                                    crypto_version: delivery.crypto_version,
-                                    nonce: &delivery.nonce,
-                                    ciphertext: &delivery.ciphertext,
-                                },
-                                &cancelled,
-                                &mut tasks,
-                            ),
-                            Err(_) => Err(DeliveryRejection::InvalidEnvelope),
-                        };
-                        if cancelled.is_cancelled() {
-                            return;
-                        }
-                        let needs_refresh = ready.borrow().2 != DeliveryStatus::Ready;
-                        match result {
-                            Err(category) => {
-                                let _ = store.record_delivery_rejection(category);
-                            }
-                            Ok(()) if !drained && needs_refresh => {
-                                refresh(&mut changes, &mut requested);
-                            }
-                            Ok(()) => {}
-                        }
+                        Ok(delivery) => process(
+                            queued,
+                            &delivery.sender_id,
+                            Envelope {
+                                pairing_id: &delivery.pairing_id,
+                                crypto_version: delivery.crypto_version,
+                                nonce: &delivery.nonce,
+                                ciphertext: &delivery.ciphertext,
+                            },
+                            &cancelled,
+                            &mut tasks,
+                        ),
+                        Err(_) => Err(DeliveryRejection::InvalidEnvelope),
                     };
-                let active_attempt = pending.borrow_and_update().get(store.path())
+                    if cancelled.is_cancelled() {
+                        return;
+                    }
+                    let needs_refresh = ready.borrow().2 != DeliveryStatus::Ready;
+                    match result {
+                        Err(category) => {
+                            let _ = store.record_delivery_rejection(category);
+                        }
+                        Ok(()) if !drained && needs_refresh => {
+                            refresh(&mut changes, &mut requested);
+                        }
+                        Ok(()) => {}
+                    }
+                };
+                let active_attempt = pending
+                    .borrow_and_update()
+                    .get(store.path())
                     .filter(|entry| !entry.removed)
                     .map(|entry| entry.attempt.clone());
                 held.extend(queued);
                 for _ in 0..held.len() {
                     let queued: QueuedDelivery = held.pop_front().unwrap();
-                    match (queued.incoming.pending_add.as_ref(), active_attempt.as_ref()) {
+                    match (
+                        queued.incoming.pending_add.as_ref(),
+                        active_attempt.as_ref(),
+                    ) {
                         (Some(attempt), Some(active)) if Arc::ptr_eq(active, attempt) => {
                             held.push_back(queued);
                         }
@@ -363,7 +373,8 @@ impl DeliveryWorker {
             if let Some(access) = &built_in {
                 access.join_blocking().await;
             }
-        });
+        };
+        let queue = self.start(commands, Some(watched), run);
         assert!(queue.readiness.set(readiness).is_ok());
         queue
     }

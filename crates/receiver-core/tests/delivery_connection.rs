@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::{BufReader, Write},
+    net::{TcpListener, TcpStream},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, UNIX_EPOCH},
@@ -8,6 +9,7 @@ use std::{
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use native_tls::{TlsAcceptor, TlsStream};
 use receiver_core::{
     Command, Core, DeliveryStatus, Event,
     delivery::Inbox,
@@ -21,7 +23,7 @@ use receiver_core::{
 };
 use serde_json::json;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
+use tokio_tungstenite::tungstenite::{Message, WebSocket, protocol::frame::coding::CloseCode};
 
 #[path = "support/delivery_sender.rs"]
 mod delivery_sender;
@@ -41,6 +43,14 @@ mod socket;
 mod tls;
 
 const FIXTURE_TOKEN: &str = "fixture-receiver-r";
+
+fn accept_delivery(listener: &TcpListener, tls: &TlsAcceptor) -> WebSocket<TlsStream<TcpStream>> {
+    socket::accept_socket(
+        tls.accept(tls::accept_loopback(listener)).unwrap(),
+        "/v2/receiver/events",
+        FIXTURE_TOKEN,
+    )
+}
 
 fn registered_core() -> (tempfile::TempDir, Core) {
     let directory = tempfile::tempdir().unwrap();

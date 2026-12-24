@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{Registration, RegistrationStore};
-use crate::delivery::Inbox;
+use crate::{DeliveryStatus, delivery::Inbox};
 
 type Senders = BTreeMap<String, String>;
 static WATCHED: LazyLock<Mutex<BTreeMap<PathBuf, Vec<PairingWatch>>>> =
@@ -19,6 +19,21 @@ struct PairingWatch {
 }
 
 pub struct PairingSenders(Mutex<SenderIndex>);
+
+pub(crate) struct RegisteredSenderIndex {
+    pub(crate) senders: Arc<PairingSenders>,
+    registration: Registration,
+}
+
+impl RegisteredSenderIndex {
+    pub(crate) fn delivery_status(&self, store: &RegistrationStore) -> DeliveryStatus {
+        if store.usable_pairings(&self.registration) {
+            DeliveryStatus::Ready
+        } else {
+            DeliveryStatus::Unregistered
+        }
+    }
+}
 
 struct SenderIndex {
     identities: Senders,
@@ -64,6 +79,31 @@ impl RegistrationStore {
         receiver_id: &str,
         inbox: &Arc<Mutex<Inbox>>,
     ) -> io::Result<Arc<PairingSenders>> {
+        self.watch_pairing_registration(receiver_id, inbox)
+            .map(|(senders, _)| senders)
+    }
+
+    pub(crate) fn watch_registered_pairing_senders(
+        &self,
+        receiver_id: &str,
+        inbox: &Arc<Mutex<Inbox>>,
+    ) -> io::Result<Option<RegisteredSenderIndex>> {
+        let (senders, registration) = self.watch_pairing_registration(receiver_id, inbox)?;
+        Ok(
+            (registration.receiver_id.as_deref() == Some(receiver_id)).then_some(
+                RegisteredSenderIndex {
+                    senders,
+                    registration,
+                },
+            ),
+        )
+    }
+
+    fn watch_pairing_registration(
+        &self,
+        receiver_id: &str,
+        inbox: &Arc<Mutex<Inbox>>,
+    ) -> io::Result<(Arc<PairingSenders>, Registration)> {
         let mut watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
         watched.retain(|_, watches| {
             watches.retain(|watch| watch.inbox.strong_count() != 0);
@@ -78,11 +118,12 @@ impl RegistrationStore {
             inbox,
             senders: Weak::new(),
         });
+        let registration = self.read()?;
         let senders = Arc::new(PairingSenders(Mutex::new(
-            self.read()?.sender_index(receiver_id),
+            registration.sender_index(receiver_id),
         )));
         watches.last_mut().unwrap().senders = Arc::downgrade(&senders);
-        Ok(senders)
+        Ok((senders, registration))
     }
 
     pub(super) fn refresh_pairing_watch<'a>(

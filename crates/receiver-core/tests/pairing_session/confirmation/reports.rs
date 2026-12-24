@@ -197,6 +197,10 @@ fn verify_add_sender_retirement(remote_removal: bool) {
         );
         delivery_socket.close(None).unwrap();
         delivery.join().unwrap();
+        assert!(
+            !worker.is_finished(),
+            "Pairing confirmation finished before the Delivery drain was verified"
+        );
         assert!(!directory.path().join("diagnostics.log").exists());
         assert!(
             std::iter::from_fn(|| core.next_event()).all(|event| matches!(event, Event::State(_)))

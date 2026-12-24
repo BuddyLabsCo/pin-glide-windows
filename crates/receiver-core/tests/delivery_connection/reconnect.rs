@@ -1,19 +1,7 @@
 use super::*;
-use std::net::{TcpListener, TcpStream};
-
 use delivery_sender::DeliverySender;
-use native_tls::{TlsAcceptor, TlsStream};
 use receiver_core::registration::{PairingReference, pending_add::AddSenderGuard};
 use tokio::sync::oneshot;
-use tokio_tungstenite::tungstenite::WebSocket;
-
-fn accept_delivery(listener: &TcpListener, tls: &TlsAcceptor) -> WebSocket<TlsStream<TcpStream>> {
-    socket::accept_socket(
-        tls.accept(tls::accept_loopback(listener)).unwrap(),
-        "/v2/receiver/events",
-        FIXTURE_TOKEN,
-    )
-}
 
 fn with_reconnecting_delivery(core: &Core, service: &Service, verify: impl AsyncFnOnce()) {
     let store = core.registration();
