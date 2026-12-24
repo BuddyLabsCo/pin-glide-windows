@@ -40,7 +40,12 @@ test("Slint accepts CRLF and rejects differing format or a missing final newline
   );
 });
 
-test("dependency policy rejects forbidden metadata even when renamed, optional or target-specific", () => {
+const generatedPackages = [
+  ["pin-glide-http", "generated/http-client"],
+  ["pin-glide-wss", "generated/wss-models"],
+];
+
+function dependencyFixture() {
   const workspace = resolve("fixture-workspace");
   const makePackage = (name, directory, dependencies) => ({
     id: name,
@@ -49,6 +54,57 @@ test("dependency policy rejects forbidden metadata even when renamed, optional o
     dependencies,
   });
   const coreEdge = { name: "receiver-core", path: resolve(workspace, "crates/receiver-core") };
+  const core = makePackage("receiver-core", "crates/receiver-core", generatedPackages.map(([name, directory]) => ({
+    name,
+    path: resolve(workspace, directory),
+  })));
+  const app = makePackage("windows-app", "crates/windows-app", [coreEdge]);
+  const generated = generatedPackages.map(([name, directory]) => makePackage(name, directory, []));
+  const packages = [core, app, ...generated];
+  const metadata = { workspace_members: packages.map(({ id }) => id), workspace_root: workspace, packages };
+  return { core, app, generated, metadata };
+}
+
+test("dependency policy accepts Windows to Core and both approved Core to generated paths", () => {
+  const { core, app, metadata } = dependencyFixture();
+  core.dependencies.push(
+    { name: "tokio", source: "registry+fixture" },
+    { name: "reqwest", source: "registry+fixture" },
+    { name: "quircs", source: "registry+fixture", kind: "dev" },
+  );
+  app.dependencies.push({ name: "slint", source: "registry+fixture", rename: "pin-glide-http" });
+  assert.deepEqual(dependencyIssues(metadata), []);
+});
+
+for (const [name, directory] of generatedPackages) {
+  test(`dependency policy rejects a wrong Core path for ${name}`, () => {
+    const { core, metadata } = dependencyFixture();
+    core.dependencies.find((dependency) => dependency.name === name).path = resolve(metadata.workspace_root, "elsewhere");
+    assert.deepEqual(dependencyIssues(metadata), [`receiver-core: forbidden dependency ${name}`]);
+  });
+
+  const variants = [
+    ["path", {}],
+    ["renamed", { rename: "client" }],
+    ["optional", { optional: true }],
+    ["target-specific", { target: "cfg(windows)" }],
+    ["build", { kind: "build" }],
+    ["development", { kind: "dev" }],
+    ["renamed registry", { source: "registry+fixture", rename: "client" }],
+    ["renamed Git", { source: "git+https://example.invalid/client", rename: "client" }],
+  ];
+  for (const [variant, fields] of variants) {
+    test(`dependency policy rejects Windows ${variant} dependency on ${name}`, () => {
+      const { app, metadata } = dependencyFixture();
+      const dependency = fields.source ? fields : { path: resolve(metadata.workspace_root, directory), ...fields };
+      app.dependencies.push({ name, ...dependency });
+      assert.deepEqual(dependencyIssues(metadata), [`windows-app: forbidden dependency ${name}`]);
+    });
+  }
+}
+
+test("dependency policy preserves Core restrictions and rejects reverse workspace edges", () => {
+  const { core, app, generated, metadata } = dependencyFixture();
   const slintEdge = {
     name: "slint",
     source: "registry+fixture",
@@ -57,32 +113,24 @@ test("dependency policy rejects forbidden metadata even when renamed, optional o
     optional: true,
     rename: "ui",
   };
-  const generatedEdge = { name: "pin-glide-http", path: resolve(workspace, "generated/http-client") };
-  const core = makePackage("receiver-core", "crates/receiver-core", []);
-  const app = makePackage("windows-app", "crates/windows-app", [coreEdge, slintEdge, generatedEdge]);
-  const http = makePackage("pin-glide-http", "generated/http-client", []);
-  const metadata = {
-    workspace_members: [core.id, app.id, http.id],
-    workspace_root: workspace,
-    packages: [core, app, http],
-  };
   core.dependencies.push(
-    generatedEdge,
-    { name: "tokio", source: "registry+fixture" },
-    { name: "reqwest", source: "registry+fixture" },
-    { name: "quircs", source: "registry+fixture", kind: "dev" },
-    { name: "pin-glide-wss", path: resolve(workspace, "generated/wss-models") },
+    slintEdge,
+    { ...slintEdge, name: "windows-sys" },
+    { name: "quircs", source: "registry+fixture" },
+    { name: "windows-app", path: resolve(metadata.workspace_root, "crates/windows-app") },
   );
-  assert.deepEqual(dependencyIssues(metadata), []);
-  core.dependencies.push(slintEdge, { ...slintEdge, name: "windows-sys" }, { name: "quircs", source: "registry+fixture" });
-  http.dependencies.push(coreEdge);
-  generatedEdge.path = resolve(workspace, "elsewhere");
+  generated[0].dependencies.push(app.dependencies[0]);
   assert.deepEqual(dependencyIssues(metadata), [
-    "receiver-core: forbidden dependency pin-glide-http",
     "receiver-core: forbidden dependency slint",
     "receiver-core: forbidden dependency windows-sys",
     "receiver-core: forbidden dependency quircs",
-    "windows-app: forbidden dependency pin-glide-http",
+    "receiver-core: forbidden dependency windows-app",
     "pin-glide-http: forbidden dependency receiver-core",
   ]);
+});
+
+test("dependency policy rejects unexpected workspace package locations", () => {
+  const { app, metadata } = dependencyFixture();
+  app.manifest_path = resolve(metadata.workspace_root, "elsewhere", "Cargo.toml");
+  assert.deepEqual(dependencyIssues(metadata), [`windows-app: unexpected workspace package at ${app.manifest_path}`]);
 });
