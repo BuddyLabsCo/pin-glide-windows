@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::{PairingReference, ProvisionalPairing, RegistrationStore};
+use super::{Cleanup, PairingReference, ProvisionalPairing, RegistrationStore};
 
 #[derive(Clone)]
 pub(crate) struct PendingAdd {
@@ -37,8 +37,9 @@ static PENDING: LazyLock<watch::Sender<PendingAdds>> =
     LazyLock::new(|| watch::channel(BTreeMap::new()).0);
 
 pub struct AddSenderGuard {
-    path: PathBuf,
+    store: RegistrationStore,
     session_id: String,
+    receiver_id: Option<String>,
 }
 
 pub(crate) fn watch_pending_adds() -> watch::Receiver<PendingAdds> {
@@ -70,16 +71,49 @@ pub(crate) fn track_pending_add(store: &RegistrationStore, reference: &PairingRe
 impl AddSenderGuard {
     pub fn new(store: &RegistrationStore, session_id: &str) -> Self {
         Self {
-            path: store.path().to_owned(),
+            store: store.clone(),
             session_id: session_id.into(),
+            receiver_id: None,
         }
+    }
+
+    pub(crate) fn staged(store: &RegistrationStore, session: &str, receiver: &str) -> Self {
+        let mut guard = Self::new(store, session);
+        guard.receiver_id = Some(receiver.into());
+        guard
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.receiver_id = None;
+    }
+
+    pub(crate) fn rollback(mut self) -> bool {
+        self.rollback_staged()
+    }
+
+    fn rollback_staged(&mut self) -> bool {
+        let Some(receiver_id) = self.receiver_id.take() else {
+            return true;
+        };
+        if self
+            .store
+            .discard_add_sender(&self.session_id, &receiver_id)
+            .is_ok()
+        {
+            return true;
+        }
+        self.store.record_cleanup(Cleanup::AddSenderRollback {
+            session_id: self.session_id.clone(),
+            receiver_id,
+        });
+        false
     }
 
     pub(crate) async fn retired(&self) {
         let mut pending = watch_pending_adds();
         let _ = pending
             .wait_for(|entries| {
-                entries.get(&self.path).is_none_or(|entry| {
+                entries.get(self.store.path()).is_none_or(|entry| {
                     entry.attempt.session_id != self.session_id || entry.removed
                 })
             })
@@ -145,12 +179,13 @@ impl PendingAdd {
 
 impl Drop for AddSenderGuard {
     fn drop(&mut self) {
+        self.rollback_staged();
         PENDING.send_if_modified(|pending| {
             let current = pending
-                .get(&self.path)
+                .get(self.store.path())
                 .is_some_and(|entry| entry.attempt.session_id == self.session_id);
             if current {
-                pending.remove(&self.path);
+                pending.remove(self.store.path());
             }
             current
         });

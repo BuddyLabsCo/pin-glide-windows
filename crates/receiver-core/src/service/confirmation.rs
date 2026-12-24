@@ -17,7 +17,7 @@ use crate::registration::AddSenderCheckpoint;
 use crate::{
     PairingProgress, PairingStatus,
     pairing::PairingOutcome,
-    registration::{Cleanup, PairingReference, RegistrationStore, pending_add::AddSenderGuard},
+    registration::{PairingReference, RegistrationStore, pending_add::AddSenderGuard},
 };
 
 pub(crate) enum Confirmation {
@@ -63,8 +63,9 @@ impl ClaimedPairing {
             verified = self.prepare_report() => match verified {
                 Err(outcome) => (outcome, false),
                 Ok(retained) => {
-                    pending_add = self.session.adding_sender()
-                        .then(|| AddSenderGuard::new(&self.store, &self.session.session_id));
+                    pending_add = self.session.adding_sender().then(|| AddSenderGuard::staged(
+                        &self.store, &self.session.session_id, &self.session.receiver_id,
+                    ));
                     tokio::select! {
                         biased;
                         _ = &mut stopping => (PairingOutcome::Canceled, true),
@@ -87,7 +88,7 @@ impl ClaimedPairing {
         mut self,
         outcome: PairingOutcome,
         cancel: bool,
-        pending_add: Option<AddSenderGuard>,
+        mut pending_add: Option<AddSenderGuard>,
         progress: Option<&watch::Sender<PairingProgress>>,
     ) -> Result<Confirmation, PairingOutcome> {
         self.session.cancel_on_drop = None;
@@ -99,14 +100,16 @@ impl ClaimedPairing {
             PairingOutcome::KeyConfirmed(state) if state != session.milestone() => {
                 PairingOutcome::Failed
             }
-            PairingOutcome::KeyConfirmed(_) if pending_add.is_some() => {
-                match self.promote_add_sender(progress) {
-                    Ok(id) => return Ok(Confirmation::Added(id)),
-                    Err(result) => result,
-                }
-            }
             PairingOutcome::KeyConfirmed(_) => {
-                if self
+                if let Some(guard) = &mut pending_add {
+                    match self.promote_add_sender(progress) {
+                        Ok(id) => {
+                            guard.disarm();
+                            return Ok(Confirmation::Added(id));
+                        }
+                        Err(result) => result,
+                    }
+                } else if self
                     .attempt
                     .observer
                     .publish(PairingStatus::Registering, None)
@@ -116,8 +119,9 @@ impl ClaimedPairing {
                         Box::new(self.session),
                         self.attempt,
                     ));
+                } else {
+                    PairingOutcome::Canceled
                 }
-                PairingOutcome::Canceled
             }
             result => result,
         };
@@ -143,27 +147,25 @@ impl ClaimedPairing {
         attempt: &PairingAttempt,
         session: &PairingSession,
         store: &RegistrationStore,
-        result: PairingOutcome,
+        mut result: PairingOutcome,
         pending_add: Option<AddSenderGuard>,
         progress: Option<&watch::Sender<PairingProgress>>,
     ) -> PairingOutcome {
         if let Some(pending_add) = pending_add {
             #[cfg(feature = "test-support")]
             store.add_sender_checkpoint(AddSenderCheckpoint::Retire, &session.session_id);
-            let discarded = store.discard_add_sender(&session.session_id, &session.receiver_id);
-            drop(pending_add);
-            if discarded.is_err() {
-                store.record_cleanup(Cleanup::AddSenderRollback {
-                    session_id: session.session_id.clone(),
-                    receiver_id: session.receiver_id.clone(),
-                });
+            if !pending_add.rollback() {
+                let wait_for_rollback = async {
+                    while store
+                        .has_staged_add(&session.session_id, &session.receiver_id)
+                        .unwrap_or(true)
+                    {
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                };
                 tokio::select! {
-                    () = attempt.process_stopping() => return PairingOutcome::Canceled,
-                    () = async {
-                        while !matches!(store.has_staged_add(&session.session_id, &session.receiver_id), Ok(false)) {
-                            sleep(Duration::from_secs(1)).await;
-                        }
-                    } => {}
+                    () = attempt.process_stopping() => result = PairingOutcome::Canceled,
+                    () = wait_for_rollback => {}
                 }
             }
         } else if !session.adding_sender() && !session.recovering_receiver() {

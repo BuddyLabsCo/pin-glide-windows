@@ -85,7 +85,7 @@ test("selected contract checks survive Format failures but not cancellation or s
   const required = Array.from(workflow.matchAll(/^    name: (.+)$/gm), (match) => match[1]);
   assert.deepEqual(required.sort(), ["Format", "Portable core", "Service contracts", "Windows"]);
   const windows = workflow.slice(workflow.indexOf("  build:"));
-  assert.match(windows, /run: cargo test --locked -p receiver-core/);
+  assert.match(windows, /run: cargo test --locked -p receiver-core --features test-support\r?\n/);
   const job = workflow.match(/^  contracts:\r?\n(?:    .*\r?\n)+/m)?.[0];
   assert.ok(job, "Missing Service contracts job");
   assert.match(job, /^    name: Service contracts$/m);

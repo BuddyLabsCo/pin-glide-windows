@@ -156,10 +156,10 @@ fn add_sender_completion_callback_can_observe_the_committed_snapshot() {
                     observer.registration().snapshot().unwrap().pairings[0].pairing_id,
                     id
                 );
+                done.send(id.to_owned()).unwrap();
             });
             let result = tokio::spawn(completion).await.unwrap();
             assert!(matches!(result, Ok(None)));
-            done.send(()).unwrap();
         });
     });
     sender::sender_handshake(&mut events, &qr);
@@ -168,9 +168,12 @@ fn add_sender_completion_callback_can_observe_the_committed_snapshot() {
     session["senderConfirmed"] = json!(true);
     session["state"] = json!("completed");
     write_snapshot(&mut request, &session).unwrap();
-    finished
-        .recv_timeout(Duration::from_secs(5))
-        .expect("completion callback returned");
+    assert_eq!(
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("completion callback returned"),
+        "pairing-1"
+    );
     worker.join().unwrap();
 }
 

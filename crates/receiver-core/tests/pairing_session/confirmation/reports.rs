@@ -209,3 +209,48 @@ fn verify_add_sender_retirement(remote_removal: bool) {
         worker.join().unwrap();
     });
 }
+
+#[test]
+fn aborting_add_sender_confirmation_retires_its_staged_key_and_sender_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = registered_core(&directory);
+    let store = core.registration();
+    let inbox = Arc::new(std::sync::Mutex::new(Default::default()));
+    let senders = store.watch_pairing_senders("receiver-1", &inbox).unwrap();
+    let peer = Peer::new();
+    let credential = store.receiver_credential().unwrap();
+    let ClaimFixture {
+        claim,
+        mut events,
+        qr,
+        ..
+    } = peer.claim_for(&core, EXPIRY, PairingTarget::AddSender(&credential));
+
+    thread::scope(|scope| {
+        let (abort, requested) = tokio::sync::oneshot::channel();
+        let worker = scope.spawn(move || {
+            runtime::run(async {
+                let task = tokio::spawn(claim.confirm(std::future::pending::<()>(), |_| {}));
+                requested.await.unwrap();
+                task.abort();
+                assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+            });
+        });
+        let key = sender::sender_handshake(&mut events, &qr);
+        let _report = accept_report(&peer);
+        assert_provisional(&core, &key);
+        assert_eq!(
+            senders.matches("pairing-1", "sender-1").unwrap(),
+            Some(true)
+        );
+        abort.send(()).unwrap();
+        worker.join().unwrap();
+        peer.delete("old", "restricted-old")
+            .write_all(NO_CONTENT)
+            .unwrap();
+    });
+    wait_for(&core, PairingStatus::Finished(PairingOutcome::Canceled));
+    let saved: Value = serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap();
+    assert!(saved["provisional_pairing"].is_null());
+    assert_eq!(senders.matches("pairing-1", "sender-1").unwrap(), None);
+}

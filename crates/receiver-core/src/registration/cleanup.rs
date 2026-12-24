@@ -452,6 +452,11 @@ impl RegistrationStore {
             self.normalize_for_write(&mut registration)?;
             replace_json(&self.path, &registration)?;
         }
+        for event in &durable {
+            if let Cleanup::AddSenderRollback { receiver_id, .. } = event {
+                self.refresh_pairing_watch(&registration, receiver_id, None);
+            }
+        }
         if Self::read_file(&self.enrollment_path())?.enrollment_invalidated_by(&durable) {
             remove_file_if_present(&self.enrollment_path())?;
         }

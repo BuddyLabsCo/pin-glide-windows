@@ -36,16 +36,19 @@ impl RegistrationStore {
 
     pub(crate) fn discard_add_sender(&self, session: &str, receiver: &str) -> io::Result<()> {
         let _writer = registration_writer()?;
-        if !self.has_staged_add(session, receiver)? {
-            return Ok(());
-        }
         let mut next = self.read()?;
-        next.discard_staged_add(session, receiver);
-        self.normalize_for_write(&mut next)?;
-        replace_json(&self.path, &next)
+        if Self::read_file(&self.path)?.matches_staged_add(session, receiver) {
+            next.discard_staged_add(session, receiver);
+            self.normalize_for_write(&mut next)?;
+            replace_json(&self.path, &next)?;
+        }
+        self.refresh_pairing_watch(&next, receiver, None);
+        Ok(())
     }
 
     pub(crate) fn has_staged_add(&self, session: &str, receiver: &str) -> io::Result<bool> {
+        // A durable rollback refreshes the live Sender index before releasing the writer.
+        let _writer = registration_writer()?;
         Ok(Self::read_file(&self.path)?.matches_staged_add(session, receiver))
     }
 
@@ -93,9 +96,10 @@ impl RegistrationStore {
 impl Registration {
     fn matches_staged_add(&self, session: &str, receiver: &str) -> bool {
         self.enrollment.is_none()
-            && self.provisional_pairing.as_ref().is_some_and(|pairing| {
-                pairing.session_id == session && pairing.receiver_id == receiver
-            })
+            && self
+                .provisional_pairing
+                .as_ref()
+                .is_some_and(|pairing| pairing.belongs_to(session, receiver))
     }
 
     pub(super) fn discard_staged_add(&mut self, session: &str, receiver: &str) -> bool {
@@ -130,9 +134,7 @@ impl Registration {
         let pairing = self
             .provisional_pairing
             .take()
-            .filter(|pairing| {
-                pairing.session_id == session_id && pairing.receiver_id == receiver_id
-            })
+            .filter(|pairing| pairing.belongs_to(session_id, receiver_id))
             .ok_or(io::ErrorKind::NotFound)?;
         if !completed {
             return Ok((None, None));
@@ -156,5 +158,11 @@ impl Registration {
             },
         );
         Ok((Some(pairing.pairing_id), replaced))
+    }
+}
+
+impl ProvisionalPairing {
+    fn belongs_to(&self, session: &str, receiver: &str) -> bool {
+        self.session_id == session && self.receiver_id == receiver
     }
 }
