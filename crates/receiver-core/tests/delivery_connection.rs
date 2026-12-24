@@ -23,6 +23,8 @@ use serde_json::json;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
+#[path = "support/delivery_sender.rs"]
+mod delivery_sender;
 #[path = "delivery_connection/lifecycle.rs"]
 mod lifecycle;
 #[path = "support/storage.rs"]
@@ -31,6 +33,8 @@ mod platform;
 mod readiness;
 #[path = "delivery_connection/reconciliation.rs"]
 mod reconciliation;
+#[path = "delivery_connection/reconnect.rs"]
+mod reconnect;
 #[path = "support/socket.rs"]
 mod socket;
 #[path = "support/tls.rs"]
@@ -56,6 +60,25 @@ fn registered_core() -> (tempfile::TempDir, Core) {
     .unwrap();
     let core = Core::start(storage, true, || {}).unwrap();
     (directory, core)
+}
+
+fn two_senders(core: &Core) {
+    let path = core.registration().path();
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    saved["active_pairings"]["removed-pairing"] = json!({
+        "sender_id": "removed-sender", "name": "Old Phone", "protected_key": (core.storage().protect)(&[8; 32]).unwrap()
+    });
+    fs::write(path, saved.to_string()).unwrap();
+}
+
+fn pairings(core: &Core) -> Vec<String> {
+    core.registration()
+        .snapshot()
+        .unwrap()
+        .pairings
+        .into_iter()
+        .map(|entry| entry.pairing_id)
+        .collect()
 }
 
 #[tokio::test]

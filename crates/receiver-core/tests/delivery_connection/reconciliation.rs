@@ -116,25 +116,6 @@ fn reply(mut stream: impl Write, status: &str, body: &str) -> std::io::Result<()
     stream.flush()
 }
 
-fn two_senders(core: &Core) {
-    let path = core.registration().path();
-    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    saved["active_pairings"]["removed-pairing"] = json!({
-        "sender_id": "removed-sender", "name": "Old Phone", "protected_key": (core.storage().protect)(&[8; 32]).unwrap()
-    });
-    fs::write(path, saved.to_string()).unwrap();
-}
-
-fn pairings(core: &Core) -> Vec<String> {
-    core.registration()
-        .snapshot()
-        .unwrap()
-        .pairings
-        .into_iter()
-        .map(|entry| entry.pairing_id)
-        .collect()
-}
-
 async fn wait_for(mut predicate: impl FnMut() -> bool) {
     while !predicate() {
         tokio::time::sleep(Duration::from_millis(5)).await;

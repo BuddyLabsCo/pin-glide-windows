@@ -4,16 +4,7 @@ use crate::registration::{DeliveryRejection, PairingReference, RegistrationStore
 #[tokio::test]
 async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_pairing() {
     let directory = tempfile::tempdir().unwrap();
-    let store = RegistrationStore::from_storage(crate::Storage {
-        directory: directory.path().into(),
-        protect: |bytes| Ok(bytes.to_vec()),
-        unprotect: |bytes| Ok(zeroize::Zeroizing::new(bytes.to_vec())),
-    });
-    std::fs::write(
-        store.path(),
-        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{}}"#,
-    )
-    .unwrap();
+    let store = crate::registration_fixture::store_with(&directory, |_| {});
     let reference = PairingReference {
         session_id: "session",
         receiver_id: "receiver",

@@ -51,6 +51,61 @@ pub(super) fn fixture_frame() -> Message {
 }
 
 #[test]
+fn a_failed_startup_read_recovers_sender_removal_on_the_same_socket() {
+    let (_directory, core) = registered_core();
+    let store = core.registration();
+    let saved = fs::read(store.path()).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (remove, removing) = mpsc::channel();
+    let (pong, received) = tokio::sync::oneshot::channel();
+    let (stop, stopping) = mpsc::channel();
+    let peer = thread::spawn(move || {
+        let stream = tls::acceptor()
+            .accept(tls::accept_loopback(&listener))
+            .unwrap();
+        let mut socket = socket::accept_socket(stream, "/v2/receiver/events", FIXTURE_TOKEN);
+        removing.recv_timeout(Duration::from_secs(5)).unwrap();
+        socket.send(Message::text(r#"{"type":"pairing_removed","version":2,"pairingId":"fixture-pairing","senderId":"fixture-sender"}"#)).unwrap();
+        socket.send(Message::Ping(vec![23].into())).unwrap();
+        assert_eq!(socket.read().unwrap(), Message::Pong(vec![23].into()));
+        pong.send(()).unwrap();
+        stopping.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    let credential = store.receiver_credential().unwrap();
+    core.run(async {
+        let socket = credential.connect(&service).await.unwrap();
+        fs::write(store.path(), "{").unwrap();
+        let mut worker = DeliveryWorker::default();
+        let queue = worker.start_authenticated(
+            store, credential.receiver_id(), Default::default(),
+            OriginalTarget::Events(core.commands.clone()), None, || None,
+        );
+        let power = ConnectivitySource::default();
+        let mut state = power.subscribe();
+        let (statuses, mut observed) = async_mpsc::unbounded_channel();
+        let host = ObservedDisplay { core: &core, statuses };
+        timeout(Duration::from_secs(6), async {
+            tokio::select! {
+                loss = socket.run(&host, &mut state, queue) => panic!("socket ended: {loss:?}"),
+                () = async {
+                    while observed.recv().await.unwrap() != DeliveryStatus::RegistrationUnavailable {}
+                    fs::write(store.path(), saved).unwrap();
+                    expect_readiness(&mut observed, DeliveryStatus::Ready).await;
+                    remove.send(()).unwrap();
+                    received.await.unwrap();
+                    assert!(store.snapshot().unwrap().pairings.is_empty());
+                    assert!(store.receiver_credential().is_ok());
+                } => {}
+            }
+        }).await.unwrap();
+        worker.finish(std::future::pending()).await;
+    });
+    stop.send(()).unwrap();
+    peer.join().unwrap();
+}
+
+#[test]
 fn a_failed_resume_read_recovers_on_the_same_socket() {
     let (_directory, core) = registered_core();
     let path = core.registration().path();

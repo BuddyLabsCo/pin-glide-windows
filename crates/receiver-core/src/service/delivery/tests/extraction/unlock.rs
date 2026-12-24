@@ -285,7 +285,7 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
     ] {
         let (_directory, store) = delivery_fixture::extraction_store();
         let (core, inbox, mut calls) = start(store);
-        core.run(with_delivery(&core, &inbox, async |peer, worker| {
+        core.run(with_delivery(&core, &inbox, async |peer, queue| {
             lock(&core);
             complete_locked(&core, peer, &mut calls, (1, "Completed AB07", "AB07")).await;
             send_delivery(peer, 2, "Waiting 0192", false, false).await;
@@ -293,7 +293,7 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
             let pending = inference(&mut calls, "Waiting 0192").await;
             unlock(&core, 2);
             assert!(core.next_event().is_none());
-            let queue = worker.queue.get().unwrap();
+
             match interruption {
                 Interruption::Removal => assert_eq!(
                     queue.apply_control(

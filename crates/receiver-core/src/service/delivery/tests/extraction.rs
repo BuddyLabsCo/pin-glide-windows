@@ -32,7 +32,7 @@ type Peer = WebSocketStream<DuplexStream>;
 async fn with_delivery(
     core: &Core,
     inbox: &Arc<Mutex<Inbox>>,
-    verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
+    verify: impl AsyncFnOnce(&mut Peer, &DeliveryQueue),
 ) {
     with_model_service(core, inbox, None, verify).await;
 }
@@ -43,7 +43,7 @@ async fn model_delivery_worker(
     core: &Core,
     inbox: &Arc<Mutex<Inbox>>,
     service: Option<&crate::service::Service>,
-    verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
+    verify: impl AsyncFnOnce(&mut Peer, &DeliveryQueue),
 ) -> DeliveryWorker {
     let worker = DeliveryWorker::default();
     let credential = core.registration().receiver_credential().unwrap();
@@ -61,7 +61,7 @@ async fn model_delivery_worker(
     let mut host = TestHost;
     let mut transport = Transport::new(socket, &TestHost, queue);
     timeout(WRITE_LIMIT * 10, async {
-        let verify = verify(&mut peer, &worker);
+        let verify = verify(&mut peer, queue);
         tokio::pin!(verify);
         tokio::select! {
             loss = transport.run(&mut host) => {
@@ -360,7 +360,7 @@ fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
         let (_directory, core) = delivery_fixture::extraction_core();
         let (inbox, mut calls) = setup_extraction(&core);
         let mut shutdown_request = None;
-        core.run(with_delivery(&core, &inbox, async |peer, worker| {
+        core.run(with_delivery(&core, &inbox, async |peer, queue| {
             let survivor = original(&core, peer, 1, "Tablet 0192", true, true).await;
             update(&core, &survivor, ExtractionState::Pending).await;
             acquire(&mut calls).await.send(Ok(())).unwrap();
@@ -390,7 +390,7 @@ fn authority_popup_ownership_and_shutdown_drop_only_the_right_work() {
             let removed = original(&core, peer, 5, "Removed AB07", false, false).await;
             update(&core, &removed, ExtractionState::Pending).await;
             let mut key = acquire(&mut calls).await;
-            let queue = worker.queue.get().unwrap();
+
             assert_eq!(
                 queue.apply_control(
                     "pairing_removed",

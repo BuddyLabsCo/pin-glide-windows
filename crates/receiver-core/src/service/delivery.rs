@@ -73,7 +73,7 @@ pub struct DeliveryQueue {
     readiness: OnceLock<Readiness>,
     cancellation: OnceLock<DeliveryCancellation>,
     commands: Option<Arc<Commands>>,
-    registration: Option<DeliveryRegistration>,
+    registration: Option<Arc<DeliveryRegistration>>,
     reconciliation_jobs: Mutex<JoinSet<()>>,
     replay_cleanup: Arc<AtomicBool>,
 }
@@ -220,7 +220,7 @@ impl DeliveryWorker {
     fn start<F: Future<Output = ()> + 'static>(
         &self,
         commands: Option<Arc<Commands>>,
-        registration: Option<DeliveryRegistration>,
+        registration: Option<Arc<DeliveryRegistration>>,
         process: impl FnOnce(Deliveries, DeliveryCancellation) -> F + Send + 'static,
     ) -> &DeliveryQueue {
         let mut task = self.task.lock().unwrap();

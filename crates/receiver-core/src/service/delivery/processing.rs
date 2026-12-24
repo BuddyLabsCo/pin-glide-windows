@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -28,8 +28,24 @@ struct DeliveryAddress {
 pub(super) struct DeliveryRegistration {
     store: RegistrationStore,
     receiver_id: String,
-    senders: Option<Arc<PairingSenders>>,
+    senders: OnceLock<Arc<PairingSenders>>,
     inbox: Arc<Mutex<Inbox>>,
+}
+
+impl DeliveryRegistration {
+    fn ensure_sender_index(&self) -> bool {
+        if self.senders.get().is_some() {
+            return true;
+        }
+        let Ok(senders) = self
+            .store
+            .watch_pairing_senders(&self.receiver_id, &self.inbox)
+        else {
+            return false;
+        };
+        let _ = self.senders.set(senders);
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -62,7 +78,10 @@ impl DeliveryQueue {
             receiver_id,
             senders,
             inbox,
-        } = self.registration.as_ref().ok_or(DeliveryStatus::Protocol)?;
+        } = self
+            .registration
+            .as_deref()
+            .ok_or(DeliveryStatus::Protocol)?;
         match kind {
             "pairing_removed" => {
                 let event: PairingRemoved =
@@ -70,7 +89,7 @@ impl DeliveryQueue {
                 if event.pairing_id.trim().is_empty() || event.sender_id.trim().is_empty() {
                     return Err(DeliveryStatus::Protocol);
                 }
-                let senders = senders.as_ref().ok_or(DeliveryStatus::Disconnected)?;
+                let senders = senders.get().ok_or(DeliveryStatus::Disconnected)?;
                 let known = match senders.matches_removal(&event.pairing_id, &event.sender_id) {
                     Ok(Some(true)) => true,
                     Ok(Some(false)) => return Err(DeliveryStatus::Protocol),
@@ -217,15 +236,13 @@ impl DeliveryWorker {
         + Send
         + 'static,
     ) -> &DeliveryQueue {
-        let senders = store.watch_pairing_senders(receiver_id, &inbox).ok();
-        let registration = DeliveryRegistration {
+        let registration = Arc::new(DeliveryRegistration {
             store: store.clone(),
             receiver_id: receiver_id.to_owned(),
-            senders,
+            senders: OnceLock::new(),
             inbox,
-        };
-        let store = store.clone();
-        let receiver_id = receiver_id.to_owned();
+        });
+        registration.ensure_sender_index();
         let mut pending = pending_add::watch_pending_adds();
         let mut changes = store.watch_changes();
         let (requests, mut requested) = watch::channel(0u64);
@@ -235,18 +252,21 @@ impl DeliveryWorker {
             requests: requests.clone(),
             status,
         };
-        let queue = self.start(commands, Some(registration), move |mut receive, cancelled| async move {
+        let queue = self.start(commands, Some(registration.clone()), move |mut receive, cancelled| async move {
+            let store = &registration.store;
+            let receiver_id = &registration.receiver_id;
             // Keep the request channel open while draining accepted work after disconnect.
             let _requests = requests;
             let refresh = |changes: &mut watch::Receiver<u64>,
                            requested: &mut watch::Receiver<u64>| {
                 let revision = *changes.borrow_and_update();
                 let request = *requested.borrow_and_update();
-                ready.send_replace((
-                    revision,
-                    request,
-                    store.connected_delivery_status(&receiver_id),
-                ));
+                let status = if registration.ensure_sender_index() {
+                    store.connected_delivery_status(receiver_id)
+                } else {
+                    DeliveryStatus::RegistrationUnavailable
+                };
+                ready.send_replace((revision, request, status));
             };
             let mut held = VecDeque::new();
             let mut tasks = JoinSet::new();
@@ -264,7 +284,7 @@ impl DeliveryWorker {
                     _ = tasks.join_next(), if !tasks.is_empty() => continue,
                     _ = changes.changed() => {
                         if let Some(access) = &built_in {
-                            access.registration_changed(&store);
+                            access.registration_changed(store);
                         }
                         if drained {
                             changes.borrow_and_update();
@@ -293,7 +313,7 @@ impl DeliveryWorker {
                             return;
                         }
                         let result = match serde_json::from_str::<Delivery>(queued.text()) {
-                            Ok(delivery) if delivery.receiver_id != receiver_id => {
+                            Ok(delivery) if delivery.receiver_id != *receiver_id => {
                                 Err(DeliveryRejection::ReceiverMismatch)
                             }
                             Ok(delivery) => process(

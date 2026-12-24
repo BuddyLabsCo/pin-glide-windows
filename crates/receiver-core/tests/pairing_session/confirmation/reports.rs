@@ -94,16 +94,17 @@ fn rejected_reports_discard_the_staged_key_in_both_transport_orders() {
 }
 
 #[test]
-fn a_removed_add_sender_cannot_promote_before_session_delete_finishes() {
+fn a_removed_add_sender_discards_held_delivery_before_session_delete_finishes() {
     verify_add_sender_retirement(true);
 }
 
 #[test]
-fn a_canceled_add_sender_cannot_promote_before_session_delete_finishes() {
+fn a_canceled_add_sender_discards_held_delivery_before_session_delete_finishes() {
     verify_add_sender_retirement(false);
 }
 
 fn verify_add_sender_retirement(remote_removal: bool) {
+    use crate::delivery_sender::DeliverySender;
     use receiver_core::service::delivery::{
         ConnectivitySource, DeliveryHost, DeliveryWorker, OriginalTarget,
     };
@@ -111,7 +112,7 @@ fn verify_add_sender_retirement(remote_removal: bool) {
     struct Display;
     impl DeliveryHost for Display {
         fn unlocked_epoch(&self) -> Option<u64> {
-            None
+            Some(0)
         }
 
         fn delivery_status(&self, _: receiver_core::DeliveryStatus) {}
@@ -132,6 +133,7 @@ fn verify_add_sender_retirement(remote_removal: bool) {
             core.run(async {
                 let connection = credential.connect(&peer.service).await.unwrap();
                 let mut worker = DeliveryWorker::default();
+                let cancellation = worker.cancellation();
                 let queue = worker.start_authenticated(
                     core.registration(),
                     credential.receiver_id(),
@@ -141,10 +143,20 @@ fn verify_add_sender_retirement(remote_removal: bool) {
                     || None,
                 );
                 let power = ConnectivitySource::default();
-                connection
-                    .run(&Display, &mut power.subscribe(), queue)
-                    .await;
-                worker.finish(async {}).await;
+                let loss = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    connection.run(&Display, &mut power.subscribe(), queue),
+                )
+                .await
+                .unwrap();
+                assert_eq!(loss.status, receiver_core::DeliveryStatus::Disconnected);
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    worker.finish(std::future::pending()),
+                )
+                .await
+                .expect("held Delivery did not drain before the DELETE response");
+                assert!(!cancellation.is_cancelled());
             });
         });
         let mut delivery_socket =
@@ -157,20 +169,16 @@ fn verify_add_sender_retirement(remote_removal: bool) {
                 );
             });
         });
-        sender::sender_handshake(&mut events, &qr);
+        let key = sender::sender_handshake(&mut events, &qr);
         let _report = accept_report(&peer);
-        send_event(
-            &mut delivery_socket,
-            json!({
-                "type":"delivery","version":2,"receiverId":"receiver-1","pairingId":"pairing-1",
-                "senderId":"sender-1","messageId":"held","cryptoVersion":1,"nonce":"fixture","ciphertext":"fixture"
-            }),
-        );
-        let receipt = delivery_socket.read().unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(receipt.to_text().unwrap()).unwrap(),
-            json!({"type":"receipt","version":2,"senderId":"sender-1","messageId":"held"})
-        );
+        assert_provisional(&core, &key);
+        DeliverySender {
+            receiver: "receiver-1",
+            sender: "sender-1",
+            pairing: "pairing-1",
+            key,
+        }
+        .send_and_expect_receipt(&mut delivery_socket, 1, "Discarded message");
         if remote_removal {
             send_event(
                 &mut delivery_socket,
@@ -187,9 +195,13 @@ fn verify_add_sender_retirement(remote_removal: bool) {
                 .finish_add_sender("old", "receiver-1", true)
                 .is_err()
         );
-        deletion.write_all(NO_CONTENT).unwrap();
-        worker.join().unwrap();
         delivery_socket.close(None).unwrap();
         delivery.join().unwrap();
+        assert!(!directory.path().join("diagnostics.log").exists());
+        assert!(
+            std::iter::from_fn(|| core.next_event()).all(|event| matches!(event, Event::State(_)))
+        );
+        deletion.write_all(NO_CONTENT).unwrap();
+        worker.join().unwrap();
     });
 }

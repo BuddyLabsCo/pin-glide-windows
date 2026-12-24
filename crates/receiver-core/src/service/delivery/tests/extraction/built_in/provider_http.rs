@@ -432,7 +432,7 @@ fn built_in_https_inference_respects_source_edits_and_scoped_cancellation() {
             &core,
             &inbox,
             Some(&service),
-            async |peer, worker| {
+            async |peer, queue| {
                 let removed = original(&core, peer, 1, "Removed AB07", false, false).await;
                 update(&core, &removed, ExtractionState::Pending).await;
                 first_requested.await.unwrap();
@@ -440,7 +440,7 @@ fn built_in_https_inference_respects_source_edits_and_scoped_cancellation() {
                 update(&core, &survivor, ExtractionState::Pending).await;
                 let requested_at = second_requested.await.unwrap();
                 core.set_model_source(ModelSource::Custom).unwrap();
-                let queue = worker.queue.get().unwrap();
+
                 assert_eq!(
                     queue.apply_control(
                         "pairing_removed",

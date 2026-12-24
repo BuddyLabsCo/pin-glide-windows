@@ -111,7 +111,8 @@ within 500 lines.
   and continue authenticating deliveries from active Pairings. Drain
   released deliveries before authenticating later arrivals for the same Pairing.
   Core publishes Ready only while connected with at least one usable active
-  Pairing belonging to the authenticated Receiver. The authentication worker
+  Pairing belonging to the authenticated Receiver and a usable Sender identity
+  index. The authentication worker retries failed index initialization and
   refreshes readiness after upgrades, successful resume probes, registration
   changes and successful authentication following an unavailable key check,
   without delaying socket control frames. Cancellation and connectivity use
