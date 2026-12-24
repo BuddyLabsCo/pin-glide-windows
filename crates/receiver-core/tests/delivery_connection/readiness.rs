@@ -95,7 +95,7 @@ fn core_observes_connection_changes_without_usable_pairings() {
         std::iter::from_fn(|| core.next_event())
             .filter_map(|event| match event {
                 Event::State(snapshot) => Some(snapshot.delivery),
-                Event::Original(_) => panic!("no fixture message was sent"),
+                Event::Original(_) | Event::PopupUpdate(_) => panic!("no fixture message was sent"),
                 Event::Refresh => None,
             })
             .collect::<Vec<_>>()

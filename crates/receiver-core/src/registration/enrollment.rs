@@ -236,10 +236,17 @@ impl Registration {
             .provisional_pairing
             .as_ref()
             .is_some_and(|pairing| enrollment.matches(pairing))
-            || self
-                .enrollment
-                .as_ref()
-                .is_some_and(|stored| stored.operation_id != enrollment.operation_id)
+            || self.enrollment.as_ref().is_some_and(|stored| {
+                stored.operation_id != enrollment.operation_id
+                    || (stored.phase != enrollment.phase
+                        && !matches!(
+                            (&stored.phase, &enrollment.phase),
+                            (
+                                EnrollmentPhase::Attempt0(_),
+                                EnrollmentPhase::Attempt1(_) | EnrollmentPhase::Issued(_)
+                            ) | (EnrollmentPhase::Attempt1(_), EnrollmentPhase::Issued(_))
+                        ))
+            })
         {
             return Err(io::ErrorKind::InvalidData.into());
         }

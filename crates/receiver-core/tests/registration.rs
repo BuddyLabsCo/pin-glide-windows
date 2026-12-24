@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::{
     Core,
     delivery::{Arrival, Envelope},
+    pairing::EnrollmentPhase,
     registration::{
         Enrollment, PairingReference, RegistrationStatus, RegistrationStore, SenderNameError,
     },
@@ -282,6 +283,44 @@ fn failed_staging_keeps_the_committed_name_and_the_pending_enrollment() {
         reopened.enrollment().unwrap().unwrap().operation_id,
         "operation"
     );
+}
+
+#[test]
+fn a_stale_redemption_cannot_replace_the_saved_retry_or_issued_credential() {
+    let directory = tempdir().unwrap();
+    let platform = storage(&directory);
+    let store = RegistrationStore::from_storage(platform.clone());
+    let pairing = reference("first");
+    store
+        .commit_provisional(&pairing, &[42; 32], false)
+        .unwrap();
+    let restricted = (platform.protect)(b"restricted").unwrap();
+    let original = Enrollment::new(
+        "https://fixture.invalid".into(),
+        pairing.session_id.into(),
+        pairing.receiver_id.into(),
+        "operation".into(),
+        SystemTime::now() + Duration::from_secs(30),
+        restricted.clone(),
+    );
+    store.save_enrollment(&original).unwrap();
+    let mut retry = original.clone();
+    retry.phase = EnrollmentPhase::Attempt1(restricted);
+    store.save_enrollment(&retry).unwrap();
+    let mut competing = retry.clone();
+    competing.operation_id = "competing".into();
+    assert!(store.save_enrollment(&competing).is_err());
+    assert!(store.finish_enrollment("competing", false).is_err());
+    assert!(store.save_enrollment(&original).is_err());
+
+    let mut issued = retry.clone();
+    issued.phase = EnrollmentPhase::Issued((platform.protect)(b"receiver-token").unwrap());
+    store.save_enrollment(&issued).unwrap();
+    assert!(store.save_enrollment(&retry).is_err());
+    let reopened = RegistrationStore::from_storage(platform);
+    let saved = reopened.enrollment().unwrap().unwrap();
+    assert_eq!(saved.operation_id, "operation");
+    assert_eq!(saved.phase, issued.phase);
 }
 
 #[test]
