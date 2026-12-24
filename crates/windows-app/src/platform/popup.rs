@@ -30,9 +30,14 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(test)]
+type SessionQuery = fn() -> Option<bool>;
+
 thread_local! {
     static CREATING_POPUP: Cell<bool> = const { Cell::new(false) };
     static RESIZE_QUEUED: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    pub(crate) static SESSION_QUERY_OVERRIDE: Cell<Option<SessionQuery>> = const { Cell::new(None) };
 }
 
 const POPUP_STYLES: u32 = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
@@ -201,6 +206,10 @@ pub(crate) fn fade_popup(hwnd: HWND, alpha: u8) -> io::Result<()> {
 }
 
 pub(super) fn session_unlocked() -> Option<bool> {
+    #[cfg(test)]
+    if let Some(query) = SESSION_QUERY_OVERRIDE.get() {
+        return query();
+    }
     let mut buffer = ptr::null_mut();
     let mut bytes = 0;
     // SAFETY: WTS supplies an aligned buffer and its byte length. Level 1 selects the union field.

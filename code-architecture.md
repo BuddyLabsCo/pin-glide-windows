@@ -148,7 +148,8 @@ within 500 lines.
 - Slint renders state and emits actions. Rust owns popup copy and shortcut
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.
-  Apply the confirmed Windows session state before starting reception. Publish
+  Apply the confirmed Windows session state before starting reception. Keep the
+  tray's retry timer active while the session state is unknown. Publish
   later session transitions under the same Core lock used to classify arrivals.
   A Windows lock clears visible SMS popups and invalidates pending display
   callbacks. Core tracks locked arrivals through Receipts, authentication and

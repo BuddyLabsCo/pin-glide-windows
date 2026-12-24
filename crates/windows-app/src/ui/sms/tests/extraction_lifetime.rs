@@ -299,8 +299,16 @@ fn disabling_extraction_invalidates_progress_buffered_before_display() {
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_duration() {
+    thread_local! {
+        static STARTUP_QUERY_RAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    platform::SESSION_QUERY_OVERRIDE.set(Some(|| {
+        STARTUP_QUERY_RAN.set(true);
+        None
+    }));
     with_desktop_delivery(false, |directory, tray, service, send, _, _| {
-        signal_session(tray, WTS_SESSION_LOCK);
+        assert!(STARTUP_QUERY_RAN.get(), "expected the initial WTS query");
+        assert!(platform::popup_epoch().is_none());
         let _process = application::Process::start(Some(service)).unwrap();
         let core = application::current_core().unwrap();
         core.set_extraction_enabled(true).unwrap();
@@ -310,7 +318,15 @@ fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_dura
         settings.invoke_apply_popup_duration("1".into());
         platform::set_language(crate::storage::settings::Language::Chinese);
         platform::CAPTURED_WRITES.set(Some(Vec::new()));
+        platform::SESSION_QUERY_OVERRIDE.set(Some(|| {
+            platform::SESSION_QUERY_OVERRIDE.set(None);
+            Some(false)
+        }));
         slint::spawn_local(async move {
+            until(Duration::from_secs(3), || {
+                platform::SESSION_QUERY_OVERRIDE.get().is_none()
+            })
+            .await;
             let locked_at_start = "Locked at startup 5555";
             send.send(locked_at_start).unwrap();
             infer(&mut calls, locked_at_start)
@@ -326,17 +342,7 @@ fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_dura
             assert!(platform::copy_latest_otp(tray).is_some());
             let window = find_popup(locked_at_start).await;
             assert_eq!(window.get_otp(), "5555");
-            let hwnd = super::handle(&window);
-            let id = STACK.with_borrow(|stack| {
-                *stack
-                    .visible
-                    .iter()
-                    .find(|(_, popup)| popup.hwnd == hwnd)
-                    .unwrap()
-                    .0
-            });
-            let startup_popup =
-                super::timeout::TimedPopup::displayed(window, id, before_appearance);
+            let startup_popup = super::timeout::TimedPopup::displayed(window, before_appearance);
             startup_popup.assert_expiry(1).await;
             assert!(!startup_popup.window.window().is_visible());
             assert!(
@@ -416,6 +422,7 @@ fn simulated_unlock_shows_a_ready_popup_with_its_own_copy_value_and_display_dura
         slint::run_event_loop_until_quit().unwrap();
         operation.shutdown();
     });
+    platform::SESSION_QUERY_OVERRIDE.set(None);
 }
 
 fn signal_session(tray: HWND, signal: u32) {

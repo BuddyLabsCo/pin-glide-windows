@@ -12,6 +12,8 @@ pub(crate) use clipboard::write_unicode_clipboard;
 pub(crate) use clipboard::{CAPTURED_WRITES, copy_latest_otp};
 pub(crate) use clipboard::{ClipboardError, read_unicode_clipboard};
 pub use instance::{ActivationListener, Instance};
+#[cfg(test)]
+pub(crate) use popup::SESSION_QUERY_OVERRIDE;
 pub(crate) use popup::{
     fade_popup, new_popup, order_popup, popup_attributes, popup_bounds, popup_work_area,
     position_popup, prepare_popup, prepare_popup_exit, round_popup,

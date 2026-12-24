@@ -59,18 +59,18 @@ impl SessionNotifications {
         }
     }
 
-    pub(super) fn register_session(&mut self) -> bool {
+    pub(super) fn register_and_reconcile(&mut self) -> bool {
         #[expect(
             clippy::undocumented_unsafe_blocks,
             reason = "window is owned by the tray thread"
         )]
         let registered = self.registered
             || unsafe { WTSRegisterSessionNotification(self.window, NOTIFY_FOR_THIS_SESSION) != 0 };
-        if registered && !self.registered {
+        self.registered = registered;
+        if registered && CONFIRMED_UNLOCKED.get().is_none() {
             reconcile_session();
         }
-        self.registered = registered;
-        registered
+        registered && CONFIRMED_UNLOCKED.get().is_some()
     }
 }
 

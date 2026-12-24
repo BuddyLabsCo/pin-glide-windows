@@ -4,10 +4,7 @@ fn start(
     store: crate::registration::RegistrationStore,
 ) -> (Core, Arc<Mutex<Inbox>>, mpsc::UnboundedReceiver<Call>) {
     let core = Core::start_with_registration(store, true, || {}).unwrap();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (inbox, calls) = setup_extraction(&core);
     assert!(matches!(core.next_event(), Some(Event::State(_))));
     (core, inbox, calls)
 }
