@@ -64,7 +64,7 @@ impl Core {
         &self,
         service: &Service,
         target: PairingTarget<'_>,
-        mut stopping: impl Future + Unpin,
+        stopping: impl Future + Unpin,
         notify: impl Fn(PairingObserver),
     ) -> Result<ClaimedPairing, PairingOutcome> {
         let attempt = PairingAttempt {
@@ -73,6 +73,22 @@ impl Core {
                 .begin_pairing(PairingStatus::Preparing)
                 .ok_or(PairingOutcome::Canceled)?,
         };
+        attempt
+            .claim(self.registration(), service, target, stopping, notify)
+            .await
+    }
+}
+
+impl PairingAttempt {
+    pub(crate) async fn claim(
+        self,
+        store: &RegistrationStore,
+        service: &Service,
+        target: PairingTarget<'_>,
+        mut stopping: impl Future + Unpin,
+        notify: impl Fn(PairingObserver),
+    ) -> Result<ClaimedPairing, PairingOutcome> {
+        let attempt = self;
         let cancelled = attempt.cancelled();
         let publish = |status, code| {
             let Some(current) = attempt.observer.publish(status, code) else {
@@ -92,8 +108,7 @@ impl Core {
             let result = match target {
                 PairingTarget::NewReceiver => service.new_receiver().await,
                 PairingTarget::RecoverReceiver => {
-                    let id = self
-                        .registration()
+                    let id = store
                         .recovery_target()
                         .map_err(|_| PairingOutcome::CreateFailed)?;
                     service.recover_receiver(id).await
@@ -146,7 +161,7 @@ impl Core {
                     events,
                     material,
                     attempt,
-                    store: self.registration().clone(),
+                    store: store.clone(),
                     deadline,
                 });
             }

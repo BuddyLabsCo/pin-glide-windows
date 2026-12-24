@@ -10,18 +10,22 @@ use tokio::{sync::watch, time::Instant};
 use crate::{
     Storage,
     delivery::{Inbox, PopupClose},
-    pairing::{PairingOutcome, SessionState},
+    pairing::PairingOutcome,
     registration::RegistrationStore,
     settings::{ModelSource, SettingsSnapshot, SettingsStore},
 };
 
 mod delivery_status;
 mod extraction;
+mod pairing_operation;
+mod pairing_state;
 mod reception;
 mod session;
 pub use delivery_status::{DeliveryObserver, DeliveryStatus, LatestOtp};
 #[cfg(any(test, feature = "test-support"))]
 pub use extraction::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
+pub use pairing_operation::{PairingOperation, PairingProgress, PairingSettings, PairingStart};
+pub use pairing_state::PairingAttempt;
 pub use reception::ReceptionStartup;
 pub(crate) use session::LockedDelivery;
 
@@ -85,9 +89,11 @@ pub struct PairingObserver {
 }
 
 pub struct Core {
-    runtime: tokio::runtime::Runtime,
+    _runtime: tokio::runtime::Runtime,
     registration: RegistrationStore,
-    reception: Mutex<Option<reception::ReceptionTask>>,
+    reception: reception::ReceptionOwner,
+    pairing_workers: Mutex<Vec<pairing_operation::Worker>>,
+    pairing_operation: Mutex<Option<PairingOperation>>,
     #[cfg(test)]
     before_startup_status: Option<Box<dyn Fn() + Send + Sync>>,
     pub(crate) settings: Arc<SettingsStore>,
@@ -186,8 +192,25 @@ impl Commands {
         self: &Arc<Self>,
         status: PairingStatus,
     ) -> Option<PairingObserver> {
+        self.replace_pairing(status, None)
+    }
+
+    fn replace_pairing(
+        self: &Arc<Self>,
+        status: PairingStatus,
+        previous: Option<&PairingObserver>,
+    ) -> Option<PairingObserver> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
+            return None;
+        }
+        if let Some(previous) = previous
+            && (!state
+                .pairing
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &previous.cancel))
+                || !matches!(state.snapshot().pairing, Some(PairingStatus::Finished(_))))
+        {
             return None;
         }
         let cancel = Arc::new(watch::channel(false).0);
@@ -205,129 +228,6 @@ impl Commands {
             commands: self.clone(),
             cancel,
         })
-    }
-}
-
-impl PairingObserver {
-    fn current(&self) -> Option<std::sync::MutexGuard<'_, State>> {
-        let state = self.commands.state.lock().unwrap();
-        Arc::ptr_eq(state.pairing.as_ref()?, &self.cancel).then_some(state)
-    }
-
-    pub fn status(&self) -> Option<PairingStatus> {
-        self.current()?.snapshot().pairing
-    }
-
-    pub fn qr(&self) -> Option<(Arc<QrCode>, u64)> {
-        let state = self.current()?;
-        let PairingStatus::Waiting { seconds } = state.snapshot().pairing? else {
-            return None;
-        };
-        if *self.cancel.borrow() {
-            return None;
-        }
-        Some((state.qr.as_ref()?.0.clone(), seconds))
-    }
-
-    pub(crate) fn publish(
-        &self,
-        status: PairingStatus,
-        qr: Option<(Arc<QrCode>, Instant)>,
-    ) -> Option<PairingStatus> {
-        let mut state = self.current()?;
-        if matches!(state.snapshot.pairing, Some(PairingStatus::Finished(_))) {
-            return None;
-        }
-        let canceled = *self.cancel.borrow();
-        let status = if canceled {
-            PairingStatus::Finished(PairingOutcome::Canceled)
-        } else {
-            status
-        };
-        state.qr = if canceled { None } else { qr };
-        state.snapshot.pairing = Some(status);
-        let snapshot = state.snapshot;
-        self.commands.enqueue(state, Event::State(snapshot));
-        // Waking the host releases the state lock and may start a replacement.
-        self.status().filter(|current| *current == status)
-    }
-}
-
-pub struct PairingAttempt {
-    pub(crate) observer: PairingObserver,
-}
-
-impl Drop for PairingAttempt {
-    fn drop(&mut self) {
-        self.observer
-            .publish(PairingStatus::Finished(PairingOutcome::Canceled), None);
-    }
-}
-
-impl PairingAttempt {
-    pub fn fail_registration(&self) -> PairingOutcome {
-        self.finish_registration(PairingOutcome::Failed)
-    }
-
-    pub fn finish_registration(&self, outcome: PairingOutcome) -> PairingOutcome {
-        match self
-            .observer
-            .publish(PairingStatus::Finished(outcome), None)
-        {
-            Some(PairingStatus::Finished(outcome)) => outcome,
-            _ => PairingOutcome::Canceled,
-        }
-    }
-
-    pub fn cancelled(&self) -> impl Future<Output = ()> + use<> {
-        let mut cancel = self.observer.cancel.subscribe();
-        async move {
-            let _ = cancel.wait_for(|stop| *stop).await;
-        }
-    }
-
-    fn current_for(
-        &self,
-        phase: PairingStatus,
-    ) -> Result<std::sync::MutexGuard<'_, State>, PairingOutcome> {
-        let state = self.observer.current().ok_or(PairingOutcome::Canceled)?;
-        if state.snapshot.pairing != Some(phase) || *self.observer.cancel.borrow() {
-            return Err(PairingOutcome::Canceled);
-        }
-        Ok(state)
-    }
-
-    pub fn discard_cancelled_registration(&self, discard: impl FnOnce()) {
-        // A replacement may already be resuming the same persisted operation.
-        if let Some(state) = self.observer.current()
-            && state.snapshot.pairing == Some(PairingStatus::Registering)
-            && *self.observer.cancel.borrow()
-        {
-            discard();
-        }
-    }
-
-    pub(crate) fn save_at(
-        &self,
-        phase: PairingStatus,
-        save: impl FnOnce() -> io::Result<()>,
-    ) -> Result<(), PairingOutcome> {
-        let _current = self.current_for(phase)?;
-        save().map_err(|_| PairingOutcome::Failed)
-    }
-
-    pub fn promote<T>(&self, commit: impl FnOnce() -> io::Result<T>) -> Result<T, PairingOutcome> {
-        // Cancellation and replacement take the same lock. Release it before waking the host.
-        let mut state = self.current_for(PairingStatus::Registering)?;
-        let committed = commit().map_err(|_| PairingOutcome::Failed)?;
-        state.snapshot.pairing = Some(PairingStatus::Finished(PairingOutcome::KeyConfirmed(
-            SessionState::Completed,
-        )));
-        let snapshot = state.snapshot;
-        self.observer
-            .commands
-            .enqueue(state, Event::State(snapshot));
-        Ok(committed)
     }
 }
 
@@ -383,9 +283,15 @@ impl Core {
         registration.resume_cleanup();
         (commands.wake)();
         Ok(Self {
-            runtime,
+            reception: reception::ReceptionOwner::new(
+                registration.clone(),
+                commands.clone(),
+                runtime.handle().clone(),
+            ),
+            _runtime: runtime,
             registration,
-            reception: Mutex::default(),
+            pairing_workers: Mutex::default(),
+            pairing_operation: Mutex::default(),
             #[cfg(test)]
             before_startup_status: None,
             settings,
@@ -453,19 +359,11 @@ impl Core {
         None
     }
 
-    pub fn run(&self, operation: impl Future<Output = ()>) {
+    #[cfg(test)]
+    pub(crate) fn run(&self, operation: impl Future<Output = ()>) {
         if !*self.commands.stopping.borrow() {
-            self.runtime.block_on(operation);
+            self._runtime.block_on(operation);
         }
-    }
-
-    pub async fn stopped(&self) {
-        let _ = self
-            .commands
-            .stopping
-            .subscribe()
-            .wait_for(|stop| *stop)
-            .await;
     }
 
     pub fn stop(&self) {
@@ -485,6 +383,7 @@ impl Core {
             inbox.lock().unwrap().revoke();
         }
         drop(state);
+        self.stop_pairing_workers();
         self.stop_reception();
         self.registration.stop_cleanup();
     }

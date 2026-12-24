@@ -1,10 +1,12 @@
-use super::{OriginalTarget, PairingProgress, Progress, ProgressUpdates, watch};
 use super::{RegistrationStore, Service};
 use receiver_core::{
     DeliveryStatus,
+    delivery::Inbox,
     registration::ReceiverCredential,
-    service::delivery::{ConnectivitySource, Reception},
+    service::delivery::{ConnectivitySource, DeliveryHost, OriginalTarget, Reception},
 };
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 
 pub(in crate::service) async fn with_enrollment_reception(
     service: &Service,
@@ -22,9 +24,16 @@ pub(in crate::service) async fn with_enrollment_reception(
         .unwrap();
     let (end, ending) = tokio::sync::oneshot::channel();
     tokio::join!(
-        updates.receive(&mut receiver, store, Some(socket), async {
-            let _ = ending.await;
-        }),
+        receiver.receive(
+            store,
+            Some(socket),
+            updates,
+            updates.inbox.clone(),
+            updates.original_target.clone(),
+            async {
+                let _ = ending.await;
+            }
+        ),
         async {
             verify(status).await;
             end.send(()).unwrap();
@@ -55,18 +64,32 @@ fn registered_start_without_storage_reports_missing_credential_before_connecting
     assert!(attempts.try_recv().is_err());
 }
 
-pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receiver<Progress>) {
-    let (snapshot, progress) = watch::channel(Progress::Display(PairingProgress::Preparing));
-    (
-        ProgressUpdates {
-            snapshot,
-            delivery: watch::channel(super::DeliveryStatus::Unregistered).0,
-            delivery_observer: None,
-            notify: std::sync::Arc::new(|| {}),
-            inbox: Default::default(),
-            original_target: OriginalTarget::Host(std::sync::Arc::new(drop)),
-            unlocked_epoch: || Some(0),
-        },
-        progress,
-    )
+pub(in crate::service) struct ProgressUpdates {
+    delivery: watch::Sender<DeliveryStatus>,
+    pub(in crate::service) inbox: Arc<Mutex<Inbox>>,
+    pub(in crate::service) original_target: OriginalTarget,
+}
+
+impl DeliveryHost for ProgressUpdates {
+    fn unlocked_epoch(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn delivery_status(&self, status: DeliveryStatus) {
+        self.delivery.send_if_modified(|current| {
+            if *current == status {
+                return false;
+            }
+            *current = status;
+            true
+        });
+    }
+}
+
+pub(in crate::service) fn progress_channel() -> ProgressUpdates {
+    ProgressUpdates {
+        delivery: watch::channel(DeliveryStatus::Unregistered).0,
+        inbox: Default::default(),
+        original_target: OriginalTarget::Host(Arc::new(drop)),
+    }
 }

@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 fn with_reconnecting_delivery(core: &Core, service: &Service, verify: impl AsyncFnOnce()) {
     let store = core.registration();
     let credential = store.receiver_credential().unwrap();
-    core.run(async {
+    runtime::run(async {
         let power = ConnectivitySource::default();
         let mut connections = ConnectionLoop::new(power.subscribe());
         let host = SyntheticDisplay(core);
@@ -30,9 +30,12 @@ fn with_reconnecting_delivery(core: &Core, service: &Service, verify: impl Async
                 () = &mut verify => {}
             }
         }).await.unwrap();
-        timeout(Duration::from_secs(5), worker.finish(std::future::pending()))
-            .await
-            .unwrap();
+        timeout(
+            Duration::from_secs(5),
+            worker.finish(std::future::pending()),
+        )
+        .await
+        .unwrap();
     });
 }
 
@@ -98,7 +101,7 @@ fn delivery_controls_verify_identities_across_authenticated_socket_replacements(
             .unwrap(),
         ReceptionStartup::Registered
     );
-    core.run(async {
+    runtime::run(async {
         timeout(Duration::from_secs(13), async {
             refresh.await.unwrap();
             power.set_suspended(false);

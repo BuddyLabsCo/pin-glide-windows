@@ -247,12 +247,12 @@ fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
     assert_peer_left(&mut delivery);
 }
 
-fn wait_for_cancellation(operation: &PairingOperation) {
+fn wait_for_terminal(operation: &PairingOperation, outcome: PairingOutcome) {
     wait_for(
         || {
             matches!(
                 operation.current(),
-                PairingProgress::Finished(PairingOutcome::Canceled)
+                PairingProgress::Finished(actual) if actual == outcome
             )
         },
         "registration did not observe cancellation",
@@ -301,7 +301,7 @@ fn cancellation_during_redemption_preserves_the_previous_receiver() {
     let mut redeem = BufReader::new(connect());
     assert_redeem(&mut redeem, "fresh", 0);
     core.commands.submit(Command::CancelPairing).unwrap();
-    wait_for_cancellation(&operation);
+    wait_for_terminal(&operation, PairingOutcome::Canceled);
     assert_eq!(
         core.snapshot().pairing,
         Some(PairingStatus::Finished(PairingOutcome::Canceled))
@@ -363,7 +363,14 @@ fn interrupt_resume(supersede: bool) {
         core.commands.submit(Command::CancelPairing).unwrap();
         None
     };
-    wait_for_cancellation(&operation);
+    wait_for_terminal(
+        &operation,
+        if supersede {
+            PairingOutcome::Superseded
+        } else {
+            PairingOutcome::Canceled
+        },
+    );
     assert_ne!(operation.delivery_status(), DeliveryStatus::Connecting);
     if supersede {
         assert!(fs::read(&pending).unwrap() == saved);

@@ -27,7 +27,7 @@ fn recovery_reports_usable_local_keys_and_waits_for_both_participants() {
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut result = None;
-                core.run(async {
+                runtime::run(async {
                     let claim = core
                         .pair(
                             &peer.service,
@@ -132,7 +132,7 @@ fn recovery_rejects_a_reserved_pairing_id_on_both_channels() {
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut error = None;
-                core.run(async {
+                runtime::run(async {
                     error = match core
                         .pair(
                             &peer.service,

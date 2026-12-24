@@ -109,6 +109,8 @@ fn core_reception_publishes_connection_changes_without_ui_dispatch() {
                         _ => None,
                     }),
                 );
+                // Pairing progress can repeat the current Delivery status.
+                states.dedup();
                 states == [Ready, Disconnected, Ready]
             },
             "Core missed the loss or recovery transition",

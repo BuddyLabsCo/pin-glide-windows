@@ -1,29 +1,20 @@
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    thread::JoinHandle,
-};
+use std::{path::PathBuf, sync::Arc};
 
 use qrcode::QrCode;
 use receiver_core::{
-    Command, Core, DeliveryObserver, PairingObserver, PairingStatus, ReceptionStartup,
-    delivery::{Inbox, ReceivedSms, Sms},
+    Core, PairingSettings,
+    delivery::{ReceivedSms, Sms},
     pairing::PairingOutcome,
-    registration::ReceiverStartup,
-    service::{
-        PairingAttempt,
-        delivery::{DeliveryConnection, OriginalTarget, Reception},
-    },
 };
-use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
-use super::{DeliveryStatus, Service};
+use super::{DeliveryStatus, Service, connectivity_source, test_code};
 use crate::storage::{RegistrationStore, current_registration, registration_at};
+
+pub use receiver_core::PairingStart;
 
 #[cfg(test)]
 pub(crate) mod tests;
-mod worker;
 
 #[derive(Clone)]
 pub enum PairingProgress {
@@ -38,160 +29,21 @@ pub enum PairingProgress {
     Finished(PairingOutcome),
 }
 
-pub(super) enum Progress {
-    Waiting(PairingObserver),
-    Display(PairingProgress),
-}
-
-type Worker = (oneshot::Sender<()>, JoinHandle<Option<Arc<Core>>>);
-
 pub struct PairingOperation {
-    progress: watch::Receiver<Progress>,
-    delivery: watch::Receiver<DeliveryStatus>,
-    worker: Option<Worker>,
-    inbox: Arc<Mutex<Inbox>>,
+    operation: Option<receiver_core::PairingOperation>,
+    standalone_core: Option<Arc<Core>>,
     store: Option<RegistrationStore>,
     #[cfg(windows)]
     pub(crate) recovering_receiver: bool,
+    failure: PairingOutcome,
+    delivery: DeliveryStatus,
 }
 
-#[derive(Clone)]
-pub enum PairingStart {
-    PairOrResume,
-    ResumePending,
-    StartupUnavailable,
-    Fresh,
-    RecoverReceiver,
-    Registered,
-    AddSender,
-}
-
-impl PairingStart {
-    fn resolve_open(self, store: Option<&RegistrationStore>) -> (Self, bool) {
-        if matches!(self, Self::PairOrResume)
-            && let Some(decision) = Self::enrollment_startup(Self::stored_startup(store))
-        {
-            decision
-        } else {
-            (self, false)
-        }
-    }
-
-    pub(crate) fn stored_startup(store: Option<&RegistrationStore>) -> ReceptionStartup {
-        match store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup) {
-            ReceiverStartup::Registered(_) | ReceiverStartup::UnusableCredential(_) => {
-                ReceptionStartup::Registered
-            }
-            ReceiverStartup::Unregistered => ReceptionStartup::Unregistered,
-            ReceiverStartup::PendingEnrollment {
-                recovering_receiver,
-            } => ReceptionStartup::PendingEnrollment {
-                recovering_receiver,
-            },
-            ReceiverStartup::Unavailable => ReceptionStartup::Unavailable,
-        }
-    }
-
-    pub(crate) fn enrollment_startup(startup: ReceptionStartup) -> Option<(Self, bool)> {
-        Some(match startup {
-            ReceptionStartup::PendingEnrollment {
-                recovering_receiver,
-            } => (Self::ResumePending, recovering_receiver),
-            ReceptionStartup::Unavailable => (Self::StartupUnavailable, false),
-            _ => return None,
-        })
-    }
-}
-
-type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
-
-#[derive(Clone)]
-pub(super) struct ProgressUpdates {
-    snapshot: watch::Sender<Progress>,
-    pub(super) delivery: watch::Sender<DeliveryStatus>,
-    pub(super) delivery_observer: Option<Arc<DeliveryObserver>>,
-    notify: Arc<dyn Fn() + Send + Sync>,
-    pub(super) unlocked_epoch: fn() -> Option<u64>,
-    pub(super) inbox: Arc<Mutex<Inbox>>,
-    pub(super) original_target: OriginalTarget,
-}
-
-fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
-    match status {
-        Some(PairingStatus::Confirming) => PairingProgress::Confirming,
-        Some(PairingStatus::Finished(outcome)) => PairingProgress::Finished(outcome),
-        _ => PairingProgress::Finished(PairingOutcome::Canceled),
-    }
-}
-
-impl ProgressUpdates {
-    pub(super) async fn receive(
-        &self,
-        receiver: &mut Reception,
-        store: &RegistrationStore,
-        first: Option<DeliveryConnection>,
-        stopping: impl Future<Output = ()>,
-    ) {
-        if let Some(observer) = &self.delivery_observer {
-            observer.attach_inbox(&self.inbox);
-        }
-        receiver
-            .receive(
-                store,
-                first,
-                self,
-                self.inbox.clone(),
-                self.original_target.clone(),
-                stopping,
-            )
-            .await;
-    }
-
-    pub(super) fn registration_failed(&self, attempt: &PairingAttempt, outcome: PairingOutcome) {
-        let outcome = attempt.finish_registration(outcome);
-        match outcome {
-            PairingOutcome::Canceled => self.delivery_status(DeliveryStatus::Unregistered),
-            PairingOutcome::EnrollmentUnavailable => {
-                self.delivery_status(DeliveryStatus::RegistrationUnavailable)
-            }
-            _ => {}
-        }
-        self.publish(PairingProgress::Finished(outcome));
-    }
-
-    pub(super) fn refresh_delivery(&self) {
-        (self.notify)();
-    }
-
-    pub(super) fn delivery_status(&self, status: DeliveryStatus) {
-        if self.delivery.send_if_modified(|previous| {
-            if *previous == status {
-                return false;
-            }
-            *previous = status;
-            true
-        }) {
-            if let Some(observer) = &self.delivery_observer {
-                observer.publish(status);
-            }
-            (self.notify)();
-        }
-    }
-
-    fn pairing_changed(&self, observer: PairingObserver) {
-        match observer.status() {
-            Some(PairingStatus::Waiting { .. }) => {
-                self.snapshot.send_replace(Progress::Waiting(observer));
-                (self.notify)();
-            }
-            None => {}
-            status => self.publish(pairing_progress(status)),
-        }
-    }
-
-    pub(super) fn publish(&self, progress: PairingProgress) {
-        self.snapshot.send_replace(Progress::Display(progress));
-        (self.notify)();
+pub(crate) fn pairing_settings(unlocked_epoch: fn() -> Option<u64>) -> PairingSettings {
+    PairingSettings {
+        connectivity: connectivity_source().clone(),
+        unlocked_epoch,
+        test_code,
     }
 }
 
@@ -225,8 +77,7 @@ impl PairingOperation {
         path: PathBuf,
         start: PairingStart,
     ) -> Self {
-        let store = registration_at(path);
-        Self::spawn(connect, notify, Some(store), start, drop)
+        Self::spawn(connect, notify, Some(registration_at(path)), start, drop)
     }
 
     pub fn start_receiving_with_registration(
@@ -234,13 +85,12 @@ impl PairingOperation {
         path: PathBuf,
         receive: impl Fn(Sms) + Send + Sync + 'static,
     ) -> Self {
-        worker::spawn(
+        Self::standalone(
             connect,
-            Arc::new(|| {}),
+            || {},
             Some(registration_at(path)),
             PairingStart::Registered,
             Arc::new(move |message| receive(message.original.into())),
-            None,
             || Some(0),
         )
     }
@@ -251,18 +101,50 @@ impl PairingOperation {
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         start: PairingStart,
     ) -> Self {
-        let progress = core.commands.clone();
-        worker::spawn(
-            connect,
-            Arc::new(move || {
-                let _ = progress.submit(Command::Refresh);
-            }),
+        Self::from_core(
+            None,
             Some(core.registration().clone()),
             start,
-            Arc::new(drop),
-            Some(core.clone()),
-            unlocked_epoch,
+            core.start_host_pairing(connect, start, pairing_settings(unlocked_epoch), None)
+                .ok(),
         )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn managed(core: &Arc<Core>, service: Option<Service>, start: PairingStart) -> Self {
+        Self::from_core(
+            None,
+            Some(core.registration().clone()),
+            start,
+            core.start_pairing(
+                service,
+                start,
+                pairing_settings(crate::platform::popup_epoch),
+            )
+            .ok(),
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn is_standalone(&self) -> bool {
+        self.standalone_core.is_some()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refresh(&self, core: &Core, service: Option<Service>) -> Option<Self> {
+        let operation = core
+            .refresh_pairing(
+                self.operation.as_ref()?,
+                service,
+                pairing_settings(crate::platform::popup_epoch),
+            )
+            .ok()?;
+        Some(Self::from_core(
+            None,
+            self.store.clone(),
+            PairingStart::Fresh,
+            Some(operation),
+        ))
     }
 
     pub(crate) fn spawn(
@@ -272,18 +154,76 @@ impl PairingOperation {
         start: PairingStart,
         notify_sms: fn(ReceivedSms),
     ) -> Self {
-        worker::spawn(
+        Self::standalone(
             connect,
-            Arc::new(notify),
+            notify,
             store,
             start,
             Arc::new(notify_sms),
-            None,
             #[cfg(windows)]
             crate::platform::popup_epoch,
             #[cfg(not(windows))]
             || Some(0),
         )
+    }
+
+    fn standalone(
+        connect: impl FnOnce() -> Option<Service> + Send + 'static,
+        notify: fn(),
+        store: Option<RegistrationStore>,
+        start: PairingStart,
+        receive: Arc<dyn Fn(ReceivedSms) + Send + Sync>,
+        unlocked_epoch: fn() -> Option<u64>,
+    ) -> Self {
+        let core = store
+            .clone()
+            .and_then(|store| Core::start_with_registration(store, true, notify).ok())
+            .map(Arc::new);
+        let operation = core.as_ref().and_then(|core| {
+            core.start_host_pairing(
+                connect,
+                start,
+                pairing_settings(unlocked_epoch),
+                Some(receive),
+            )
+            .ok()
+        });
+        if operation.is_none() {
+            notify();
+        }
+        Self::from_core(core, store, start, operation)
+    }
+
+    fn from_core(
+        core: Option<Arc<Core>>,
+        store: Option<RegistrationStore>,
+        start: PairingStart,
+        operation: Option<receiver_core::PairingOperation>,
+    ) -> Self {
+        let failure = if matches!(
+            start,
+            PairingStart::ResumePending | PairingStart::StartupUnavailable
+        ) {
+            PairingOutcome::EnrollmentUnavailable
+        } else {
+            PairingOutcome::CreateFailed
+        };
+        let delivery = if start == PairingStart::Registered && store.is_none() {
+            DeliveryStatus::MissingCredential
+        } else {
+            DeliveryStatus::Unconfigured
+        };
+        Self {
+            #[cfg(windows)]
+            recovering_receiver: operation
+                .as_ref()
+                .is_some_and(|operation| operation.recovering_receiver),
+            operation,
+            standalone_core: core,
+            store,
+            failure,
+            delivery,
+        }
     }
 
     #[cfg(windows)]
@@ -300,39 +240,65 @@ impl PairingOperation {
     }
 
     pub fn current(&self) -> PairingProgress {
-        match &*self.progress.borrow() {
-            Progress::Display(progress) => progress.clone(),
-            Progress::Waiting(observer) => match observer.qr() {
+        use receiver_core::PairingProgress as Progress;
+
+        self.drain_standalone_events();
+
+        let Some(operation) = &self.operation else {
+            return PairingProgress::Finished(self.failure);
+        };
+        match operation.progress() {
+            Progress::Preparing => PairingProgress::Preparing,
+            Progress::Waiting { .. } => match operation.qr() {
                 Some((code, seconds)) => PairingProgress::Waiting { code, seconds },
-                None => pairing_progress(observer.status()),
+                None => PairingProgress::Preparing,
             },
+            Progress::Confirming => PairingProgress::Confirming,
+            Progress::CredentialReady => PairingProgress::CredentialReady,
+            Progress::Checking => PairingProgress::Checking,
+            Progress::Connecting => PairingProgress::Connecting,
+            Progress::Completed { pairing_id } => PairingProgress::Completed { pairing_id },
+            Progress::RecoveryConnected => PairingProgress::RecoveryConnected,
+            Progress::Finished(outcome) => PairingProgress::Finished(outcome),
         }
     }
 
     pub fn delivery_status(&self) -> DeliveryStatus {
-        *self.delivery.borrow()
+        self.drain_standalone_events();
+        self.operation.as_ref().map_or(
+            self.delivery,
+            receiver_core::PairingOperation::delivery_status,
+        )
     }
 
-    pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
-        Some(Zeroizing::new(self.inbox.lock().ok()?.latest()?.to_owned()))
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn worker_finished(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_none_or(|(_, worker)| worker.is_finished())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn retire_credential(mut self) {
-        worker::shutdown(self.worker.take(), self.store.as_ref());
-        if let Ok(mut inbox) = self.inbox.lock() {
-            inbox.revoke();
+    fn drain_standalone_events(&self) {
+        if let Some(core) = &self.standalone_core {
+            while core.next_event().is_some() {}
         }
     }
 
-    pub fn shutdown(mut self) {
-        worker::shutdown(self.worker.take(), self.store.as_ref());
+    pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
+        self.operation.as_ref()?.latest_otp()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn worker_finished(&self) -> bool {
+        self.operation
+            .as_ref()
+            .is_none_or(receiver_core::PairingOperation::worker_finished)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn retire_credential(self) {
+        self.shutdown();
+    }
+
+    pub fn shutdown(self) {
+        if let Some(operation) = self.operation {
+            operation.shutdown();
+        }
+        if let Some(store) = &self.store {
+            store.flush_cleanup_on_shutdown();
+        }
     }
 }

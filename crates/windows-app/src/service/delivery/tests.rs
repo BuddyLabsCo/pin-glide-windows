@@ -36,7 +36,7 @@ async fn checks_the_existing_socket_after_resume() {
     .unwrap();
     let store = crate::storage::registration_at(path);
     let power = ConnectivitySource::default();
-    let (updates, _progress) = progress_channel();
+    let updates = progress_channel();
     let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
     timeout(
         Duration::from_secs(5),

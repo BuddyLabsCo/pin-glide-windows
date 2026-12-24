@@ -19,6 +19,9 @@ use tokio_tungstenite::tungstenite::{
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
 
+#[path = "support/runtime.rs"]
+mod runtime;
+
 #[path = "support/delivery_sender.rs"]
 mod delivery_sender;
 #[path = "support/storage.rs"]
@@ -160,7 +163,7 @@ impl Peer {
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut claim = None;
-                core.run(async {
+                runtime::run(async {
                     claim = Some(
                         core.pair(&self.service, target, std::future::pending::<()>(), |_| {})
                             .await
@@ -196,7 +199,7 @@ impl Peer {
 
     fn run(&self, core: &Core) -> PairingOutcome {
         let mut outcome = None;
-        core.run(async {
+        runtime::run(async {
             outcome = core
                 .pair(
                     &self.service,

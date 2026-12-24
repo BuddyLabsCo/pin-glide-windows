@@ -40,6 +40,29 @@ impl ReceptionTask {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ReceptionOwner {
+    pub(super) active: Arc<Mutex<Option<ReceptionTask>>>,
+    pub(super) registration: crate::registration::RegistrationStore,
+    pub(super) commands: Arc<super::Commands>,
+    pub(super) runtime: tokio::runtime::Handle,
+}
+
+impl ReceptionOwner {
+    pub(super) fn new(
+        registration: crate::registration::RegistrationStore,
+        commands: Arc<super::Commands>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            active: Arc::default(),
+            registration,
+            commands,
+            runtime,
+        }
+    }
+}
+
 struct ReceptionEvents {
     observer: Arc<DeliveryObserver>,
     unlocked_epoch: fn() -> Option<u64>,
@@ -64,8 +87,8 @@ impl DeliveryHost for ReceptionEvents {
 type StartupStatus = (DeliveryObserver, DeliveryStatus);
 
 impl Core {
-    /// Start registered reception once per process. Return pending enrollment
-    /// to its caller for authentication and promotion.
+    /// Start registered reception once per process. Report pending enrollment
+    /// so the host can request resumption through the pairing operation.
     pub fn start_reception(
         &self,
         service: Option<Service>,
@@ -92,7 +115,7 @@ impl Core {
         unlocked_epoch: fn() -> Option<u64>,
         test_code: fn() -> Option<&'static str>,
     ) -> io::Result<(ReceptionStartup, Option<StartupStatus>)> {
-        let mut task = self.reception.lock().unwrap();
+        let mut task = self.reception.active.lock().unwrap();
         if *self.commands.stopping.borrow() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -112,7 +135,7 @@ impl Core {
                         observer: observer.clone(),
                         unlocked_epoch,
                     };
-                    self.launch_reception(
+                    self.reception.launch(
                         &mut task,
                         Reception::new(&service, *credential, connectivity.subscribe(), test_code),
                         None,
@@ -131,7 +154,6 @@ impl Core {
             ReceiverStartup::PendingEnrollment {
                 recovering_receiver,
             } => {
-                // The enrollment caller still owns the observer for the first socket.
                 return Ok((
                     ReceptionStartup::PendingEnrollment {
                         recovering_receiver,
@@ -155,31 +177,48 @@ impl Core {
         Ok((decision, Some((reserve_delivery()?, status))))
     }
 
-    /// Take ownership of the authenticated socket after enrollment is promoted.
-    /// The returned future observes completion. Core owns cancellation and joining.
-    pub fn adopt_reception(
+    #[cfg(test)]
+    pub(crate) fn adopt_for_test(
         &self,
         receiver: Reception,
         first: DeliveryConnection,
         observer: Arc<DeliveryObserver>,
         host: impl DeliveryHost + Send + 'static,
+        target: (Arc<Mutex<Inbox>>, OriginalTarget),
+    ) -> io::Result<oneshot::Receiver<()>> {
+        let mut active = self.reception.active.lock().unwrap();
+        self.reception
+            .adopt(&mut active, receiver, first, observer, host, target)
+    }
+
+    pub fn stop_reception(&self) {
+        self.reception.stop();
+    }
+}
+
+impl ReceptionOwner {
+    /// Take ownership of the authenticated socket after enrollment is promoted.
+    /// The returned future observes completion. Core owns cancellation and joining.
+    pub(super) fn adopt(
+        &self,
+        active: &mut Option<ReceptionTask>,
+        receiver: Reception,
+        first: DeliveryConnection,
+        observer: Arc<DeliveryObserver>,
+        host: impl DeliveryHost + Send + 'static,
         (inbox, target): (Arc<Mutex<Inbox>>, OriginalTarget),
-    ) -> io::Result<impl Future<Output = ()>> {
-        let mut active = self.reception.lock().unwrap();
-        let finished = self.launch_reception(
-            &mut active,
+    ) -> io::Result<oneshot::Receiver<()>> {
+        self.launch(
+            active,
             receiver,
             Some(first),
             observer,
             host,
             (inbox, target),
-        )?;
-        Ok(async move {
-            let _ = finished.await;
-        })
+        )
     }
 
-    fn launch_reception(
+    fn launch(
         &self,
         active: &mut Option<ReceptionTask>,
         mut receiver: Reception,
@@ -197,7 +236,7 @@ impl Core {
             }
             active.take().unwrap().stop();
         }
-        let runtime = self.runtime.handle().clone();
+        let runtime = self.runtime.clone();
         let store = self.registration.clone();
         let mut process_stop = self.commands.stopping.subscribe();
         let (stop, stopping) = oneshot::channel();
@@ -225,16 +264,27 @@ impl Core {
         Ok(completion)
     }
 
-    pub fn stop_reception(&self) {
-        let mut active = self.reception.lock().unwrap();
+    fn stop(&self) {
+        let mut active = self.active.lock().unwrap();
         if let Some(task) = active.take() {
             task.stop();
         }
     }
 
+    pub(super) fn stop_previous(&self, observer: &Arc<DeliveryObserver>) {
+        let mut active = self.active.lock().unwrap();
+        if observer.is_current(&self.commands)
+            && active
+                .as_ref()
+                .is_some_and(|task| !Arc::ptr_eq(&task.observer, observer))
+        {
+            active.take().unwrap().stop();
+        }
+    }
+
     /// Stop the reception belonging to this operation, if it still owns the socket.
-    pub fn stop_reception_for(&self, observer: &Arc<DeliveryObserver>) {
-        let mut active = self.reception.lock().unwrap();
+    pub(super) fn stop_for(&self, observer: &Arc<DeliveryObserver>) {
+        let mut active = self.active.lock().unwrap();
         if active
             .as_ref()
             .is_some_and(|task| Arc::ptr_eq(&task.observer, observer))

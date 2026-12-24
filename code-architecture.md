@@ -14,8 +14,10 @@ instance or retrying the UI loop reuses the running Core and its operations.
 Exit stops commands, clears queued events, cancels work and joins the workers
 before releasing the runtime. The host waits for accepted cleanup intents.
 Registered reception and pending enrollment start before Slint initialization.
-Core checks pending enrollment and committed registration for both visible and
-tray startup. A pending operation takes precedence over committed registration.
+The Windows host requests startup and attaches the pairing view to the Core
+operation. Core checks pending enrollment and committed registration for both
+visible and tray startup. A pending operation takes precedence over committed
+registration.
 With no pending operation, Core starts registered reception with the usable
 saved credential. It reports missing, rejected or revoked credentials so
 Windows can offer explicit recovery or replacement. A visible launch with
@@ -46,7 +48,7 @@ crates/
     ├── build.rs        # Compile the Slint UI
     ├── src/
     │   ├── main.rs     # Wire modules and start the app
-    │   ├── service/    # Confirmation, enrollment and delivery host adapters
+    │   ├── service/    # Pairing view adapter and connectivity notifications
     │   ├── ui/         # View state, user actions and popup lifetime
     │   ├── platform/   # Clipboard, shortcut, tray, windows and startup
     │   └── storage/    # Windows preferences, Local AppData and DPAPI
@@ -79,8 +81,11 @@ within 500 lines.
   earlier of the session and B deadlines. Only the current attempt can
   publish progress. A returning window reads the current progress and
   requests the QR separately. Explicit refresh replaces the attempt.
-  Core verifies the claimed Sender, stages the protected provisional key,
-  and reports confirmation before handing the session to Windows enrollment.
+  The Core pairing operation selects the authorized flow, verifies the
+  claimed Sender and stages the protected provisional key before reporting
+  confirmation. It retains progress independently of the view and serves the
+  QR on demand. Cancellation and supersession are scoped to the attempt.
+  Core schedules the worker and joins it on shutdown.
   Both crates use the local peer in `crates/receiver-core/tests/support/`.
 - Core `pairing/` owns provisional and active keys and the transitions from
   `credential_ready` to `credential_issued`. The first delivery WSS upgrade
@@ -105,10 +110,11 @@ within 500 lines.
   controls and attempts each Receipt before decryption. Core checks both the
   Pairing and Sender IDs before removing a known association, and checks the
   authenticated Receiver ID before accepting revocation. Registered startup
-  schedules the reception task on Core. After promotion, the enrollment caller
-  transfers its authenticated socket to Core for the same tracked reception.
-  Windows receives typed status and registration notifications. The Core worker
-  authenticates and resolves the Sender, then submits the targeted original
+  schedules the reception task on Core. Enrollment promotes the registration
+  after the first authenticated upgrade and starts that same reception task
+  on the authenticated socket. Reception outlives the pairing view and
+  naming. Windows receives typed status and registration notifications. The
+  Core worker authenticates and resolves the Sender, then submits the targeted original
   event to Core's event receiver for the host to display.
   The worker handles the first authenticated connection after enrollment and
   subsequent reconnects. Registered startup uses the stored credential.
@@ -304,9 +310,12 @@ Unsigned packaging does not enable development transport by itself.
 ## 6. Tests
 
 Place Rust unit tests next to their modules. Put integration tests and
-synthetic fixtures in the owning crate's `tests/` directory. Cover pairing
-transitions, Receipt ordering, original-only messages and storage upgrades at their
-interfaces. Keep quality gate script tests in `scripts/quality/*.test.mjs`.
+synthetic fixtures in the owning crate's `tests/` directory. Exercise pairing,
+interrupted redemption, restart and recovery through Core operations with a
+loopback HTTPS/WSS peer, temporary storage and a substitute protector. Keep
+Slint and DPAPI integration tests in Windows. Cover Receipt ordering,
+original-only messages and storage upgrades at their interfaces. Keep quality
+gate script tests in `scripts/quality/*.test.mjs`.
 Keep the Windows installer lifecycle test with its NSIS source in
 `packaging/windows/`. See [Windows Receiver distribution](packaging/windows/README.md)
 for its invocation and the packaged Receiver's interactive first-use test.

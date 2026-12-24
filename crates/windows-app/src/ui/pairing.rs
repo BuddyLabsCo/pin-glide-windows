@@ -246,7 +246,7 @@ pub(super) fn shutdown() {
 }
 
 pub(super) fn start_operation(notify: fn(), start: PairingStart) -> PairingOperation {
-    crate::application::start_operation(start.clone()).unwrap_or_else(|| {
+    crate::application::start_operation(start).unwrap_or_else(|| {
         PairingOperation::start_receiving(connect_service, notify, start, super::sms::receive)
     })
 }
@@ -301,18 +301,22 @@ fn refresh() {
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {
-            let phase = if view.window.get_adding_device() {
-                PairingStart::AddSender
-            } else if view.window.get_recovering_receiver() {
-                PairingStart::RecoverReceiver
-            } else {
-                PairingStart::Fresh
-            };
-            let previous = std::mem::replace(
-                &mut view.operation,
-                (view.start)(super::notify_progress, phase),
-            );
-            crate::application::retire(previous);
+            let next =
+                if view.operation.is_standalone() || crate::application::current_core().is_none() {
+                    let phase = if view.window.get_adding_device() {
+                        PairingStart::AddSender
+                    } else if view.window.get_recovering_receiver() {
+                        PairingStart::RecoverReceiver
+                    } else {
+                        PairingStart::Fresh
+                    };
+                    (view.start)(super::notify_progress, phase)
+                } else if let Some(next) = crate::application::refresh_operation(&view.operation) {
+                    next
+                } else {
+                    return;
+                };
+            view.operation = next;
             view.render();
         }
     });

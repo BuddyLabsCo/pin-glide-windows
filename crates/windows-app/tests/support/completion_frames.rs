@@ -5,7 +5,7 @@ use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer,
     platform::{PointerEventButton, WindowEvent},
 };
-use windows_app::{PairingStage, PairingWindow};
+use windows_app::{PairingStage, PairingWindow, ui};
 
 pub(super) fn reopen_during_confirmation(window: &PairingWindow) {
     window.hide().unwrap();
@@ -13,6 +13,16 @@ pub(super) fn reopen_during_confirmation(window: &PairingWindow) {
     assert!(window.window().is_visible());
     assert_eq!(window.get_stage(), PairingStage::Confirming);
     assert!(window.get_qr().to_rgb8().is_none());
+}
+
+pub(super) fn verify_pending_name_route(window: &PairingWindow) {
+    window.set_sender_name("Draft".into());
+    window.hide().unwrap();
+    ui::open_settings();
+    assert!(!window.window().is_visible() && ui::settings_visible());
+    ui::open();
+    assert!(window.window().is_visible() && super::main_capture::main_window().is_none());
+    assert_eq!(window.get_sender_name(), "Draft");
 }
 
 fn transition_window() -> PairingWindow {

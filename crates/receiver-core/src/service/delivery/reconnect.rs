@@ -20,6 +20,7 @@ pub struct Connectivity {
     pub improvements: u64,
 }
 
+#[derive(Clone)]
 pub struct ConnectivitySource(watch::Sender<Connectivity>);
 
 pub struct ConnectivityEvents(watch::Receiver<Connectivity>);

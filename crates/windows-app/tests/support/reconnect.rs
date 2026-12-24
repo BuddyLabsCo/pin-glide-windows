@@ -347,22 +347,6 @@ fn promotes_the_issued_credential_on_restart_after_the_pairing_deadline() {
     server.join().unwrap();
 }
 
-pub(super) fn reject_occupied_slot(connection: Connection) {
-    let mut occupied = BufReader::new(connection);
-    let (request, headers, _) = read_request_parts(&mut occupied);
-    assert_eq!(request, "GET /v2/receiver/events HTTP/1.1\r\n");
-    assert!(headers.iter().any(|header| {
-        header
-            .trim()
-            .eq_ignore_ascii_case(&format!("Authorization: Bearer {RECEIVER_TOKEN}"))
-    }));
-    write_response(
-        occupied.get_mut(),
-        "409 Conflict",
-        &json!({"code":"receiver_already_connected"}),
-    );
-}
-
 #[test]
 fn registered_receiver_recovers_from_an_unsupported_frame() {
     let directory = tempfile::tempdir().unwrap();

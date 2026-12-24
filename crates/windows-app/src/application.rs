@@ -15,7 +15,6 @@ struct Host {
     core: Arc<Core>,
     service: Option<Service>,
     show_original: fn(ReceivedSms),
-    retiring: Vec<PairingOperation>,
 }
 
 thread_local! {
@@ -49,27 +48,24 @@ pub(crate) fn start_operation(start: PairingStart) -> Option<PairingOperation> {
     PROCESS.with_borrow(|host| {
         let host = host.as_ref()?;
         let service = host.service.clone();
-        Some(PairingOperation::start_on(
-            &host.core,
-            platform::popup_epoch,
-            move || service,
-            start,
-        ))
+        #[cfg(test)]
+        if start == PairingStart::Registered {
+            return Some(PairingOperation::start_on(
+                &host.core,
+                platform::popup_epoch,
+                move || service,
+                start,
+            ));
+        }
+        Some(PairingOperation::managed(&host.core, service, start))
     })
 }
 
-pub(crate) fn retire(operation: PairingOperation) {
-    PROCESS.with_borrow_mut(|host| {
-        if let Some(host) = host {
-            for completed in host
-                .retiring
-                .extract_if(.., |previous| previous.worker_finished())
-            {
-                completed.shutdown();
-            }
-            host.retiring.push(operation);
-        }
-    });
+pub(crate) fn refresh_operation(operation: &PairingOperation) -> Option<PairingOperation> {
+    PROCESS.with_borrow(|host| {
+        let host = host.as_ref()?;
+        operation.refresh(&host.core, host.service.clone())
+    })
 }
 
 pub(crate) fn dispatch() {
@@ -82,7 +78,12 @@ pub(crate) fn dispatch() {
     let fallback = platform::without_ui();
     while let Some(event) = core.next_event() {
         match event {
-            Event::State(snapshot) => platform::set_delivery_status(snapshot.delivery),
+            Event::State(snapshot) => {
+                platform::set_delivery_status(snapshot.delivery);
+                if !fallback {
+                    ui::refresh_progress();
+                }
+            }
             Event::Refresh if fallback => ui::update_delivery_status(),
             Event::Refresh => ui::refresh_progress(),
             Event::Original(message) if fallback => {
@@ -114,7 +115,6 @@ impl Process {
             core: Arc::new(core),
             service,
             show_original: ui::show_original,
-            retiring: Vec::new(),
         }));
         platform::synchronize_session();
         Ok(Self)
@@ -127,11 +127,7 @@ impl Drop for Process {
             core.stop();
         }
         ui::close();
-        if let Some(host) = PROCESS.take() {
-            for operation in host.retiring {
-                operation.shutdown();
-            }
-        }
+        PROCESS.take();
     }
 }
 

@@ -130,7 +130,7 @@ fn verify_add_sender_retirement(remote_removal: bool) {
     } = peer.claim_for(&core, EXPIRY, PairingTarget::AddSender(&credential));
     thread::scope(|scope| {
         let delivery = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 let connection = credential.connect(&peer.service).await.unwrap();
                 let mut worker = DeliveryWorker::default();
                 let cancellation = worker.cancellation();
@@ -162,7 +162,7 @@ fn verify_add_sender_retirement(remote_removal: bool) {
         let mut delivery_socket =
             socket::accept_socket(peer.accept(), "/v2/receiver/events", "receiver-r");
         let worker = scope.spawn(|| {
-            core.run(async {
+            runtime::run(async {
                 assert_eq!(
                     claim.confirm(std::future::pending::<()>()).await.err(),
                     Some(PairingOutcome::Canceled)

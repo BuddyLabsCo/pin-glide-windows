@@ -149,7 +149,7 @@ fn shutdown_with_backlog(promoted: bool) {
             let socket = reception.open_enrollment(|_| {}).await.unwrap();
             let observer = Arc::new(core.commands.begin_delivery().unwrap());
             let finished = core
-                .adopt_reception(
+                .adopt_for_test(
                     reception,
                     socket,
                     observer.clone(),

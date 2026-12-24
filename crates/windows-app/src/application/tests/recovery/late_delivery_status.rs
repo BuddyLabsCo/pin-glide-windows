@@ -74,6 +74,7 @@ fn recovered_receiver_ignores_an_old_workers_late_status_on_the_same_core() {
         assert_recovery_views(&core, &path, true, DeliveryStatus::Ready);
 
         recovery.shutdown();
+        core.stop_reception();
         assert_peer_left(&mut new_socket);
         drop(process);
     });

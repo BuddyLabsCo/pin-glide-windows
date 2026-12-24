@@ -3,81 +3,60 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use receiver_core::{
-    Core,
+use crate::{
     pairing::{EnrollmentAction, EnrollmentEvent, EnrollmentMode},
+    registration::{Enrollment, RegistrationStore},
     service::{
         PairingAttempt, PairingSession, SubscriptionError,
-        delivery::{DeliveryConnection, Reception},
+        delivery::{DeliveryHost, Reception},
     },
 };
 
-use super::{
-    DeliveryStatus, PairingOutcome, PairingProgress, Service, connectivity_source,
-    pairing_operation::ProgressUpdates, test_code,
-};
-use crate::storage::{Enrollment, RegistrationStore};
+use super::{DeliveryStatus, PairingOutcome, PairingProgress, ProgressUpdates, Service};
 
-pub(super) enum EnrollmentStart {
-    Confirmed(PairingSession),
+pub(super) enum EnrollmentStart<'a> {
+    Confirmed(&'a PairingSession),
     Persisted(Enrollment),
 }
 
 pub(super) async fn finish_enrollment(
     service: &Service,
-    core: &Core,
+    work: &super::PairingWork,
     updates: &ProgressUpdates,
     mut stopping: impl Future<Output = ()> + Unpin,
     attempt: PairingAttempt,
-    source: EnrollmentStart,
+    source: EnrollmentStart<'_>,
 ) {
     let result = tokio::select! {
         biased;
         () = &mut stopping => return,
-        result = register(service, core.registration(), updates, &attempt, source) => result,
+        result = register(service, work, updates, &attempt, source) => result,
     };
     match result {
-        Ok((receiver, connection, progress)) => {
-            let Some(observer) = &updates.delivery_observer else {
-                return;
-            };
-            match core.adopt_reception(
-                receiver,
-                connection,
-                observer.clone(),
-                updates.clone(),
-                (updates.inbox.clone(), updates.original_target.clone()),
-            ) {
-                Ok(finished) => {
-                    updates.publish(progress);
-                    tokio::select! {
-                        () = finished => {}
-                        () = stopping => core.stop_reception_for(observer),
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Could not receive after enrollment: {error}");
-                    updates.delivery_status(DeliveryStatus::Disconnected);
-                    updates.publish(PairingProgress::Finished(
-                        PairingOutcome::EnrollmentUnavailable,
-                    ));
+        Ok(Some(finished)) if work.scoped_reception => {
+            if let Some(observer) = &updates.delivery_observer {
+                tokio::select! {
+                    _ = finished => {}
+                    () = stopping => work.reception.stop_for(observer),
                 }
             }
         }
+        Ok(_) => {}
         Err(outcome) => updates.registration_failed(&attempt, outcome),
     }
 }
 
 async fn register(
     service: &Service,
-    store: &RegistrationStore,
+    work: &super::PairingWork,
     updates: &ProgressUpdates,
     attempt: &PairingAttempt,
-    source: EnrollmentStart,
-) -> Result<(Reception, DeliveryConnection, PairingProgress), PairingOutcome> {
+    source: EnrollmentStart<'_>,
+) -> Result<Option<tokio::sync::oneshot::Receiver<()>>, PairingOutcome> {
+    let store = &work.reception.registration;
     let (pending, mode) = match source {
         EnrollmentStart::Confirmed(session) => {
-            (start(service, store, &session)?, EnrollmentMode::Confirmed)
+            (start(service, store, session)?, EnrollmentMode::Confirmed)
         }
         EnrollmentStart::Persisted(pending) => (pending, EnrollmentMode::Resume),
     };
@@ -92,7 +71,7 @@ async fn register(
             _ = attempt.cancelled() => return Err(PairingOutcome::Canceled),
             pending = issue_credential(service, store, updates, attempt, pending, mode) => pending?,
         };
-        connect_and_promote(service, store, updates, pending, attempt, mode).await
+        connect_and_promote(service, work, updates, pending, attempt, mode).await
     }
     .await;
     if matches!(result, Err(PairingOutcome::Canceled)) {
@@ -177,7 +156,7 @@ async fn persist_issued(
             return result.map_err(|outcome| enrollment_storage_error(outcome, mode));
         }
         updates.publish(PairingProgress::Checking);
-        updates.delivery_status(DeliveryStatus::RegistrationUnavailable);
+        updates.enrollment_status(DeliveryStatus::RegistrationUnavailable);
         // Keep the protected reply in this attempt while storage is unavailable.
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -185,12 +164,13 @@ async fn persist_issued(
 
 async fn connect_and_promote(
     service: &Service,
-    store: &RegistrationStore,
+    work: &super::PairingWork,
     updates: &ProgressUpdates,
     pending: Enrollment,
     attempt: &PairingAttempt,
     mode: EnrollmentMode,
-) -> Result<(Reception, DeliveryConnection, PairingProgress), PairingOutcome> {
+) -> Result<Option<tokio::sync::oneshot::Receiver<()>>, PairingOutcome> {
+    let store = &work.reception.registration;
     updates.publish(PairingProgress::Connecting);
     let credential = pending
         .issued_credential(store)
@@ -198,13 +178,13 @@ async fn connect_and_promote(
     let mut receiver = Reception::new(
         service,
         credential,
-        connectivity_source().subscribe(),
-        test_code,
+        updates.settings.connectivity.subscribe(),
+        updates.settings.test_code,
     );
     let opened = tokio::select! {
         biased;
         _ = attempt.cancelled() => return Err(PairingOutcome::Canceled),
-        opened = receiver.open_enrollment(|status| updates.delivery_status(status)) => opened,
+        opened = receiver.open_enrollment(|status| updates.enrollment_status(status)) => opened,
     };
     let connection = match opened {
         Ok(connection) => connection,
@@ -213,14 +193,41 @@ async fn connect_and_promote(
         }
         Err(_) => return Err(PairingOutcome::Failed),
     };
-    let pairing_id = attempt
-        .promote(|| finish(store, &pending.operation_id, true, mode))
+    let observer = updates
+        .delivery_observer
+        .as_ref()
+        .ok_or(PairingOutcome::Canceled)?;
+    let mut active = work.reception.active.lock().unwrap();
+    if !observer.is_current(&work.reception.commands) {
+        return Err(PairingOutcome::Canceled);
+    }
+    // Startup must not open a separate socket between promotion and adoption.
+    let (_, wake) = attempt
+        .promote_deferred(
+            || finish(store, &pending.operation_id, true, mode),
+            |pairing_id| updates.committed(pairing_id.as_deref()),
+        )
         .map_err(|outcome| enrollment_storage_error(outcome, mode))?;
-    let progress = match pairing_id {
-        Some(pairing_id) => PairingProgress::Completed { pairing_id },
-        None => PairingProgress::RecoveryConnected,
-    };
-    Ok((receiver, connection, progress))
+    let finished = work.reception.adopt(
+        &mut active,
+        receiver,
+        connection,
+        observer.clone(),
+        updates.clone(),
+        (updates.inbox.clone(), updates.original_target.clone()),
+    );
+    drop(active);
+    attempt.notify_commit(wake);
+    match finished {
+        Ok(finished) => Ok(Some(finished)),
+        Err(_) => {
+            updates.delivery_status(DeliveryStatus::Disconnected);
+            updates.publish(PairingProgress::Finished(
+                PairingOutcome::EnrollmentUnavailable,
+            ));
+            Ok(None)
+        }
+    }
 }
 
 fn start(

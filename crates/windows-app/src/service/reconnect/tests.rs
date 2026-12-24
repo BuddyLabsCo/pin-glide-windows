@@ -45,7 +45,7 @@ async fn an_unanswered_resume_probe_replaces_the_socket_without_backoff() {
     )
     .unwrap();
     let store = crate::storage::registration_at(path);
-    let (updates, _) = progress_channel();
+    let updates = progress_channel();
     let power = ConnectivitySource::default();
     let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
     timeout(
@@ -138,7 +138,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
         .to_string(),
     )
     .unwrap();
-    let (mut updates, _) = progress_channel();
+    let mut updates = progress_channel();
     let (send, mut originals) = tokio::sync::mpsc::unbounded_channel();
     updates.original_target = receiver_core::service::delivery::OriginalTarget::Host(
         std::sync::Arc::new(move |message| send.send(message.original).unwrap()),
