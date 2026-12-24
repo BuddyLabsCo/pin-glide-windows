@@ -19,6 +19,8 @@ use tokio_tungstenite::tungstenite::{
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
 
+#[path = "support/delivery_sender.rs"]
+mod delivery_sender;
 #[path = "support/storage.rs"]
 mod platform;
 #[path = "pairing_session/recovery.rs"]

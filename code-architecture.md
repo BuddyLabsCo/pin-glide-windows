@@ -88,27 +88,31 @@ within 500 lines.
   Delivery upgrade. The post-upgrade Pairings refresh intersects the Service
   snapshot with the local associations before exposing them or accepting SMS
   from them. The same order applies after a restart.
-- The Core delivery transport captures arrival time and order, then attempts
-  the Receipt before decryption. It handles heartbeat and Close frames.
-  Core manages connection retries, power transitions, ordered delivery release,
-  and verified removal or revocation. Windows supplies the existing authenticated
-  connection. The Core worker authenticates and resolves the Sender, then submits
-  the targeted original event to Core's event receiver for the host to display.
-  The same worker owns first enrollment and subsequent reconnects, or starts
-  directly with the stored Receiver credential on launch. Windows power and
-  connectivity notifications drive retry timing. A failed resume probe
+- The Core delivery transport owns raw Service frames. It validates v2 events,
+  captures arrival time and order, classifies pending add-Sender traffic, routes
+  controls and attempts each Receipt before decryption. Core checks both the
+  Pairing and Sender IDs before removing a known association, and checks the
+  authenticated Receiver ID before accepting revocation. Windows starts
+  Delivery through the existing enrollment or registered startup path and
+  receives typed status and registration notifications. The Core worker
+  authenticates and resolves the Sender, then submits the targeted original
+  event to Core's event receiver for the host to display.
+  The worker handles the first authenticated connection after enrollment and
+  subsequent reconnects. Registered startup uses the stored credential.
+  Windows power and connectivity notifications drive retry timing. A failed resume probe
   triggers an immediate replacement attempt. Keep control frames responsive
   during Receipt writes and authentication. Reserve space in the ordered
   authentication queue before writing a Receipt. Core owns that queue, starts
   and joins the authentication task, and manages its cancellation. Keep the
   queue across socket replacements. A denied reconnect stops new arrivals and drains
   accepted work. Shutdown or verified revocation cancels the backlog. Hold deliveries for the in-flight add-Sender
-  association with a separate capacity until its key is promoted or the
-  attempt ends. Leave excess deliveries for that association unacknowledged
+  association with a separate capacity. Discard deliveries held for failed
+  attempts. Leave excess deliveries for that association unacknowledged
   and continue authenticating deliveries from active Pairings. Drain
   released deliveries before authenticating later arrivals for the same Pairing.
   Core publishes Ready only while connected with at least one usable active
-  Pairing belonging to the authenticated Receiver. The authentication worker
+  Pairing belonging to the authenticated Receiver and a usable Sender identity
+  index. The authentication worker retries failed index initialization and
   refreshes readiness after upgrades, successful resume probes, registration
   changes and successful authentication following an unavailable key check,
   without delaying socket control frames. Cancellation and connectivity use

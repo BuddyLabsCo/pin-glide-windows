@@ -1,10 +1,12 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
-use super::{DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness};
+use super::{
+    Deliveries, DeliveryCancellation, DeliveryQueue, DeliveryWorker, QueuedDelivery, Readiness,
+};
 use crate::{
     Commands, DeliveryStatus,
     delivery::{Envelope, Inbox, ReceivedSms},
@@ -25,20 +27,30 @@ struct DeliveryAddress {
     pairing_id: String,
 }
 
-pub fn hold_pending_delivery(
-    store: &RegistrationStore,
-    receiver_id: &str,
-    text: &str,
-    sender_id: Option<&str>,
-) -> bool {
-    if let Some(pending) = pending_add::current_pending_add(store)
-        && let Some(sender) = sender_id
-        && let Ok(address) = serde_json::from_str::<DeliveryAddress>(text)
-        && address.receiver_id == receiver_id
-    {
-        return !pending.removed && pending.matches(receiver_id, sender, &address.pairing_id);
+pub(super) struct DeliveryRegistration {
+    store: RegistrationStore,
+    receiver_id: String,
+    senders: OnceLock<Arc<PairingSenders>>,
+    inbox: Arc<Mutex<Inbox>>,
+}
+
+impl DeliveryRegistration {
+    fn connected_status(&self) -> DeliveryStatus {
+        if self.senders.get().is_some() {
+            return self.store.connected_delivery_status(&self.receiver_id);
+        }
+        match self
+            .store
+            .watch_registered_pairing_senders(&self.receiver_id, &self.inbox)
+        {
+            Ok(Some(index)) => {
+                let _ = self.senders.set(index.senders.clone());
+                index.delivery_status(&self.store)
+            }
+            Ok(None) => DeliveryStatus::Unregistered,
+            Err(_) => DeliveryStatus::RegistrationUnavailable,
+        }
     }
-    false
 }
 
 #[derive(Clone)]
@@ -47,16 +59,34 @@ pub enum OriginalTarget {
     Host(Arc<dyn Fn(ReceivedSms) + Send + Sync>),
 }
 
-impl DeliveryWorker {
-    pub fn apply_control(
+impl DeliveryQueue {
+    pub(super) fn pending_add(
         &self,
-        store: &RegistrationStore,
-        receiver_id: &str,
-        senders: Option<&PairingSenders>,
-        inbox: &Mutex<Inbox>,
-        kind: &str,
         text: &str,
-    ) -> Result<bool, DeliveryStatus> {
+        sender: Option<&str>,
+    ) -> Option<Arc<pending_add::AddSenderAttempt>> {
+        let registration = self.registration.as_ref()?;
+        let pending = pending_add::current_pending_add(&registration.store)?;
+        let address = serde_json::from_str::<DeliveryAddress>(text).ok()?;
+        (address.receiver_id == registration.receiver_id
+            && !pending.removed
+            && pending.matches(&address.receiver_id, sender?, &address.pairing_id))
+        .then_some(pending.attempt)
+    }
+
+    pub(super) fn apply_control(&self, kind: &str, text: &str) -> Result<bool, DeliveryStatus> {
+        if kind == "error" {
+            return Ok(false);
+        }
+        let DeliveryRegistration {
+            store,
+            receiver_id,
+            senders,
+            inbox,
+        } = self
+            .registration
+            .as_deref()
+            .ok_or(DeliveryStatus::Protocol)?;
         match kind {
             "pairing_removed" => {
                 let event: PairingRemoved =
@@ -64,7 +94,7 @@ impl DeliveryWorker {
                 if event.pairing_id.trim().is_empty() || event.sender_id.trim().is_empty() {
                     return Err(DeliveryStatus::Protocol);
                 }
-                let senders = senders.ok_or(DeliveryStatus::Disconnected)?;
+                let senders = senders.get().ok_or(DeliveryStatus::Disconnected)?;
                 let known = match senders.matches_removal(&event.pairing_id, &event.sender_id) {
                     Ok(Some(true)) => true,
                     Ok(Some(false)) => return Err(DeliveryStatus::Protocol),
@@ -81,7 +111,7 @@ impl DeliveryWorker {
                 }
                 // A snapshot may be staging this exact association before it becomes visible.
                 store.record_cleanup(Cleanup::PairingRemoved {
-                    receiver_id: receiver_id.to_owned(),
+                    receiver_id: receiver_id.clone(),
                     pairing_id: event.pairing_id.clone(),
                     sender_id: event.sender_id.clone(),
                 });
@@ -98,23 +128,25 @@ impl DeliveryWorker {
             "device_revoked" => {
                 let event: DeviceRevoked =
                     serde_json::from_str(text).map_err(|_| DeliveryStatus::Protocol)?;
-                if event.receiver_id != receiver_id {
+                if event.receiver_id != *receiver_id {
                     return Err(DeliveryStatus::Protocol);
                 }
                 inbox
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .revoke();
-                self.cancel();
+                self.cancellation.get().unwrap().cancel();
                 store.record_cleanup(Cleanup::Revoked {
                     receiver_id: event.receiver_id,
                 });
                 Err(DeliveryStatus::Revoked)
             }
-            _ => Ok(false),
+            _ => Err(DeliveryStatus::Protocol),
         }
     }
+}
 
+impl DeliveryWorker {
     pub fn start_authenticated(
         &self,
         store: &RegistrationStore,
@@ -138,9 +170,10 @@ impl DeliveryWorker {
         self.start_ordered(
             store,
             receiver_id,
+            inbox.clone(),
             (commands, built_in),
             move |mut queued, sender, envelope, cancelled, tasks| {
-                if queued.held()
+                if queued.incoming.pending_add.is_some()
                     && inbox
                         .lock()
                         .is_ok_and(|inbox| !inbox.accepts(envelope.pairing_id))
@@ -196,6 +229,7 @@ impl DeliveryWorker {
         &self,
         store: &RegistrationStore,
         receiver_id: &str,
+        inbox: Arc<Mutex<Inbox>>,
         (commands, built_in): (Option<Arc<Commands>>, Option<Arc<BuiltInAccess>>),
         process: impl Fn(
             QueuedDelivery,
@@ -207,8 +241,17 @@ impl DeliveryWorker {
         + Send
         + 'static,
     ) -> &DeliveryQueue {
-        let store = store.clone();
-        let receiver_id = receiver_id.to_owned();
+        let registration = Arc::new(DeliveryRegistration {
+            store: store.clone(),
+            receiver_id: receiver_id.to_owned(),
+            senders: OnceLock::new(),
+            inbox,
+        });
+        if let Ok(Some(index)) =
+            store.watch_registered_pairing_senders(receiver_id, &registration.inbox)
+        {
+            let _ = registration.senders.set(index.senders);
+        }
         let mut pending = pending_add::watch_pending_adds();
         let mut changes = store.watch_changes();
         let (requests, mut requested) = watch::channel(0u64);
@@ -218,18 +261,17 @@ impl DeliveryWorker {
             requests: requests.clone(),
             status,
         };
-        let queue = self.start(commands, move |mut receive, cancelled| async move {
+        let watched = registration.clone();
+        let run = move |mut receive: Deliveries, cancelled: DeliveryCancellation| async move {
+            let store = &registration.store;
+            let receiver_id = &registration.receiver_id;
             // Keep the request channel open while draining accepted work after disconnect.
             let _requests = requests;
             let refresh = |changes: &mut watch::Receiver<u64>,
                            requested: &mut watch::Receiver<u64>| {
                 let revision = *changes.borrow_and_update();
                 let request = *requested.borrow_and_update();
-                ready.send_replace((
-                    revision,
-                    request,
-                    store.connected_delivery_status(&receiver_id),
-                ));
+                ready.send_replace((revision, request, registration.connected_status()));
             };
             let mut held = VecDeque::new();
             let mut tasks = JoinSet::new();
@@ -247,7 +289,7 @@ impl DeliveryWorker {
                     _ = tasks.join_next(), if !tasks.is_empty() => continue,
                     _ = changes.changed() => {
                         if let Some(access) = &built_in {
-                            access.registration_changed(&store);
+                            access.registration_changed(store);
                         }
                         if drained {
                             changes.borrow_and_update();
@@ -260,7 +302,8 @@ impl DeliveryWorker {
                         refresh(&mut changes, &mut requested);
                         None
                     },
-                    _ = retry_read.tick(), if !drained && ready.borrow().2 == DeliveryStatus::RegistrationUnavailable => {
+                    _ = retry_read.tick(), if !drained && (registration.senders.get().is_none()
+                        || ready.borrow().2 == DeliveryStatus::RegistrationUnavailable) => {
                         refresh(&mut changes, &mut requested);
                         None
                     },
@@ -270,75 +313,68 @@ impl DeliveryWorker {
                         queued
                     }
                 };
-                let mut process_one =
-                    |queued: QueuedDelivery, delivery: Result<Delivery, DeliveryRejection>| {
-                        if cancelled.is_cancelled() {
-                            return;
+                let mut process_one = |queued: QueuedDelivery| {
+                    if cancelled.is_cancelled() {
+                        return;
+                    }
+                    let result = match serde_json::from_str::<Delivery>(queued.text()) {
+                        Ok(delivery) if delivery.receiver_id != *receiver_id => {
+                            Err(DeliveryRejection::ReceiverMismatch)
                         }
-                        let result = delivery.and_then(|delivery| {
-                            process(
-                                queued,
-                                &delivery.sender_id,
-                                Envelope {
-                                    pairing_id: &delivery.pairing_id,
-                                    crypto_version: delivery.crypto_version,
-                                    nonce: &delivery.nonce,
-                                    ciphertext: &delivery.ciphertext,
-                                },
-                                &cancelled,
-                                &mut tasks,
-                            )
-                        });
-                        if cancelled.is_cancelled() {
-                            return;
-                        }
-                        let needs_refresh = ready.borrow().2 != DeliveryStatus::Ready;
-                        match result {
-                            Err(category) => {
-                                let _ = store.record_delivery_rejection(category);
-                            }
-                            Ok(()) if !drained && needs_refresh => {
-                                refresh(&mut changes, &mut requested);
-                            }
-                            Ok(()) => {}
-                        }
-                    };
-                let snapshot = pending.borrow_and_update().get(store.path()).cloned();
-                let matching_add = |delivery: &Delivery| {
-                    snapshot.as_ref().filter(|entry| {
-                        entry.matches(
-                            &delivery.receiver_id,
+                        Ok(delivery) => process(
+                            queued,
                             &delivery.sender_id,
-                            &delivery.pairing_id,
-                        )
-                    })
+                            Envelope {
+                                pairing_id: &delivery.pairing_id,
+                                crypto_version: delivery.crypto_version,
+                                nonce: &delivery.nonce,
+                                ciphertext: &delivery.ciphertext,
+                            },
+                            &cancelled,
+                            &mut tasks,
+                        ),
+                        Err(_) => Err(DeliveryRejection::InvalidEnvelope),
+                    };
+                    if cancelled.is_cancelled() {
+                        return;
+                    }
+                    let needs_refresh = ready.borrow().2 != DeliveryStatus::Ready;
+                    match result {
+                        Err(category) => {
+                            let _ = store.record_delivery_rejection(category);
+                        }
+                        Ok(()) if !drained && needs_refresh => {
+                            refresh(&mut changes, &mut requested);
+                        }
+                        Ok(()) => {}
+                    }
                 };
+                let active_attempt = pending
+                    .borrow_and_update()
+                    .get(store.path())
+                    .filter(|entry| !entry.removed)
+                    .map(|entry| entry.attempt.clone());
+                held.extend(queued);
                 for _ in 0..held.len() {
-                    let (queued, delivery) = held.pop_front().unwrap();
-                    match matching_add(&delivery) {
-                        Some(entry) if entry.removed => {}
-                        Some(_) => held.push_back((queued, delivery)),
-                        None => process_one(queued, Ok(delivery)),
+                    let queued: QueuedDelivery = held.pop_front().unwrap();
+                    match (
+                        queued.incoming.pending_add.as_ref(),
+                        active_attempt.as_ref(),
+                    ) {
+                        (Some(attempt), Some(active)) if Arc::ptr_eq(active, attempt) => {
+                            held.push_back(queued);
+                        }
+                        (Some(attempt), _) if !attempt.promoted() => {}
+                        _ => process_one(queued),
                     }
-                }
-                let Some(queued) = queued else { continue };
-                match serde_json::from_str::<Delivery>(queued.text()) {
-                    Ok(delivery) if delivery.receiver_id != receiver_id => {
-                        process_one(queued, Err(DeliveryRejection::ReceiverMismatch));
-                    }
-                    Ok(delivery) => match matching_add(&delivery) {
-                        Some(entry) if entry.removed => {}
-                        Some(_) if queued.held() => held.push_back((queued, delivery)),
-                        _ => process_one(queued, Ok(delivery)),
-                    },
-                    Err(_) => process_one(queued, Err(DeliveryRejection::InvalidEnvelope)),
                 }
             }
             while tasks.join_next().await.is_some() {}
             if let Some(access) = &built_in {
                 access.join_blocking().await;
             }
-        });
+        };
+        let queue = self.start(commands, Some(watched), run);
         assert!(queue.readiness.set(readiness).is_ok());
         queue
     }

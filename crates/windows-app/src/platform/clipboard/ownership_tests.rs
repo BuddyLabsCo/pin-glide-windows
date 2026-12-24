@@ -5,9 +5,8 @@ use std::{
 };
 
 use receiver_core::{
-    Core, DeliveryStatus,
+    Core,
     delivery::{Arrival, Inbox, Original},
-    service::delivery::DeliveryWorker,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -132,37 +131,23 @@ fn clipboard_ownership_transfer_rechecks_lock_removal_and_revocation() {
             ClipboardWrite::Written
         ));
         let pending = core.latest_otp().unwrap();
-        let store = core.registration().clone();
-        let senders = store.watch_pairing_senders("receiver-1", &inbox).unwrap();
         let (report, result) = std::sync::mpsc::channel();
         ON_TRANSFER.set(Some(Box::new(move || {
-            let outcome = match invalidation {
+            match invalidation {
                 Lock => {
                     // SAFETY: Deliver a simulated lock to the live tray on this thread.
-                    unsafe { SendMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0) };
-                    Ok(false)
+                    unsafe {
+                        SendMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0)
+                    };
                 }
-                PairingRemoval => DeliveryWorker::default().apply_control(
-                    &store, "receiver-1", Some(&senders), &inbox, "pairing_removed",
-                    r#"{"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}"#,
-                ),
-                Revocation => DeliveryWorker::default().apply_control(
-                    &store, "receiver-1", Some(&senders), &inbox, "device_revoked",
-                    r#"{"type":"device_revoked","version":2,"receiverId":"receiver-1"}"#,
-                ),
-            };
-            let _ = report.send(outcome);
+                PairingRemoval => inbox.lock().unwrap().remove_pairing("pairing-1".into()),
+                Revocation => inbox.lock().unwrap().revoke(),
+            }
+            let _ = report.send(());
         })));
 
         let outcome = write_latest_otp(window, &pending, epoch);
-        assert_eq!(
-            result.try_recv().unwrap(),
-            match invalidation {
-                Lock => Ok(false),
-                PairingRemoval => Ok(true),
-                Revocation => Err(DeliveryStatus::Revoked),
-            }
-        );
+        result.try_recv().unwrap();
         assert!(matches!(outcome, ClipboardWrite::Blocked), "{outcome:?}");
         assert_eq!(read_unicode_clipboard(), Ok(None));
         match invalidation {

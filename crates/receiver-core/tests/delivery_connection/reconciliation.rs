@@ -1,5 +1,5 @@
 use super::*;
-use receiver_core::registration::{PairingReference, PairingSenders, RegistrationStatus};
+use receiver_core::registration::{PairingReference, RegistrationStatus};
 use tokio::sync::oneshot;
 
 #[path = "../support/pairing_snapshot.rs"]
@@ -116,25 +116,6 @@ fn reply(mut stream: impl Write, status: &str, body: &str) -> std::io::Result<()
     stream.flush()
 }
 
-fn two_senders(core: &Core) {
-    let path = core.registration().path();
-    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    saved["active_pairings"]["removed-pairing"] = json!({
-        "sender_id": "removed-sender", "name": "Old Phone", "protected_key": (core.storage().protect)(&[8; 32]).unwrap()
-    });
-    fs::write(path, saved.to_string()).unwrap();
-}
-
-fn pairings(core: &Core) -> Vec<String> {
-    core.registration()
-        .snapshot()
-        .unwrap()
-        .pairings
-        .into_iter()
-        .map(|entry| entry.pairing_id)
-        .collect()
-}
-
 async fn wait_for(mut predicate: impl FnMut() -> bool) {
     while !predicate() {
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -150,25 +131,15 @@ fn run_registered(
     let credential = core.registration().receiver_credential().unwrap();
     core.run(async {
         let mut worker = DeliveryWorker::default();
-        let inbox = Arc::new(Mutex::new(Inbox::default()));
-        let senders = core
-            .registration()
-            .watch_pairing_senders(credential.receiver_id(), &inbox)
-            .unwrap();
         let queue = worker.start_authenticated(
             core.registration(),
             credential.receiver_id(),
-            inbox.clone(),
+            Default::default(),
             OriginalTarget::Events(core.commands.clone()),
             Some((service, &credential)),
             || None,
         );
-        let host = LiveDisplay {
-            core,
-            worker: &worker,
-            inbox,
-            senders,
-        };
+        let host = SyntheticDisplay(core);
         let mut connections = ConnectionLoop::new(power.subscribe());
         timeout(Duration::from_secs(18), async {
             tokio::select! {
@@ -182,45 +153,6 @@ fn run_registered(
         .unwrap();
         worker.finish(std::future::pending()).await;
     });
-}
-
-struct LiveDisplay<'a> {
-    core: &'a Core,
-    worker: &'a DeliveryWorker,
-    inbox: Arc<Mutex<Inbox>>,
-    senders: Arc<PairingSenders>,
-}
-
-impl DeliveryHost for LiveDisplay<'_> {
-    fn unlocked_epoch(&self) -> Option<u64> {
-        Some(0)
-    }
-
-    fn delivery_status(&self, status: DeliveryStatus) {
-        SyntheticDisplay(self.core).delivery_status(status);
-    }
-
-    fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus> {
-        self.worker
-            .apply_control(
-                self.core.registration(),
-                "fixture-receiver",
-                Some(&self.senders),
-                &self.inbox,
-                kind,
-                text,
-            )
-            .map(drop)
-    }
-
-    fn hold(&self, text: &str, sender_id: Option<&str>) -> bool {
-        receiver_core::service::delivery::hold_pending_delivery(
-            self.core.registration(),
-            "fixture-receiver",
-            text,
-            sender_id,
-        )
-    }
 }
 
 fn offline() -> ConnectivitySource {

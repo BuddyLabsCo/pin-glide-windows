@@ -285,8 +285,7 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
     ] {
         let (_directory, store) = delivery_fixture::extraction_store();
         let (core, inbox, mut calls) = start(store);
-        core.run(with_delivery(&core, &inbox, async |peer, worker| {
-            let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
+        core.run(with_delivery(&core, &inbox, async |peer, queue| {
             lock(&core);
             complete_locked(&core, peer, &mut calls, (1, "Completed AB07", "AB07")).await;
             send_delivery(peer, 2, "Waiting 0192", false, false).await;
@@ -294,15 +293,22 @@ fn removal_revocation_relock_and_exit_discard_an_undisplayed_candidate() {
             let pending = inference(&mut calls, "Waiting 0192").await;
             unlock(&core, 2);
             assert!(core.next_event().is_none());
+
             match interruption {
-                Interruption::Removal => assert_eq!(worker.apply_control(
-                    core.registration(), "receiver", Some(&senders), &inbox, "pairing_removed",
-                    r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
-                ), Ok(true)),
-                Interruption::Revocation => assert_eq!(worker.apply_control(
-                    core.registration(), "receiver", Some(&senders), &inbox, "device_revoked",
-                    r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
-                ), Err(DeliveryStatus::Revoked)),
+                Interruption::Removal => assert_eq!(
+                    queue.apply_control(
+                        "pairing_removed",
+                        r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
+                    ),
+                    Ok(true)
+                ),
+                Interruption::Revocation => assert_eq!(
+                    queue.apply_control(
+                        "device_revoked",
+                        r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
+                    ),
+                    Err(DeliveryStatus::Revoked)
+                ),
                 Interruption::Relock => {
                     lock(&core);
                     unlock(&core, 4);

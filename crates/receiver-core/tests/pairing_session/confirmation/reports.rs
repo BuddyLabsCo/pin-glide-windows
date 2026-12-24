@@ -94,17 +94,29 @@ fn rejected_reports_discard_the_staged_key_in_both_transport_orders() {
 }
 
 #[test]
-fn a_removed_add_sender_releases_held_deliveries_before_session_delete_finishes() {
-    verify_add_sender_release(true);
+fn a_removed_add_sender_discards_held_delivery_before_session_delete_finishes() {
+    verify_add_sender_retirement(true);
 }
 
 #[test]
-fn a_canceled_add_sender_releases_held_deliveries_before_session_delete_finishes() {
-    verify_add_sender_release(false);
+fn a_canceled_add_sender_discards_held_delivery_before_session_delete_finishes() {
+    verify_add_sender_retirement(false);
 }
 
-fn verify_add_sender_release(remote_removal: bool) {
-    use receiver_core::service::delivery::{DeliveryWorker, hold_pending_delivery};
+fn verify_add_sender_retirement(remote_removal: bool) {
+    use crate::delivery_sender::DeliverySender;
+    use receiver_core::service::delivery::{
+        ConnectivitySource, DeliveryHost, DeliveryWorker, OriginalTarget,
+    };
+
+    struct Display;
+    impl DeliveryHost for Display {
+        fn unlocked_epoch(&self) -> Option<u64> {
+            Some(0)
+        }
+
+        fn delivery_status(&self, _: receiver_core::DeliveryStatus) {}
+    }
 
     let directory = tempfile::tempdir().unwrap();
     let core = registered_core(&directory);
@@ -116,15 +128,39 @@ fn verify_add_sender_release(remote_removal: bool) {
         qr,
         ..
     } = peer.claim_for(&core, EXPIRY, PairingTarget::AddSender(&credential));
-    let held = || {
-        hold_pending_delivery(
-            core.registration(),
-            "receiver-1",
-            r#"{"receiverId":"receiver-1","pairingId":"pairing-1"}"#,
-            Some("sender-1"),
-        )
-    };
     thread::scope(|scope| {
+        let delivery = scope.spawn(|| {
+            core.run(async {
+                let connection = credential.connect(&peer.service).await.unwrap();
+                let mut worker = DeliveryWorker::default();
+                let cancellation = worker.cancellation();
+                let queue = worker.start_authenticated(
+                    core.registration(),
+                    credential.receiver_id(),
+                    Default::default(),
+                    OriginalTarget::Events(core.commands.clone()),
+                    None,
+                    || None,
+                );
+                let power = ConnectivitySource::default();
+                let loss = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    connection.run(&Display, &mut power.subscribe(), queue),
+                )
+                .await
+                .unwrap();
+                assert_eq!(loss.status, receiver_core::DeliveryStatus::Disconnected);
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    worker.finish(std::future::pending()),
+                )
+                .await
+                .expect("held Delivery did not drain before the DELETE response");
+                assert!(!cancellation.is_cancelled());
+            });
+        });
+        let mut delivery_socket =
+            socket::accept_socket(peer.accept(), "/v2/receiver/events", "receiver-r");
         let worker = scope.spawn(|| {
             core.run(async {
                 assert_eq!(
@@ -133,32 +169,41 @@ fn verify_add_sender_release(remote_removal: bool) {
                 );
             });
         });
-        sender::sender_handshake(&mut events, &qr);
+        let key = sender::sender_handshake(&mut events, &qr);
         let _report = accept_report(&peer);
-        assert!(held());
+        assert_provisional(&core, &key);
+        DeliverySender {
+            receiver: "receiver-1",
+            sender: "sender-1",
+            pairing: "pairing-1",
+            key,
+        }
+        .send_and_expect_receipt(&mut delivery_socket, 1, "Discarded message");
         if remote_removal {
-            let inbox = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-            let senders = core
-                .registration()
-                .watch_pairing_senders("receiver-1", &inbox)
-                .unwrap();
-            assert_eq!(DeliveryWorker::default().apply_control(
-                core.registration(), "receiver-1", Some(&senders), &inbox, "pairing_removed",
-                r#"{"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}"#,
-            ), Ok(true));
-            assert!(!held());
+            send_event(
+                &mut delivery_socket,
+                json!({
+                    "type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"
+                }),
+            );
         } else {
             core.commands.submit(Command::CancelPairing).unwrap();
         }
         let mut deletion = peer.delete("old", "restricted-old");
         assert!(
-            !held(),
-            "a canceled association must release deliveries before DELETE completes"
-        );
-        assert!(
             core.registration()
                 .finish_add_sender("old", "receiver-1", true)
                 .is_err()
+        );
+        delivery_socket.close(None).unwrap();
+        delivery.join().unwrap();
+        assert!(
+            !worker.is_finished(),
+            "Pairing confirmation finished before the Delivery drain was verified"
+        );
+        assert!(!directory.path().join("diagnostics.log").exists());
+        assert!(
+            std::iter::from_fn(|| core.next_event()).all(|event| matches!(event, Event::State(_)))
         );
         deletion.write_all(NO_CONTENT).unwrap();
         worker.join().unwrap();

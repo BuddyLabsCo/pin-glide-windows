@@ -36,7 +36,7 @@ pub(super) async fn with_model_service(
     core: &Core,
     inbox: &Arc<Mutex<Inbox>>,
     service: Option<&Service>,
-    verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
+    verify: impl AsyncFnOnce(&mut Peer, &DeliveryQueue),
 ) {
     let mut worker = model_delivery_worker(core, inbox, service, verify).await;
     timeout(WRITE_LIMIT, worker.finish(async {})).await.unwrap();
@@ -367,17 +367,13 @@ fn delayed_acquisition(revoke: bool) {
         &core,
         &inbox,
         Some(&service),
-        async |peer, worker| {
+        async |peer, queue| {
             let source = original(&core, peer, 1, "Delayed AB07", false, false).await;
             update(&core, &source, ExtractionState::Pending).await;
             let started = request.await.unwrap();
             if revoke {
                 assert!(matches!(
-                    worker.apply_control(
-                        core.registration(),
-                        "receiver",
-                        None,
-                        &inbox,
+                    queue.apply_control(
                         "device_revoked",
                         r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                     ),

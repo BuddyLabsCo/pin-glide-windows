@@ -1,56 +1,27 @@
-use std::sync::Arc;
-
 use super::{DeliveryStatus, pairing_operation::ProgressUpdates};
-use crate::storage::{PairingSenders, RegistrationStore};
+use crate::storage::RegistrationStore;
 use receiver_core::{
     registration::ReceiverCredential,
     service::{
         Service,
-        delivery::{DeliveryHost, DeliveryQueue, hold_pending_delivery},
+        delivery::{DeliveryHost, DeliveryQueue},
     },
 };
 
 #[cfg(test)]
 mod tests;
 
-pub(super) struct Receiver<'a> {
-    pub(super) queue: &'a DeliveryQueue,
-    updates: &'a ProgressUpdates,
-    store: RegistrationStore,
-    receiver_id: String,
-    pairing_senders: Option<Arc<PairingSenders>>,
-}
-
-impl DeliveryHost for Receiver<'_> {
+impl DeliveryHost for ProgressUpdates {
     fn unlocked_epoch(&self) -> Option<u64> {
-        (self.updates.unlocked_epoch)()
+        (self.unlocked_epoch)()
     }
 
     fn delivery_status(&self, status: DeliveryStatus) {
-        self.updates.delivery_status(status);
+        self.delivery_status(status);
     }
 
     fn registration_changed(&self) {
-        self.updates.refresh_delivery();
-    }
-
-    fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus> {
-        let updates = self.updates;
-        if updates.authentication.apply_control(
-            &self.store,
-            &self.receiver_id,
-            self.pairing_senders.as_deref(),
-            &updates.inbox,
-            kind,
-            text,
-        )? {
-            updates.refresh_delivery();
-        }
-        Ok(())
-    }
-
-    fn hold(&self, text: &str, sender_id: Option<&str>) -> bool {
-        hold_pending_delivery(&self.store, &self.receiver_id, text, sender_id)
+        self.refresh_delivery();
     }
 }
 
@@ -99,15 +70,11 @@ pub(super) fn start_processing<'a>(
     updates: &'a ProgressUpdates,
     service: &Service,
     credential: &ReceiverCredential,
-) -> Receiver<'a> {
-    let receiver_id = credential.receiver_id();
+) -> &'a DeliveryQueue {
     updates.attach_delivery_inbox();
-    let pairing_senders = store
-        .watch_pairing_senders(receiver_id, &updates.inbox)
-        .ok();
-    let queue = updates.authentication.start_authenticated(
+    updates.authentication.start_authenticated(
         store,
-        receiver_id,
+        credential.receiver_id(),
         updates.inbox.clone(),
         updates.original_target.clone(),
         Some((service, credential)),
@@ -121,12 +88,5 @@ pub(super) fn start_processing<'a>(
                 None
             }
         },
-    );
-    Receiver {
-        queue,
-        updates,
-        store: store.clone(),
-        pairing_senders,
-        receiver_id: receiver_id.to_owned(),
-    }
+    )
 }

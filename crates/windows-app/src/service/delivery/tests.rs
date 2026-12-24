@@ -37,15 +37,11 @@ async fn checks_the_existing_socket_after_resume() {
     let store = crate::storage::registration_at(path);
     let power = ConnectivitySource::default();
     let mut state = power.subscribe();
-    let (updates, _progress) = progress_channel();
+    let (mut updates, _progress) = progress_channel();
     let mut status = updates.delivery.subscribe();
     let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
-    let authenticate = start_processing(&store, &updates, &service, &credential);
-    let run = async {
-        connection
-            .run(&authenticate, &mut state, authenticate.queue)
-            .await
-    };
+    let queue = start_processing(&store, &updates, &service, &credential);
+    let run = connection.run(&updates, &mut state, queue);
     timeout(Duration::from_secs(5), async {
         tokio::select! {
             loss = run => panic!("socket ended before the resume check: {loss:?}"),
@@ -60,6 +56,7 @@ async fn checks_the_existing_socket_after_resume() {
     })
     .await
     .unwrap();
+    updates.authentication.finish(async {}).await;
     stop.send(()).unwrap();
     server.join().unwrap();
 }

@@ -1,8 +1,6 @@
 use super::*;
-use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc as async_mpsc;
-use tokio_tungstenite::tungstenite::WebSocket;
 
 struct ObservedDisplay<'a> {
     core: &'a Core,
@@ -19,12 +17,6 @@ impl DeliveryHost for ObservedDisplay<'_> {
             .submit(Command::Delivery(status))
             .unwrap();
         self.statuses.send(status).unwrap();
-    }
-    fn control(&self, _: &str, _: &str) -> Result<(), DeliveryStatus> {
-        Err(DeliveryStatus::Protocol)
-    }
-    fn hold(&self, _: &str, _: Option<&str>) -> bool {
-        false
     }
 }
 
@@ -54,6 +46,86 @@ pub(super) fn fixture_frame() -> Message {
         "pairingId":"fixture-pairing","messageId":"readiness","cryptoVersion":1,
         "nonce":STANDARD.encode(nonce),"ciphertext":STANDARD.encode(ciphertext)
     }).to_string())
+}
+
+#[test]
+fn sender_removal_invalidates_the_source_after_the_startup_registration_returns() {
+    let (_directory, core) = registered_core();
+    let store = core.registration();
+    let saved = fs::read(store.path()).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (deliver, delivering) = mpsc::channel();
+    let (remove, removing) = mpsc::channel();
+    let (pong, received) = tokio::sync::oneshot::channel();
+    let (stop, stopping) = mpsc::channel();
+    let peer = thread::spawn(move || {
+        let mut socket = accept_delivery(&listener, &tls::acceptor());
+        delivering.recv_timeout(Duration::from_secs(5)).unwrap();
+        socket.send(fixture_frame()).unwrap();
+        let receipt = socket.read().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(receipt.to_text().unwrap()).unwrap(),
+            json!({"type":"receipt","version":2,"senderId":"fixture-sender","messageId":"readiness"}),
+        );
+        removing.recv_timeout(Duration::from_secs(5)).unwrap();
+        socket.send(Message::text(r#"{"type":"pairing_removed","version":2,"pairingId":"fixture-pairing","senderId":"fixture-sender"}"#)).unwrap();
+        socket.send(Message::Ping(vec![23].into())).unwrap();
+        assert_eq!(socket.read().unwrap(), Message::Pong(vec![23].into()));
+        pong.send(()).unwrap();
+        stopping.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    let credential = store.receiver_credential().unwrap();
+    core.run(async {
+        let socket = credential.connect(&service).await.unwrap();
+        fs::write(store.path(), "{").unwrap();
+        let mut worker = DeliveryWorker::default();
+        let queue = worker.start_authenticated(
+            store, credential.receiver_id(), Default::default(),
+            OriginalTarget::Events(core.commands.clone()), None, || None,
+        );
+        let power = ConnectivitySource::default();
+        let mut state = power.subscribe();
+        let (statuses, mut observed) = async_mpsc::unbounded_channel();
+        let host = ObservedDisplay { core: &core, statuses };
+        timeout(Duration::from_secs(6), async {
+            tokio::select! {
+                loss = socket.run(&host, &mut state, queue) => panic!("socket ended: {loss:?}"),
+                () = async {
+                    for expected in [DeliveryStatus::RegistrationUnavailable, DeliveryStatus::Unregistered] {
+                        loop {
+                            let status = observed.recv().await.unwrap();
+                            assert_ne!(status, DeliveryStatus::Ready, "Ready before registration returned");
+                            if status == expected {
+                                break;
+                            }
+                        }
+                        if expected == DeliveryStatus::RegistrationUnavailable {
+                            fs::remove_file(store.path()).unwrap();
+                        }
+                    }
+                    fs::write(store.path(), saved).unwrap();
+                    deliver.send(()).unwrap();
+                    while observed.recv().await.unwrap() != DeliveryStatus::Ready {}
+                    let source = loop {
+                        if let Some(Event::Original(message)) = core.next_event() {
+                            break message.source;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    };
+                    assert!(source.is_active());
+                    remove.send(()).unwrap();
+                    received.await.unwrap();
+                    assert!(!source.is_active(), "removal left the delivered source active");
+                    assert!(store.snapshot().unwrap().pairings.is_empty());
+                    assert!(store.receiver_credential().is_ok());
+                } => {}
+            }
+        }).await.unwrap();
+        worker.finish(std::future::pending()).await;
+    });
+    stop.send(()).unwrap();
+    peer.join().unwrap();
 }
 
 #[test]

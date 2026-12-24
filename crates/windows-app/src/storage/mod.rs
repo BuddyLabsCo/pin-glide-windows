@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
 use receiver_core::Storage;
-pub(crate) use receiver_core::registration::{Enrollment, PairingSenders, RegistrationStore};
+pub(crate) use receiver_core::registration::{Enrollment, RegistrationStore};
 
 #[cfg(windows)]
 pub(crate) mod settings;

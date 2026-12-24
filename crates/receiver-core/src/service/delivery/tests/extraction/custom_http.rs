@@ -14,7 +14,7 @@ fn custom_sends_one_fenced_original_and_routes_the_trimmed_code() {
     let (_directory, core) = delivery_fixture::extraction_core();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
     let service = crate::service::Service::new("https://localhost").unwrap();
-    let verify = async |peer: &mut Peer, _: &DeliveryWorker| {
+    let verify = async |peer: &mut Peer, _: &DeliveryQueue| {
         let listener = configure(&core, "  provider-specific  ").await;
         let sms = "  Example AB07\r\n`````text\nExample 0192 中文  ";
         let source = original(&core, peer, 1, sms, false, false).await;
@@ -282,7 +282,7 @@ fn custom_cancels_in_flight_requests_on_removal_revocation_and_exit() {
     for exit in [false, true] {
         let (_directory, core) = delivery_fixture::extraction_core();
         let inbox = Arc::new(Mutex::new(Inbox::default()));
-        core.run(with_delivery(&core, &inbox, async |peer, worker| {
+        core.run(with_delivery(&core, &inbox, async |peer, queue| {
             let listener = configure(&core, "").await;
             let (removed, mut removed_stream) =
                 pending_custom(&core, peer, &listener, 1, "Removed AB07").await;
@@ -290,10 +290,9 @@ fn custom_cancels_in_flight_requests_on_removal_revocation_and_exit() {
             update(&core, &survivor, ExtractionState::Pending).await;
             let (mut survivor_stream, payload) = request(&listener, KEY).await;
             assert_eq!(payload["messages"][1]["content"], "```text\nTablet 0192\n```");
-            let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
             assert_eq!(
-                worker.apply_control(
-                    core.registration(), "receiver", Some(&senders), &inbox, "pairing_removed",
+                queue.apply_control(
+                    "pairing_removed",
                     r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#,
                 ),
                 Ok(true)
@@ -307,8 +306,8 @@ fn custom_cancels_in_flight_requests_on_removal_revocation_and_exit() {
                 core.stop();
             } else {
                 assert_eq!(
-                    worker.apply_control(
-                        core.registration(), "receiver", Some(&senders), &inbox, "device_revoked",
+                    queue.apply_control(
+                    "device_revoked",
                         r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
                     ),
                     Err(DeliveryStatus::Revoked)

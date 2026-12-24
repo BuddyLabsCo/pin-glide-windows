@@ -4,24 +4,23 @@ use crate::registration::{DeliveryRejection, PairingReference, RegistrationStore
 #[tokio::test]
 async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_pairing() {
     let directory = tempfile::tempdir().unwrap();
-    let store = RegistrationStore::from_storage(crate::Storage {
-        directory: directory.path().into(),
-        protect: |_| unreachable!(),
-        unprotect: |_| unreachable!(),
-    });
+    let store = crate::registration_fixture::store_with(&directory, |_| {});
     let reference = PairingReference {
         session_id: "session",
         receiver_id: "receiver",
         sender_id: "new-sender",
         pairing_id: "pending",
     };
-    let guard = pending_add::AddSenderGuard::new(&store, reference.session_id);
-    pending_add::track_pending_add(&store, &reference);
+    let _guard = pending_add::AddSenderGuard::new(&store, reference.session_id);
+    store
+        .commit_provisional(&reference, &[1; 32], true)
+        .unwrap();
     let mut worker = DeliveryWorker::default();
     let (send, mut processed) = tokio::sync::mpsc::unbounded_channel();
     let queue = worker.start_ordered(
         &store,
         "receiver",
+        Default::default(),
         (None, None),
         move |queued, _, envelope, _, _| {
             send.send((queued.arrival().order, envelope.pairing_id.to_owned()))
@@ -32,8 +31,7 @@ async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_
     let (client, peer) = tokio::io::duplex(4096);
     let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
     let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
-    let host = PendingHost(&store);
-    let mut transport = Transport::new(socket, &host, queue);
+    let mut transport = Transport::new(socket, &TestHost, queue);
     let mut state = TestHost;
     let frame = |id: &str, sender: &str, pairing: &str| {
         Message::text(serde_json::json!({
@@ -51,7 +49,10 @@ async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_
                 assert_receipt(peer.next().await.unwrap().unwrap(), "active");
                 let (active_order, active) = processed.recv().await.unwrap();
                 assert_eq!(active, "active");
-                drop(guard);
+                assert_eq!(
+                    store.finish_add_sender(reference.session_id, reference.receiver_id, true).unwrap().as_deref(),
+                    Some("pending"),
+                );
                 peer.send(frame("later", "new-sender", "pending")).await.unwrap();
                 assert_receipt(peer.next().await.unwrap().unwrap(), "later");
                 let (held_order, held) = processed.recv().await.unwrap();
@@ -92,18 +93,14 @@ async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held
     let queue = worker.start_ordered(
         &store,
         "receiver",
+        inbox,
         (None, None),
         move |_, _, envelope, _, _| {
             send.send(envelope.pairing_id.to_owned()).unwrap();
             Ok(())
         },
     );
-    let host = ControlHost {
-        core: &core,
-        worker: &worker,
-        senders: store.watch_pairing_senders("receiver", &inbox).unwrap(),
-        inbox,
-    };
+    let host = StateHost(&core);
     let (client, peer) = tokio::io::duplex(4096);
     let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
     let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
@@ -122,6 +119,7 @@ async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held
                     peer.send(delivery("held", "old-pairing", "old-sender")).await.unwrap();
                     assert_receipt(peer.next().await.unwrap().unwrap(), "held");
                 }
+                peer.send(delivery("overflow", "old-pairing", "old-sender")).await.unwrap();
                 peer.send(delivery("before", "pair", "sender")).await.unwrap();
                 assert_receipt(peer.next().await.unwrap().unwrap(), "before");
                 assert_eq!(observed.recv().await.unwrap(), "pair");
@@ -150,29 +148,14 @@ async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held
         .unwrap();
 }
 
-struct PendingHost<'a>(&'a RegistrationStore);
-
-impl DeliveryHost for PendingHost<'_> {
-    fn unlocked_epoch(&self) -> Option<u64> {
-        None
-    }
-    fn delivery_status(&self, _: DeliveryStatus) {}
-    fn control(&self, _: &str, _: &str) -> Result<(), DeliveryStatus> {
-        Err(DeliveryStatus::Protocol)
-    }
-    fn hold(&self, text: &str, sender_id: Option<&str>) -> bool {
-        hold_pending_delivery(self.0, "receiver", text, sender_id)
-    }
-}
-
-#[test]
-fn delivery_controls_reject_mismatched_identities_without_cancelling_or_removing_pairings() {
+#[tokio::test]
+async fn delivery_controls_reject_mismatched_identities_without_cancelling_or_removing_pairings() {
     for recovery_refresh_pending in [false, true] {
-        verify_delivery_control_identities(recovery_refresh_pending);
+        verify_delivery_control_identities(recovery_refresh_pending).await;
     }
 }
 
-fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
+async fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
     let directory = tempfile::tempdir().unwrap();
     let store = RegistrationStore::from_storage(crate::Storage {
         directory: directory.path().into(),
@@ -186,8 +169,15 @@ fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
     .to_string();
     std::fs::write(store.path(), &saved).unwrap();
     let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
-    let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
-    let worker = DeliveryWorker::default();
+    let mut worker = DeliveryWorker::default();
+    let queue = worker.start_authenticated(
+        &store,
+        "receiver",
+        inbox.clone(),
+        OriginalTarget::Host(Arc::new(drop)),
+        None,
+        || None,
+    );
     for (kind, payload) in [
         (
             "pairing_removed",
@@ -199,7 +189,7 @@ fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
         ),
     ] {
         assert_eq!(
-            worker.apply_control(&store, "receiver", Some(&senders), &inbox, kind, payload),
+            queue.apply_control(kind, payload),
             Err(DeliveryStatus::Protocol)
         );
     }
@@ -207,32 +197,14 @@ fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
     assert!(!worker.cancellation().is_cancelled());
     assert_eq!(std::fs::read_to_string(store.path()).unwrap(), saved);
 
-    assert_eq!(
-        senders.matches("pair", "sender").unwrap(),
-        (!recovery_refresh_pending).then_some(true)
-    );
     let removal =
         r#"{"type":"pairing_removed","version":2,"pairingId":"pair","senderId":"sender"}"#;
-    assert_eq!(
-        worker.apply_control(
-            &store,
-            "receiver",
-            Some(&senders),
-            &inbox,
-            "pairing_removed",
-            removal
-        ),
-        Ok(true)
-    );
+    assert_eq!(queue.apply_control("pairing_removed", removal), Ok(true));
     assert!(!inbox.lock().unwrap().accepts("pair"));
+    worker.finish(async {}).await;
 }
 
-pub(super) struct ControlHost<'a> {
-    pub(super) core: &'a crate::Core,
-    pub(super) worker: &'a DeliveryWorker,
-    pub(super) senders: Arc<crate::registration::PairingSenders>,
-    pub(super) inbox: Arc<Mutex<crate::delivery::Inbox>>,
-}
+pub(super) struct StateHost<'a>(pub(super) &'a crate::Core);
 
 #[test]
 fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
@@ -272,16 +244,17 @@ fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
     });
     delete_started.recv_timeout(WRITE_LIMIT).unwrap();
 
-    let worker = DeliveryWorker::default();
+    let mut worker = DeliveryWorker::default();
     let inbox = Arc::new(Mutex::new(Default::default()));
-    let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
     core.run(async {
-        let (queue, _deliveries) = DeliveryQueue::channel();
-        let host = ControlHost { core: &core, worker: &worker, senders, inbox: inbox.clone() };
+        let queue = worker.start_authenticated(
+            &store, "receiver", inbox.clone(), OriginalTarget::Host(Arc::new(drop)), None, || None,
+        );
+        let host = StateHost(&core);
         let (client, peer) = tokio::io::duplex(4096);
         let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
-        let mut transport = Transport::new(socket, &host, &queue);
+        let mut transport = Transport::new(socket, &host, queue);
         let mut power = TestHost;
         timeout(WRITE_LIMIT / 2, async {
             tokio::select! {
@@ -296,6 +269,8 @@ fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
                 } => {}
             }
         }).await.unwrap();
+        drop(transport);
+        worker.finish(async {}).await;
     });
     cleanup.join().unwrap();
     drop(core);
@@ -310,29 +285,15 @@ fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
     );
 }
 
-impl DeliveryHost for ControlHost<'_> {
+impl DeliveryHost for StateHost<'_> {
     fn unlocked_epoch(&self) -> Option<u64> {
         Some(1)
     }
     fn delivery_status(&self, status: DeliveryStatus) {
-        self.core
+        self.0
             .commands
             .submit(crate::Command::Delivery(status))
             .unwrap();
-    }
-    fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus> {
-        self.worker.apply_control(
-            self.core.registration(),
-            "receiver",
-            Some(&self.senders),
-            &self.inbox,
-            kind,
-            text,
-        )?;
-        Ok(())
-    }
-    fn hold(&self, text: &str, sender: Option<&str>) -> bool {
-        hold_pending_delivery(self.core.registration(), "receiver", text, sender)
     }
 }
 
@@ -347,14 +308,13 @@ fn removal_answers_ping_while_authentication_is_delayed_and_discards_the_origina
     let mut worker = DeliveryWorker::default();
     let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
     core.run(async {
-        let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
         let queue = worker.start_authenticated(core.registration(), "receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), None, || None);
         let (client, peer) = tokio::io::duplex(4096);
         let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
         let mut state = TestHost;
         let (loss, ()) = {
-            let host = ControlHost { core: &core, worker: &worker, senders, inbox: inbox.clone() };
+            let host = StateHost(&core);
             timeout(WRITE_LIMIT, async {
                 tokio::join!(
                     async { Transport::new(socket, &host, queue).run(&mut state).await },
