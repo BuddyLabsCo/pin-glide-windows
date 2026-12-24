@@ -1,13 +1,47 @@
 use super::*;
+use delivery_fixture::Sender::{self, Phone, Tablet};
+
+fn setup() -> (
+    tempfile::TempDir,
+    Core,
+    Arc<Mutex<Inbox>>,
+    mpsc::UnboundedReceiver<Call>,
+) {
+    let (directory, core) = delivery_fixture::extraction_core();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
+    let calls = provider::control(&core);
+    core.set_extraction_enabled(true).unwrap();
+    (directory, core, inbox, calls)
+}
+
+async fn finish(
+    core: &Core,
+    (source, reply): (PopupSource, oneshot::Sender<Result<Option<String>, ()>>),
+    code: &str,
+) {
+    reply.send(Ok(Some(code.into()))).unwrap();
+    update(core, &source, ExtractionState::Finished(Some(code.into()))).await;
+}
+
+fn assert_latest(core: &Core, expected: &str) {
+    assert_eq!(
+        core.latest_otp().as_ref().map(crate::LatestOtp::code),
+        Some(expected)
+    );
+}
 
 async fn pending(
     core: &Core,
     peer: &mut Peer,
     calls: &mut mpsc::UnboundedReceiver<Call>,
-    (id, body, time, other): (u8, &str, Option<&str>, bool),
+    (sender, id, body, received_at): (Sender, u8, &str, Option<&str>),
 ) -> (PopupSource, oneshot::Sender<Result<Option<String>, ()>>) {
     peer.send(delivery_fixture::extraction_message_at(
-        id, body, time, other,
+        id,
+        body,
+        received_at,
+        sender,
     ))
     .await
     .unwrap();
@@ -20,14 +54,29 @@ async fn pending(
 
 #[test]
 fn latest_uses_source_instants_and_arrival_order_across_senders() {
-    let (_directory, core) = delivery_fixture::extraction_core();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (_directory, core, inbox, mut calls) = setup();
     core.run(with_delivery(&core, &inbox, async |peer, _| {
-        let mut id = 1;
-        for (first, second, phone_code, tablet_code, latest) in [
+        let historical = pending(
+            &core,
+            peer,
+            &mut calls,
+            (Phone, 1, "Phone 1111", Some("1610-01-01T00:00:00Z")),
+        )
+        .await;
+        let earlier_source = pending(
+            &core,
+            peer,
+            &mut calls,
+            (Tablet, 2, "Tablet 2222", Some("0001-01-01T00:00:00Z")),
+        )
+        .await;
+        finish(&core, earlier_source, "2222").await;
+        assert_latest(&core, "2222");
+        finish(&core, historical, "1111").await;
+        assert_latest(&core, "1111");
+
+        let mut id = 3;
+        for (phone_time, tablet_time, phone_code, tablet_code, expected) in [
             (
                 Some("2000-01-01T00:00:00.000000102Z"),
                 Some("2000-01-01T00:00:00.000000101Z"),
@@ -35,65 +84,64 @@ fn latest_uses_source_instants_and_arrival_order_across_senders() {
                 "0192",
                 "AB07",
             ),
-            (None, Some("malformed"), "AB07", "0192", "0192"),
+            (None, Some("malformed"), "3333", "4444", "4444"),
             (
                 Some("9999-01-01T00:00:00.123Z"),
                 Some("9999-01-01T00:00:00.123000+00:00"),
+                "AB07",
                 "0192",
-                "AB07",
-                "AB07",
+                "0192",
             ),
-            (
-                Some("0001-01-01T00:00:00Z"),
-                Some("1610-01-01T00:00:00Z"),
-                "0192",
-                "0192",
-                "AB07",
-            ),
-            (None, Some("malformed"), "0192", "0192", "AB07"),
+            (None, Some("malformed"), "3333", "4444", "0192"),
         ] {
             let phone_body = format!("Phone {phone_code}");
             let tablet_body = format!("Tablet {tablet_code}");
-            let (phone, phone_result) =
-                pending(&core, peer, &mut calls, (id, &phone_body, first, false)).await;
-            let (tablet, tablet_result) = pending(
+            let phone = pending(
                 &core,
                 peer,
                 &mut calls,
-                (id + 1, &tablet_body, second, true),
+                (Phone, id, &phone_body, phone_time),
             )
             .await;
-            for (source, reply, code) in [
-                (tablet, tablet_result, tablet_code),
-                (phone, phone_result, phone_code),
-            ] {
-                reply.send(Ok(Some(code.into()))).unwrap();
-                update(&core, &source, ExtractionState::Finished(Some(code.into()))).await;
-            }
-            assert_eq!(
-                core.latest_otp().as_deref().map(String::as_str),
-                Some(latest),
-                "{first:?}, {second:?}"
-            );
+            let tablet = pending(
+                &core,
+                peer,
+                &mut calls,
+                (Tablet, id + 1, &tablet_body, tablet_time),
+            )
+            .await;
+            finish(&core, tablet, tablet_code).await;
+            finish(&core, phone, phone_code).await;
+            assert_latest(&core, expected);
             id += 2;
         }
     }));
 }
 
 #[test]
+fn later_arrival_replaces_the_first_completed_code_at_the_same_instant() {
+    let (_directory, core, inbox, mut calls) = setup();
+    core.run(with_delivery(&core, &inbox, async |peer, _| {
+        let stamp = Some("9999-01-01T00:00:00.123Z");
+        let phone = pending(&core, peer, &mut calls, (Phone, 1, "Phone AB07", stamp)).await;
+        let tablet = pending(&core, peer, &mut calls, (Tablet, 2, "Tablet 0192", stamp)).await;
+        finish(&core, phone, "AB07").await;
+        assert_latest(&core, "AB07");
+        finish(&core, tablet, "0192").await;
+        assert_latest(&core, "0192");
+    }));
+}
+
+#[test]
 fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
-    let (_directory, core) = delivery_fixture::extraction_core();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (_directory, core, inbox, mut calls) = setup();
     core.run(with_delivery(&core, &inbox, async |peer, worker| {
         let senders = core
             .registration()
             .watch_pairing_senders("receiver", &inbox)
             .unwrap();
         let (historical, reply) =
-            pending(&core, peer, &mut calls, (1, "Earlier 1111", None, true)).await;
+            pending(&core, peer, &mut calls, (Tablet, 1, "Earlier 1111", None)).await;
         reply.send(Ok(Some("1111".into()))).unwrap();
         update(
             &core,
@@ -102,8 +150,8 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
         )
         .await;
         let (older, older_reply) =
-            pending(&core, peer, &mut calls, (2, "Older 2222", None, true)).await;
-        let (owner, reply) = pending(&core, peer, &mut calls, (3, "Owner 3333", None, false)).await;
+            pending(&core, peer, &mut calls, (Tablet, 2, "Older 2222", None)).await;
+        let (owner, reply) = pending(&core, peer, &mut calls, (Phone, 3, "Owner 3333", None)).await;
         reply.send(Ok(Some("3333".into()))).unwrap();
         update(
             &core,
@@ -117,10 +165,7 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
                 reason: PopupClose::Dismissed,
             })
             .unwrap();
-        assert_eq!(
-            core.latest_otp().as_deref().map(String::as_str),
-            Some("3333")
-        );
+        assert_latest(&core, "3333");
         assert_eq!(
             worker.apply_control(
                 core.registration(),
@@ -142,7 +187,8 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
         .await;
         assert!(core.latest_otp().is_none());
 
-        let (newer, reply) = pending(&core, peer, &mut calls, (4, "Newer 4444", None, true)).await;
+        let (newer, reply) =
+            pending(&core, peer, &mut calls, (Tablet, 4, "Newer 4444", None)).await;
         reply.send(Ok(Some("4444".into()))).unwrap();
         update(
             &core,
@@ -150,15 +196,9 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
             ExtractionState::Finished(Some("4444".into())),
         )
         .await;
-        assert_eq!(
-            core.latest_otp().as_deref().map(String::as_str),
-            Some("4444")
-        );
+        assert_latest(&core, "4444");
         core.set_extraction_enabled(false).unwrap();
-        assert_eq!(
-            core.latest_otp().as_deref().map(String::as_str),
-            Some("4444")
-        );
+        assert_latest(&core, "4444");
         assert_eq!(
             worker.apply_control(
                 core.registration(),
@@ -176,17 +216,13 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
 
 #[test]
 fn stopping_core_clears_a_completed_code_even_while_delivery_holds_the_inbox() {
-    let (_directory, core) = delivery_fixture::extraction_core();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
-    core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
-    let mut calls = provider::control(&core);
-    core.set_extraction_enabled(true).unwrap();
+    let (_directory, core, inbox, mut calls) = setup();
     core.run(with_delivery(&core, &inbox, async |peer, _| {
         let (source, reply) = pending(
             &core,
             peer,
             &mut calls,
-            (1, "Completed 482913", None, false),
+            (Phone, 1, "Completed 482913", None),
         )
         .await;
         reply.send(Ok(Some("482913".into()))).unwrap();
@@ -196,10 +232,7 @@ fn stopping_core_clears_a_completed_code_even_while_delivery_holds_the_inbox() {
             ExtractionState::Finished(Some("482913".into())),
         )
         .await;
-        assert_eq!(
-            core.latest_otp().as_deref().map(String::as_str),
-            Some("482913")
-        );
+        assert_latest(&core, "482913");
         core.stop();
         assert!(core.latest_otp().is_none());
         assert!(inbox.lock().unwrap().latest().is_none());

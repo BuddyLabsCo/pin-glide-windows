@@ -101,9 +101,7 @@ pub(super) fn start_processing<'a>(
     credential: &ReceiverCredential,
 ) -> Receiver<'a> {
     let receiver_id = credential.receiver_id();
-    if let Some(observer) = &updates.delivery_observer {
-        observer.attach_inbox(&updates.inbox);
-    }
+    updates.attach_delivery_inbox();
     let pairing_senders = store
         .watch_pairing_senders(receiver_id, &updates.inbox)
         .ok();

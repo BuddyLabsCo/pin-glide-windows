@@ -32,20 +32,25 @@ pub fn extraction_message(number: u8, body: &str, test: bool, other: bool) -> Me
         number,
         body,
         (!test).then_some("2026-12-23T01:02:03Z"),
-        other,
+        if other { Sender::Tablet } else { Sender::Phone },
     )
+}
+
+#[derive(Clone, Copy)]
+pub enum Sender {
+    Phone,
+    Tablet,
 }
 
 pub fn extraction_message_at(
     number: u8,
     body: &str,
     received_at: Option<&str>,
-    other: bool,
+    sender: Sender,
 ) -> Message {
-    let (sender, pairing, key) = if other {
-        ("tablet", "other", 9)
-    } else {
-        ("sender", "pair", 7)
+    let (sender, pairing, key) = match sender {
+        Sender::Phone => ("sender", "pair", 7),
+        Sender::Tablet => ("tablet", "other", 9),
     };
     let nonce = [number; 12];
     let mut plaintext = serde_json::json!({"type":"verification_message", "smsText":body});

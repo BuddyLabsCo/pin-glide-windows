@@ -64,7 +64,7 @@ type SmsReceiver = Arc<dyn Fn(ReceivedSms) + Send + Sync>;
 pub(super) struct ProgressUpdates {
     snapshot: watch::Sender<Progress>,
     pub(super) delivery: watch::Sender<DeliveryStatus>,
-    pub(super) delivery_observer: Option<DeliveryObserver>,
+    delivery_observer: Option<DeliveryObserver>,
     notify: Arc<dyn Fn() + Send + Sync>,
     pub(super) unlocked_epoch: fn() -> Option<u64>,
     pub(super) inbox: Arc<Mutex<Inbox>>,
@@ -81,6 +81,12 @@ fn pairing_progress(status: Option<PairingStatus>) -> PairingProgress {
 }
 
 impl ProgressUpdates {
+    pub(super) fn attach_delivery_inbox(&self) {
+        if let Some(observer) = &self.delivery_observer {
+            observer.attach_inbox(&self.inbox);
+        }
+    }
+
     pub(super) fn registration_failed(&self, attempt: &PairingAttempt) {
         let outcome = attempt.fail_registration();
         if outcome == PairingOutcome::Canceled {

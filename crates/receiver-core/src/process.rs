@@ -17,7 +17,7 @@ use crate::{
 
 mod delivery_status;
 mod extraction;
-pub use delivery_status::{DeliveryObserver, DeliveryStatus};
+pub use delivery_status::{DeliveryObserver, DeliveryStatus, LatestOtp};
 #[cfg(any(test, feature = "test-support"))]
 pub use extraction::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
 

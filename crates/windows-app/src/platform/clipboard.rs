@@ -22,8 +22,14 @@ pub(crate) enum ClipboardWrite {
     Blocked,
 }
 
-pub(crate) fn write_unicode_clipboard(owner: HWND, text: &str, epoch: u64) -> ClipboardWrite {
+pub(crate) fn write_unicode_clipboard(
+    owner: HWND,
+    text: &str,
+    epoch: u64,
+    is_current: impl Fn() -> bool,
+) -> ClipboardWrite {
     let text = zeroize::Zeroizing::new(super::wide(text));
+    let allowed = || super::unlocked_epoch() == Some(epoch) && is_current();
     // SAFETY: transfer the movable allocation to Windows only if SetClipboardData succeeds.
     unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()));
@@ -42,20 +48,23 @@ pub(crate) fn write_unicode_clipboard(owner: HWND, text: &str, epoch: u64) -> Cl
         }
         ptr::copy_nonoverlapping(text.as_ptr(), data, text.len());
         GlobalUnlock(handle);
-        if super::unlocked_epoch() != Some(epoch) {
-            CloseClipboard();
-            GlobalFree(handle);
-            return ClipboardWrite::Blocked;
-        }
-        let written =
-            EmptyClipboard() != 0 && !SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null();
-        CloseClipboard();
-        if written {
-            ClipboardWrite::Written
-        } else {
-            GlobalFree(handle);
+        // EmptyClipboard can run the previous owner's window procedure before returning.
+        let outcome = if !allowed() {
+            ClipboardWrite::Blocked
+        } else if EmptyClipboard() == 0 {
             ClipboardWrite::Failed
+        } else if !allowed() {
+            ClipboardWrite::Blocked
+        } else if SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null() {
+            ClipboardWrite::Failed
+        } else {
+            ClipboardWrite::Written
+        };
+        CloseClipboard();
+        if !matches!(outcome, ClipboardWrite::Written) {
+            GlobalFree(handle);
         }
+        outcome
     }
 }
 
@@ -144,3 +153,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ownership_tests;

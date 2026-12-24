@@ -48,6 +48,11 @@ fn tray_shortcut_copies_with_another_process_focused() {
         Ok("foreground") => return foreground_app(),
         _ => {}
     }
+    verify_shortcut(true);
+    verify_shortcut(false);
+}
+
+fn verify_shortcut(revoke_before_exit: bool) {
     // SAFETY: use physical coordinates for the test windows.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let fixture = Fixture::new();
@@ -69,14 +74,21 @@ fn tray_shortcut_copies_with_another_process_focused() {
             );
             service_fixture::assert_receipt(&mut socket, "sender-1", message_id);
         }
-        revoke_requested
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap();
-        service_fixture::send_event(
-            &mut socket,
-            json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
-        );
-        service_fixture::assert_peer_left(&mut socket);
+        if revoke_before_exit {
+            revoke_requested
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap();
+            service_fixture::send_event(
+                &mut socket,
+                json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
+            );
+            service_fixture::assert_peer_left(&mut socket);
+        } else {
+            // Keep the connection open until the Receiver exits with its code still cached.
+            revoke_requested
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap();
+        }
     });
     let mut receiver = child("receiver", Some((fixture.path(), &origin)));
     let tray = wait_for_window(receiver.0.id(), |window| {
@@ -129,13 +141,25 @@ fn tray_shortcut_copies_with_another_process_focused() {
     assert_eq!(keyboard::foreground(), foreground);
     assert!(!has_visible_window(receiver.0.id()));
 
-    revoke.send(()).unwrap();
-    server.join().unwrap();
-    keyboard::press(foreground, &[VK_CONTROL, VK_MENU, KEY.into()]);
-    wait_for_dispatch(&fixture, "None");
+    // SAFETY: Query the sequence without opening or modifying the clipboard.
+    let copied_sequence = unsafe { GetClipboardSequenceNumber() };
+    if revoke_before_exit {
+        revoke.send(()).unwrap();
+        server.join().unwrap();
+        keyboard::press(foreground, &[VK_CONTROL, VK_MENU, KEY.into()]);
+        wait_for_dispatch(&fixture, "None");
+        assert_eq!(clipboard_text().as_deref(), Some("482913"));
+        // SAFETY: Revocation must leave the existing clipboard entry alone.
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, copied_sequence);
+        super::settings_ai::exit_from_tray(&mut receiver);
+    } else {
+        super::settings_ai::exit_from_tray(&mut receiver);
+        revoke.send(()).unwrap();
+        server.join().unwrap();
+    }
     assert_eq!(clipboard_text().as_deref(), Some("482913"));
-    super::settings_ai::exit_from_tray(&mut receiver);
-    assert_eq!(clipboard_text().as_deref(), Some("482913"));
+    // SAFETY: Exit must leave the existing clipboard entry alone.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, copied_sequence);
 }
 
 fn signal_session(tray: HWND, event: u32) {

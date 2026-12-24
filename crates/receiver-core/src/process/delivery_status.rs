@@ -1,8 +1,9 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use zeroize::Zeroizing;
 
 use super::{Commands, Core, Event, State};
 use crate::delivery::Inbox;
-use zeroize::Zeroizing;
 
 pub struct DeliveryObserver {
     commands: Arc<Commands>,
@@ -53,11 +54,38 @@ impl DeliveryObserver {
     }
 }
 
+pub struct LatestOtp {
+    inbox: Weak<Mutex<Inbox>>,
+    order: u64,
+    code: Zeroizing<String>,
+}
+
+impl LatestOtp {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.inbox.upgrade().is_some_and(|inbox| {
+            inbox.lock().is_ok_and(|inbox| {
+                inbox
+                    .latest_with_order()
+                    .is_some_and(|(_, order)| order == self.order)
+            })
+        })
+    }
+}
+
 impl Core {
-    pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
-        let state = self.commands.state.lock().ok()?;
-        let inbox = state.delivery_inbox.as_ref()?.lock().ok()?;
-        Some(Zeroizing::new(inbox.latest()?.to_owned()))
+    pub fn latest_otp(&self) -> Option<LatestOtp> {
+        let inbox = self.commands.state.lock().ok()?.delivery_inbox.clone()?;
+        let current = inbox.lock().ok()?;
+        let (code, order) = current.latest_with_order()?;
+        Some(LatestOtp {
+            inbox: Arc::downgrade(&inbox),
+            order,
+            code: Zeroizing::new(code.to_owned()),
+        })
     }
 }
 

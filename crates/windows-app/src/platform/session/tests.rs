@@ -46,7 +46,7 @@ fn pending_copy_cannot_write_after_a_lock_and_unlock() {
     signal_tray(window, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
     assert!(platform::unlocked_epoch().is_some());
     assert!(matches!(
-        super::super::clipboard::write_unicode_clipboard(window, "123456", pending_copy),
+        super::super::clipboard::write_unicode_clipboard(window, "123456", pending_copy, || true),
         super::super::clipboard::ClipboardWrite::Blocked
     ));
     // SAFETY: the sequence is unchanged when a pending copy is discarded.

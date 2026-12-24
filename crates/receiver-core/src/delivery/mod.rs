@@ -234,6 +234,10 @@ impl Inbox {
         self.latest.as_ref().map(|(_, otp)| otp.as_str())
     }
 
+    pub(crate) fn latest_with_order(&self) -> Option<(&str, u64)> {
+        Some((self.latest()?, self.latest_order?.1))
+    }
+
     pub fn accepts(&self, pairing_id: &str) -> bool {
         !self.revoked && !self.removed.contains(pairing_id)
     }
