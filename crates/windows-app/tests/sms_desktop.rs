@@ -1,11 +1,6 @@
 #![cfg(windows)]
 
-use std::{
-    ptr,
-    sync::{Mutex, mpsc},
-    thread,
-    time::Duration,
-};
+use std::{ptr, sync::Mutex, thread, time::Duration};
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -35,7 +30,10 @@ use windows_app::{SmsWindow, select_backend, set_animation_preference_override, 
 
 #[path = "support/sms.rs"]
 mod sms;
-use sms::{Sample, capture, check_body_only_scroll, check_popup, click, samples};
+use sms::{
+    Sample, capture, check_body_only_scroll, check_popup, click, dismiss_with_clipboard_busy,
+    samples,
+};
 
 const SENDER_NAME: &str = "我的设备";
 static CLIPBOARD: Mutex<()> = Mutex::new(());
@@ -279,26 +277,6 @@ async fn check_shell_behavior(window: &slint::Window) {
     let required = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
     assert_eq!(style & required, required);
     assert_ne!(hwnd, foreground);
-}
-
-fn dismiss_with_clipboard_busy(window: &slint::Window) {
-    let (ready, locked) = mpsc::channel();
-    let (release, finished) = mpsc::channel();
-    let owner = thread::spawn(move || {
-        // SAFETY: this thread opens and closes the clipboard without changing its contents.
-        unsafe {
-            let opened = OpenClipboard(ptr::null_mut()) != 0;
-            ready.send(opened).unwrap();
-            if opened {
-                let _ = finished.recv();
-                CloseClipboard();
-            }
-        }
-    });
-    assert!(locked.recv().unwrap());
-    click(window, LogicalPosition::new(318.0, 60.0));
-    release.send(()).unwrap();
-    owner.join().unwrap();
 }
 
 async fn check_copy(inbox: &mut Inbox, sms: &str, long_code: &str) {

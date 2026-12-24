@@ -9,6 +9,8 @@ use super::*;
 use gallery::{Sample, samples};
 
 #[cfg(debug_assertions)]
+mod concurrent;
+#[cfg(debug_assertions)]
 mod extraction;
 #[cfg(debug_assertions)]
 mod extraction_lifetime;
@@ -209,6 +211,14 @@ async fn check_work_area_change(samples: &[Sample], original: WorkArea, tray: HW
     let middle = show(&samples[2]).await;
     let newest = show(&samples[3]).await;
     advance(220);
+    assert_eq!(
+        bounds(&leaving).right,
+        original.edges[2] - original.margin()
+    );
+    assert_eq!(
+        bounds(&leaving).bottom,
+        original.edges[3] - original.margin()
+    );
     leaving.invoke_dismiss();
     advance(SAMPLE_TIME);
     let was_leaving = bounds(&leaving);
@@ -236,6 +246,7 @@ async fn check_work_area_change(samples: &[Sample], original: WorkArea, tray: HW
         assert_exit(&oldest, oldest_before, area.margin());
         advance(115);
         assert!(!oldest.window().is_visible() && !leaving.window().is_visible());
+        assert!(oldest.get_sms().is_empty() && oldest.get_otp().is_empty());
         capture("work-area-change", 180);
     } else {
         assert!(!leaving.window().is_visible());

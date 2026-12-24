@@ -43,6 +43,9 @@ pub(super) async fn check(samples: &[Sample], animate: bool) {
         assert!(!bottom.window.window().is_visible());
         capture("bottom-timeout-reduced-motion", 0);
     }
+    assert!(bottom.window.get_sms().is_empty());
+    assert!(bottom.window.get_otp().is_empty());
+    assert!(bottom.window.get_sender_name().is_empty());
     assert!(top.active() && middle.active());
     assert_eq!(bounds(&middle.window).bottom, area.edges[3] - area.margin());
     middle.assert_expiry(5).await;

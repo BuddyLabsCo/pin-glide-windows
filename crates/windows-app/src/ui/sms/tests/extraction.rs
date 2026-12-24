@@ -8,17 +8,13 @@ use receiver_core::{
     Command,
     delivery::{ExtractionState, Inbox, PopupClose, PopupSource, PopupUpdate},
 };
-use slint::{ComponentHandle, LogicalPosition};
-use windows_sys::Win32::{
-    Foundation::HWND,
-    System::DataExchange::{GetClipboardSequenceNumber, GetOpenClipboardWindow},
-};
+use slint::ComponentHandle;
 
 use super::original::{queue, window};
-use super::{Duration, Instant, gallery, platform, popup_count, until};
+use super::{Duration, Instant, SmsWindow, WorkArea, gallery, platform, popup_count, until};
 use crate::application;
 
-fn update(source: &PopupSource, state: ExtractionState) -> std::io::Result<()> {
+pub(super) fn update(source: &PopupSource, state: ExtractionState) -> std::io::Result<()> {
     application::current_core()
         .unwrap()
         .commands
@@ -69,22 +65,7 @@ pub(super) async fn check_live_extraction(
         .iter()
         .find(|sample| sample.key == "sms-long")
         .unwrap();
-    check_live_scroll(inbox, long).await;
-
-    settings.invoke_apply_popup_duration("1".into());
-    let (id, source) = queue(inbox, "我的设备", &sample.sms);
-    until(Duration::from_secs(2), || popup_count() == 1).await;
-    let start = Instant::now();
-    let popup = window(id);
-    update(&source, ExtractionState::Pending).unwrap();
-    super::pause(500).await;
-    update(&source, ExtractionState::Finished(Some(sample.otp.clone()))).unwrap();
-    application::dispatch();
-    until(Duration::from_millis(850), || source.closed().is_some()).await;
-    assert_eq!(source.closed(), Some(PopupClose::Expired));
-    assert!(start.elapsed() < Duration::from_millis(1350));
-    assert!(!popup.window().is_visible());
-    settings.invoke_apply_popup_duration("5".into());
+    check_live_scroll(inbox, settings, long, sample).await;
     check_reveal_motion(inbox, sample).await;
     check_overlapping_reveal(inbox, sample).await;
 }
@@ -111,7 +92,9 @@ async fn check_racing_result(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::Sample
     other_popup.invoke_dismiss();
 }
 
-fn controlled_result(source: PopupSource) -> (mpsc::Sender<String>, Rc<Cell<Option<PopupClose>>>) {
+pub(super) fn controlled_result(
+    source: PopupSource,
+) -> (mpsc::Sender<String>, Rc<Cell<Option<PopupClose>>>) {
     let (complete, result) = mpsc::channel();
     let canceled = Rc::new(Cell::new(None));
     let observed = canceled.clone();
@@ -169,13 +152,66 @@ async fn check_owned_cancellation(inbox: &Arc<Mutex<Inbox>>) {
     window(second).invoke_dismiss();
 }
 
-async fn check_live_scroll(inbox: &Arc<Mutex<Inbox>>, long: &gallery::Sample) {
+async fn check_live_scroll(
+    inbox: &Arc<Mutex<Inbox>>,
+    settings: &crate::SettingsWindow,
+    long: &gallery::Sample,
+    short: &gallery::Sample,
+) {
+    settings.invoke_apply_popup_duration("2".into());
+    let first_display = Instant::now();
     let (id, source) = queue(inbox, "我的设备", &long.sms);
     until(Duration::from_secs(2), || popup_count() == 1).await;
     let popup = window(id);
-    update(&source, ExtractionState::Pending).unwrap();
+    let scale = popup.window().scale_factor();
+    let area = super::fixture_area(600.0, scale);
+    super::WORK_AREA.set(Some(area));
+    settings.invoke_apply_popup_duration("3".into());
+    let second_display = Instant::now();
+    let (upper_id, upper_source) = queue(inbox, "备用设备", &short.sms);
+    until(Duration::from_secs(2), || popup_count() == 2).await;
+    let upper = window(upper_id);
+    settings.invoke_apply_popup_duration("5".into());
+    let other_code = "038271";
+    check_scroll_through_results(
+        (&popup, &source, &long.otp),
+        (&upper, &upper_source, other_code),
+        area,
+    )
+    .await;
+    assert_eq!(popup.get_otp(), long.otp);
+    assert_eq!(upper.get_otp(), other_code);
+    super::assert_anchored(&popup, &upper, area);
+    assert_expired(&source, &popup, first_display, 2).await;
+    assert_eq!(upper_source.closed(), None);
+    assert_eq!(upper.get_otp(), other_code);
+    assert_eq!(super::bounds(&upper).bottom, area.edges[3] - area.margin());
+    assert_expired(&upper_source, &upper, second_display, 3).await;
+    super::WORK_AREA.set(None);
+}
+
+async fn assert_expired(source: &PopupSource, popup: &SmsWindow, displayed: Instant, seconds: u64) {
+    let limit = Duration::from_millis(seconds * 1000 + 400);
+    until(limit.saturating_sub(displayed.elapsed()), || {
+        source.closed().is_some()
+    })
+    .await;
+    assert_eq!(source.closed(), Some(PopupClose::Expired));
+    assert!((Duration::from_secs(seconds)..limit).contains(&displayed.elapsed()));
+    assert!(!popup.window().is_visible());
+    assert!(popup.get_sms().is_empty() && popup.get_otp().is_empty());
+}
+
+async fn check_scroll_through_results(
+    (popup, source, code): (&SmsWindow, &PopupSource, &str),
+    (upper, upper_source, other_code): (&SmsWindow, &PopupSource, &str),
+    area: WorkArea,
+) {
+    update(source, ExtractionState::Pending).unwrap();
+    update(upper_source, ExtractionState::Pending).unwrap();
     application::dispatch();
-    let bounds = super::bounds(&popup);
+    let bounds = super::bounds(popup);
+    let upper_before = super::bounds(upper);
     let initial = popup.window().take_snapshot().unwrap();
     popup
         .window()
@@ -185,14 +221,28 @@ async fn check_live_scroll(inbox: &Arc<Mutex<Inbox>>, long: &gallery::Sample) {
             delta_y: -160.0,
         });
     let before = popup.window().take_snapshot().unwrap();
-    let scale = popup.window().scale_factor();
+    let scale = area.scale;
     let pixel = |n: f32| (n * scale).round() as usize;
     let width = before.width() as usize;
     assert!(
         gallery::text_region_changed(&initial, &before, scale, pixel(50.0)..pixel(140.0)),
         "pending SMS did not scroll"
     );
-    update(&source, ExtractionState::Finished(Some(long.otp.clone()))).unwrap();
+    super::pause(750).await;
+    update(
+        upper_source,
+        ExtractionState::Finished(Some(other_code.into())),
+    )
+    .unwrap();
+    application::dispatch();
+    until(Duration::from_secs(2), || {
+        super::bounds(upper).top < upper_before.top
+    })
+    .await;
+    assert!(popup.get_extracting());
+    assert_eq!(super::bounds(popup).top, bounds.top);
+    super::assert_anchored(popup, upper, area);
+    update(source, ExtractionState::Finished(Some(code.into()))).unwrap();
     application::dispatch();
     let after = popup.window().take_snapshot().unwrap();
     let before_row = pixel(50.0) * width;
@@ -202,7 +252,7 @@ async fn check_live_scroll(inbox: &Arc<Mutex<Inbox>>, long: &gallery::Sample) {
         before.as_slice()[before_row..before_row + comparison],
         after.as_slice()[after_row..after_row + comparison]
     );
-    assert_eq!(super::extent(super::bounds(&popup)), super::extent(bounds));
+    assert_eq!(super::extent(super::bounds(popup)), super::extent(bounds));
     popup
         .window()
         .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
@@ -212,7 +262,6 @@ async fn check_live_scroll(inbox: &Arc<Mutex<Inbox>>, long: &gallery::Sample) {
         });
     gallery::check_popup(popup.window(), "sms-long", 240);
     gallery::check_body_only_scroll(popup.window(), 94.0, "sms-long-body-scrolled");
-    popup.invoke_dismiss();
 }
 
 pub(super) async fn check_live_one_line(
@@ -405,74 +454,4 @@ async fn check_overflowing_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::S
     upper.invoke_dismiss();
     super::TIME.set(None);
     super::WORK_AREA.set(None);
-}
-
-pub(super) async fn check_live_copy(inbox: &Arc<Mutex<Inbox>>, tray: HWND) {
-    let samples = gallery::samples();
-    let long = samples
-        .iter()
-        .find(|sample| sample.key == "sms-long-code")
-        .unwrap();
-    let (id, source) = queue(inbox, "我的设备", &long.sms);
-    let (other_id, other) = queue(inbox, "Phone", "Other SMS");
-    until(Duration::from_secs(2), || popup_count() == 2).await;
-    let popup = window(id);
-    update(&source, ExtractionState::Finished(Some(long.otp.clone()))).unwrap();
-    update(&other, ExtractionState::Finished(Some("AB07".into()))).unwrap();
-    application::dispatch();
-    until(Duration::from_secs(2), || {
-        popup
-            .window()
-            .size()
-            .to_logical(popup.window().scale_factor())
-            .height
-            >= 175.0
-    })
-    .await;
-    gallery::check_popup(popup.window(), "sms-long-code", 176);
-    // SAFETY: querying the sequence number does not modify the clipboard.
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    gallery::click(popup.window(), LogicalPosition::new(318.0, 60.0));
-    // SAFETY: same read-only query after the click.
-    assert_ne!(unsafe { GetClipboardSequenceNumber() }, sequence);
-    assert_eq!(
-        platform::read_unicode_clipboard().unwrap().as_deref(),
-        Some(long.otp.as_str())
-    );
-    assert_eq!(source.closed(), Some(PopupClose::Dismissed));
-    assert!(!popup.window().is_visible() && popup.get_otp().is_empty());
-    let survivor = window(other_id);
-    assert!(survivor.window().is_visible());
-    let (opened, ready) = std::sync::mpsc::channel();
-    let busy_owner = tray as usize;
-    // SAFETY: this only queries the current clipboard sequence.
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    std::thread::scope(|scope| {
-        let (release, released) = std::sync::mpsc::channel();
-        scope.spawn(move || {
-            use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
-            // SAFETY: the fixture owns the live tray HWND throughout this scope.
-            unsafe {
-                let busy = OpenClipboard(busy_owner as HWND) != 0;
-                opened.send(busy).unwrap();
-                if busy {
-                    let _ = released.recv();
-                    CloseClipboard();
-                }
-            }
-        });
-        assert!(ready.recv().unwrap());
-        // SAFETY: these read-only queries verify the tray still holds the clipboard.
-        assert_eq!(unsafe { GetOpenClipboardWindow() }, tray);
-        gallery::click(survivor.window(), LogicalPosition::new(318.0, 60.0));
-        assert_eq!(other.closed(), Some(PopupClose::Dismissed));
-        // SAFETY: the sequence query is read-only while the tray holds the clipboard.
-        assert_eq!(unsafe { GetClipboardSequenceNumber() }, sequence);
-        release.send(()).unwrap();
-    });
-    assert!(!survivor.window().is_visible());
-    assert_eq!(
-        platform::read_unicode_clipboard().unwrap().as_deref(),
-        Some(long.otp.as_str())
-    );
 }
