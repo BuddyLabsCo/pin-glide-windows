@@ -10,7 +10,7 @@ use std::{
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
-use time::{OffsetDateTime, ext::SystemTimeExt, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
@@ -35,7 +35,7 @@ impl Arrival {
 #[derive(Clone)]
 pub struct Original {
     pub arrival: Arrival,
-    pub source_time: SystemTime,
+    pub source_time: OffsetDateTime,
     pub pairing_id: String,
     pub body: String,
 }
@@ -181,7 +181,7 @@ pub enum ReceiveError {
 #[derive(Default)]
 pub struct Inbox {
     latest: Option<(String, Zeroizing<String>)>,
-    latest_order: Option<(SystemTime, u64)>,
+    latest_order: Option<(OffsetDateTime, u64)>,
     removed: HashSet<String>,
     revoked: bool,
     authority_changes: Option<watch::Sender<()>>,
@@ -232,6 +232,10 @@ impl Inbox {
 
     pub fn latest(&self) -> Option<&str> {
         self.latest.as_ref().map(|(_, otp)| otp.as_str())
+    }
+
+    pub(crate) fn latest_with_order(&self) -> Option<(&str, u64)> {
+        Some((self.latest()?, self.latest_order?.1))
     }
 
     pub fn accepts(&self, pairing_id: &str) -> bool {
@@ -300,10 +304,7 @@ pub(crate) fn authenticate_original(
         .and_then(serde_json::Value::as_str)
         .and_then(|stamp| OffsetDateTime::parse(stamp, &Rfc3339).ok())
         .filter(|stamp| stamp.offset().is_utc())
-        .and_then(|stamp| {
-            SystemTime::UNIX_EPOCH.checked_add_signed(stamp - OffsetDateTime::UNIX_EPOCH)
-        })
-        .unwrap_or(arrival.time);
+        .unwrap_or_else(|| arrival.time.into());
     Ok(Original {
         arrival,
         source_time,

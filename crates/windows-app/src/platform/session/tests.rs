@@ -31,6 +31,28 @@ fn signal_tray(handle: HWND, message: u32, event: u32) {
     unsafe { SendMessageW(handle, message, event as usize, 0) };
 }
 
+#[test]
+#[ignore = "requires an unlocked interactive Windows desktop"]
+fn pending_copy_cannot_write_after_a_lock_and_unlock() {
+    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+
+    let tray = platform::Tray::new(&platform::wide("Pin Glide clipboard fixture")).unwrap();
+    let window = tray.window();
+    let pending_copy = platform::unlocked_epoch().unwrap();
+    // SAFETY: only read the clipboard sequence number.
+    let clipboard_sequence = unsafe { GetClipboardSequenceNumber() };
+
+    signal_tray(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+    signal_tray(window, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+    assert!(platform::unlocked_epoch().is_some());
+    assert!(matches!(
+        super::super::clipboard::write_unicode_clipboard(window, "123456", pending_copy, || true),
+        super::super::clipboard::ClipboardWrite::Blocked
+    ));
+    // SAFETY: the sequence is unchanged when a pending copy is discarded.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, clipboard_sequence);
+}
+
 fn next_original(core: &Core) -> Option<ReceivedSms> {
     std::iter::from_fn(|| core.next_event()).find_map(|event| match event {
         Event::Original(message) => Some(message),

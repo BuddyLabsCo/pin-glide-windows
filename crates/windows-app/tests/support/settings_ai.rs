@@ -266,7 +266,7 @@ fn assert_status(settings: HWND, expected: &str) {
     );
 }
 
-fn exit_from_tray(child: &mut AppProcess) {
+pub(super) fn exit_from_tray(child: &mut AppProcess) {
     let process = child.0.id();
     let tray = wait_for_window(process, |window| {
         class(window) == "BuddyLabsCo.PinGlide.Tray"

@@ -116,9 +116,7 @@ fn latest_uses_source_milliseconds_then_arrival_order_with_unusable_time_fallbac
     let early = deliver(5, 6, "0001-01-01T00:00:00Z");
     assert_eq!(
         early.source_time,
-        UNIX_EPOCH
-            .checked_sub(Duration::from_secs(62_135_596_800))
-            .unwrap_or(early.arrival.time)
+        time::OffsetDateTime::from_unix_timestamp(-62_135_596_800).unwrap()
     );
     assert_eq!(newer.source_time, UNIX_EPOCH + Duration::from_millis(3123));
     assert_eq!(fallback.source_time, fallback.arrival.time);

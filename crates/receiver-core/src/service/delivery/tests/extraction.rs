@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 
 mod built_in;
 mod custom_http;
+mod ordering;
 mod races;
 
 type Peer = WebSocketStream<DuplexStream>;

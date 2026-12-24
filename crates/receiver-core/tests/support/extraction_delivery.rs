@@ -28,15 +28,34 @@ pub fn extraction_store() -> (tempfile::TempDir, RegistrationStore) {
 }
 
 pub fn extraction_message(number: u8, body: &str, test: bool, other: bool) -> Message {
-    let (sender, pairing, key) = if other {
-        ("tablet", "other", 9)
-    } else {
-        ("sender", "pair", 7)
+    extraction_message_at(
+        number,
+        body,
+        (!test).then_some("2026-12-23T01:02:03Z"),
+        if other { Sender::Tablet } else { Sender::Phone },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub enum Sender {
+    Phone,
+    Tablet,
+}
+
+pub fn extraction_message_at(
+    number: u8,
+    body: &str,
+    received_at: Option<&str>,
+    sender: Sender,
+) -> Message {
+    let (sender, pairing, key) = match sender {
+        Sender::Phone => ("sender", "pair", 7),
+        Sender::Tablet => ("tablet", "other", 9),
     };
     let nonce = [number; 12];
     let mut plaintext = serde_json::json!({"type":"verification_message", "smsText":body});
-    if !test {
-        plaintext["receivedAt"] = serde_json::json!("2026-12-23T01:02:03Z");
+    if let Some(received_at) = received_at {
+        plaintext["receivedAt"] = serde_json::json!(received_at);
     }
     let ciphertext = Aes256Gcm::new((&[key; 32]).into())
         .encrypt(&Nonce::from(nonce), plaintext.to_string().as_bytes())

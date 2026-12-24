@@ -1,12 +1,12 @@
 use std::{
     io,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, TryLockError, mpsc},
     time::Duration,
 };
 
 use receiver_core::{
     Command, Core, DeliveryStatus, Event,
-    delivery::{Arrival, ExtractionState, Inbox, PopupClose, PopupSource, PopupUpdate},
+    delivery::{Arrival, ExtractionState, Inbox, Original, PopupClose, PopupSource, PopupUpdate},
     registration::DeliveryRejection,
 };
 #[path = "support/storage.rs"]
@@ -85,6 +85,59 @@ fn replaced_delivery_observer_cannot_publish_state() {
     active.publish(DeliveryStatus::Ready);
     assert_eq!(core.snapshot().delivery, DeliveryStatus::Credential);
     assert!(core.next_event().is_none());
+}
+
+#[test]
+fn final_otp_publication_and_cleanup_are_ordered() {
+    for revoke in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let core = Core::start(storage(&directory), true, || {}).unwrap();
+        let inbox = Arc::new(Mutex::new(Inbox::default()));
+        core.commands.begin_delivery().unwrap().attach_inbox(&inbox);
+        let arrival = Arrival::capture(None);
+        inbox.lock().unwrap().record_code(
+            &Original {
+                arrival,
+                source_time: arrival.time.into(),
+                pairing_id: "phone".into(),
+                body: String::new(),
+            },
+            "482913",
+        );
+        let copy = core.latest_otp().unwrap();
+
+        std::thread::scope(|threads| {
+            let (publishing, publication_started) = mpsc::channel();
+            let (lock_attempt, attempted) = mpsc::channel();
+            let inbox = &inbox;
+            let worker = threads.spawn(move || {
+                publication_started
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                let blocked = matches!(inbox.try_lock(), Err(TryLockError::WouldBlock));
+                lock_attempt.send(blocked).unwrap();
+                let mut inbox = inbox.lock().unwrap();
+                if revoke {
+                    inbox.revoke();
+                } else {
+                    inbox.remove_pairing("phone".into());
+                }
+            });
+
+            let published = copy.with_current(|| {
+                publishing.send(()).unwrap();
+                assert!(attempted.recv_timeout(Duration::from_secs(2)).unwrap());
+                copy.code()
+            });
+            assert_eq!(published, Some("482913"));
+            worker.join().unwrap();
+        });
+        assert!(core.latest_otp().is_none());
+        assert!(
+            copy.with_current(|| panic!("cleanup completed before publication"))
+                .is_none()
+        );
+    }
 }
 
 #[test]

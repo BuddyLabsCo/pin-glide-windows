@@ -120,13 +120,6 @@ pub(crate) fn close_sms() {
     sms::close_all();
 }
 
-pub(crate) fn latest_otp() -> Option<zeroize::Zeroizing<String>> {
-    REGISTERED.with_borrow(|operation| match operation {
-        Some(operation) => operation.latest_otp(),
-        None => pairing::latest_otp(),
-    })
-}
-
 pub(crate) fn update_delivery_status() {
     if crate::application::current_core().is_some() {
         return;

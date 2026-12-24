@@ -15,8 +15,9 @@ use windows_sys::Win32::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, VK_CONTROL, VK_MENU},
         WindowsAndMessaging::{
-            CreateWindowExW, DispatchMessageW, GetMessageW, GetWindowTextW, MSG,
-            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            CreateWindowExW, DispatchMessageW, GetMessageW, GetWindowTextW, MSG, SendMessageW,
+            WM_WTSSESSION_CHANGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WTS_SESSION_LOCK,
+            WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -47,12 +48,18 @@ fn tray_shortcut_copies_with_another_process_focused() {
         Ok("foreground") => return foreground_app(),
         _ => {}
     }
+    verify_shortcut(true);
+    verify_shortcut(false);
+}
+
+fn verify_shortcut(revoke_before_exit: bool) {
     // SAFETY: use physical coordinates for the test windows.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let fixture = Fixture::new();
     let (listener, origin) = service_fixture::listen_origin();
     seed(fixture.path());
     let (deliver, ready) = mpsc::channel();
+    let (revoke, revoke_requested) = mpsc::channel();
     let server = thread::spawn(move || {
         let mut socket = accept_delivery(accept(&acceptor(), &listener));
         ready.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -67,10 +74,19 @@ fn tray_shortcut_copies_with_another_process_focused() {
             );
             service_fixture::assert_receipt(&mut socket, "sender-1", message_id);
         }
-        socket
+        revoke_requested
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
+        if revoke_before_exit {
+            service_fixture::send_event(
+                &mut socket,
+                json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
+            );
+            service_fixture::assert_peer_left(&mut socket);
+        }
     });
-    let receiver = child("receiver", Some((fixture.path(), &origin)));
-    wait_for_window(receiver.0.id(), |window| {
+    let mut receiver = child("receiver", Some((fixture.path(), &origin)));
+    let tray = wait_for_window(receiver.0.id(), |window| {
         class(window) == "BuddyLabsCo.PinGlide.Tray"
     });
     let other = child("foreground", None);
@@ -96,6 +112,13 @@ fn tray_shortcut_copies_with_another_process_focused() {
     );
 
     keyboard::activate(foreground);
+    signal_session(tray, WTS_SESSION_LOCK);
+    keyboard::press(foreground, &[VK_CONTROL, VK_MENU, KEY.into()]);
+    wait_for_dispatch(&fixture, "None");
+    // SAFETY: a simulated session lock must leave the clipboard untouched.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, sequence);
+    signal_session(tray, WTS_SESSION_UNLOCK);
+
     let locked = Clipboard::open();
     keyboard::press(foreground, &[VK_CONTROL, VK_MENU, KEY.into()]);
     wait_for_dispatch(&fixture, "Some(Busy)");
@@ -112,8 +135,31 @@ fn tray_shortcut_copies_with_another_process_focused() {
     assert_eq!(clipboard_text().as_deref(), Some("482913"));
     assert_eq!(keyboard::foreground(), foreground);
     assert!(!has_visible_window(receiver.0.id()));
-    drop(receiver);
-    drop(server.join().unwrap());
+
+    // SAFETY: Query the sequence without opening or modifying the clipboard.
+    let copied_sequence = unsafe { GetClipboardSequenceNumber() };
+    if revoke_before_exit {
+        revoke.send(()).unwrap();
+        server.join().unwrap();
+        keyboard::press(foreground, &[VK_CONTROL, VK_MENU, KEY.into()]);
+        wait_for_dispatch(&fixture, "None");
+        assert_eq!(clipboard_text().as_deref(), Some("482913"));
+        // SAFETY: Revocation must leave the existing clipboard entry alone.
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, copied_sequence);
+        super::settings_ai::exit_from_tray(&mut receiver);
+    } else {
+        super::settings_ai::exit_from_tray(&mut receiver);
+        revoke.send(()).unwrap();
+        server.join().unwrap();
+    }
+    assert_eq!(clipboard_text().as_deref(), Some("482913"));
+    // SAFETY: Exit must leave the existing clipboard entry alone.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, copied_sequence);
+}
+
+fn signal_session(tray: HWND, event: u32) {
+    // SAFETY: the tray belongs to the live fixture process and the message contains no pointers.
+    unsafe { SendMessageW(tray, WM_WTSSESSION_CHANGE, event as usize, 0) };
 }
 
 fn wait_for_dispatch(fixture: &Fixture, expected: &str) {

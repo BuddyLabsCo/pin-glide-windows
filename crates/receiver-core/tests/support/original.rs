@@ -18,7 +18,7 @@ pub fn queue_original(
 ) -> io::Result<(u64, PopupSource)> {
     let message = Original {
         arrival,
-        source_time: arrival.time,
+        source_time: arrival.time.into(),
         pairing_id: pairing_id.into(),
         body: body.into(),
     }

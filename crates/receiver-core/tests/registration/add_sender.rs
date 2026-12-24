@@ -22,7 +22,7 @@ fn deleting_a_pairing_with_an_unreadable_key_retires_its_original_and_latest_cod
         let arrival = Arrival::capture(Some(0));
         Original {
             arrival,
-            source_time: std::time::UNIX_EPOCH,
+            source_time: time::OffsetDateTime::UNIX_EPOCH,
             pairing_id: pairing_id.into(),
             body: "Synthetic original".into(),
         }
@@ -80,7 +80,7 @@ fn only_the_current_replacement_retires_the_previous_popup_source() {
         let arrival = Arrival::capture(Some(0));
         Original {
             arrival,
-            source_time: arrival.time,
+            source_time: arrival.time.into(),
             pairing_id: pairing_id.into(),
             body: "Synthetic original".into(),
         }

@@ -1,6 +1,9 @@
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use super::{Commands, Event, State};
+use zeroize::Zeroizing;
+
+use super::{Commands, Core, Event, State};
+use crate::delivery::Inbox;
 
 pub struct DeliveryObserver {
     commands: Arc<Commands>,
@@ -32,11 +35,59 @@ impl Commands {
 }
 
 impl DeliveryObserver {
+    pub fn attach_inbox(&self, inbox: &Arc<Mutex<Inbox>>) {
+        let mut state = self.commands.state.lock().unwrap();
+        if state.delivery_generation == self.generation
+            && !*self.commands.stopping.borrow()
+            && let Some(previous) = state.delivery_inbox.replace(inbox.clone())
+            && !Arc::ptr_eq(&previous, inbox)
+        {
+            previous.lock().unwrap().revoke();
+        }
+    }
+
     pub fn publish(&self, status: DeliveryStatus) {
         let state = self.commands.state.lock().unwrap();
         if state.delivery_generation == self.generation && !*self.commands.stopping.borrow() {
             self.commands.set_delivery(state, status);
         }
+    }
+}
+
+pub struct LatestOtp {
+    inbox: Weak<Mutex<Inbox>>,
+    order: u64,
+    code: Zeroizing<String>,
+}
+
+impl LatestOtp {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.with_current(|| ()).is_some()
+    }
+
+    /// Run a final publication under the inbox lock. The callback must not reenter Core.
+    pub fn with_current<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let inbox = self.inbox.upgrade()?;
+        let inbox = inbox.lock().ok()?;
+        let (_, order) = inbox.latest_with_order()?;
+        (order == self.order).then(publish)
+    }
+}
+
+impl Core {
+    pub fn latest_otp(&self) -> Option<LatestOtp> {
+        let inbox = self.commands.state.lock().ok()?.delivery_inbox.clone()?;
+        let current = inbox.lock().ok()?;
+        let (code, order) = current.latest_with_order()?;
+        Some(LatestOtp {
+            inbox: Arc::downgrade(&inbox),
+            order,
+            code: Zeroizing::new(code.to_owned()),
+        })
     }
 }
 

@@ -17,7 +17,7 @@ pub mod storage;
 #[cfg(any(test, feature = "test-support"))]
 pub use process::{Acquisition, BuiltInInference, ExtractionProvider, Inference};
 pub use process::{
-    Command, Commands, Core, DeliveryObserver, DeliveryStatus, Event, PairingObserver,
+    Command, Commands, Core, DeliveryObserver, DeliveryStatus, Event, LatestOtp, PairingObserver,
     PairingStatus, Snapshot,
 };
 pub use settings::{CustomModel, ModelSource, SettingsSnapshot};
