@@ -52,7 +52,7 @@ fn registered_startup_reconciles_while_delivery_is_offline() {
     let host = SyntheticDisplay(&core);
     core.run(async {
         let mut worker = DeliveryWorker::default();
-        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), || None);
+        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
         let mut connections = ConnectionLoop::new(source.subscribe());
         timeout(Duration::from_secs(8), async {
             tokio::select! {
@@ -160,6 +160,7 @@ fn run_registered(
             credential.receiver_id(),
             inbox.clone(),
             OriginalTarget::Events(core.commands.clone()),
+            Some((service, &credential)),
             || None,
         );
         let host = LiveDisplay {

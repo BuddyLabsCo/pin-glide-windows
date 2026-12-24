@@ -360,6 +360,7 @@ fn stopping_core_closes_a_stalled_receipt_and_joins_pending_authentication() {
             OriginalTarget::Host(Arc::new(move |_| {
                 observed.fetch_add(1, Ordering::SeqCst);
             })),
+            None,
             || None,
         );
         let (client, peer) = tokio::io::duplex(4096);

@@ -12,6 +12,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{pairing::SessionState, registration::ReceiverCredential};
 
+pub(crate) mod built_in;
 mod confirmation;
 pub mod delivery;
 pub(crate) mod model;
@@ -37,6 +38,8 @@ mod tests;
 #[derive(Clone)]
 pub struct Service {
     config: Configuration,
+    #[cfg(test)]
+    pub(crate) model_clock: fn() -> OffsetDateTime,
 }
 
 pub struct PairingSession {
@@ -117,6 +120,8 @@ impl Service {
         let origin = origin::parse(origin).ok_or(CreateError::InvalidOrigin)?;
 
         Ok(Self {
+            #[cfg(test)]
+            model_clock: OffsetDateTime::now_utc,
             config: Configuration {
                 base_path: origin.origin().ascii_serialization(),
                 client: builder

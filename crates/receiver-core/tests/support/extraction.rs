@@ -8,6 +8,13 @@ use tokio::sync::{mpsc, oneshot};
 pub enum Call {
     Acquire(oneshot::Sender<Result<(), ()>>),
     Infer(String, oneshot::Sender<Result<Option<String>, ()>>),
+    BuiltIn {
+        original: String,
+        base_url: String,
+        model: String,
+        key: String,
+        reply: oneshot::Sender<Result<Option<String>, ()>>,
+    },
     Custom(
         String,
         CustomModel,
@@ -16,6 +23,30 @@ pub enum Call {
     ),
 }
 
+impl Call {
+    pub fn expect_built_in(
+        self,
+        body: &str,
+        configuration: (&str, &str, &str),
+    ) -> oneshot::Sender<Result<Option<String>, ()>> {
+        let Self::BuiltIn {
+            original,
+            base_url,
+            model,
+            key,
+            reply,
+        } = self
+        else {
+            panic!("expected inference with acquired Built-in credentials");
+        };
+        assert_eq!(original, body);
+        assert_eq!(
+            (base_url.as_str(), model.as_str(), key.as_str()),
+            configuration
+        );
+        reply
+    }
+}
 struct Provider(mpsc::UnboundedSender<Call>);
 
 pub fn control(core: &Core) -> mpsc::UnboundedReceiver<Call> {
@@ -40,6 +71,28 @@ impl ExtractionProvider for Provider {
                 })
             });
             Ok(inference)
+        })
+    }
+
+    fn infer_built_in<'a>(
+        &'a self,
+        base_url: &'a str,
+        model: &'a str,
+        key: &'a str,
+        original: &'a str,
+    ) -> Inference<'a> {
+        Box::pin(async move {
+            let (reply, wait) = oneshot::channel();
+            self.0
+                .send(Call::BuiltIn {
+                    original: original.into(),
+                    base_url: base_url.into(),
+                    model: model.into(),
+                    key: key.into(),
+                    reply,
+                })
+                .map_err(|_| ())?;
+            wait.await.map_err(|_| ())?
         })
     }
 

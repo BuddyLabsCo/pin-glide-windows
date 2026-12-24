@@ -353,7 +353,7 @@ fn a_live_connection_without_usable_pairings_never_publishes_ready() {
             let host = SyntheticDisplay(&core);
             let socket = connections.open(false, || credential.connect(&service), |status| host.delivery_status(status)).await.unwrap();
             let mut worker = DeliveryWorker::default();
-            let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), || None);
+            let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
             timeout(Duration::from_secs(5), async {
                 tokio::select! {
                     () = connections.receive(socket, &host, queue, || credential.connect(&service)) => panic!("not-ready fixture disconnected"),
@@ -433,7 +433,7 @@ fn local_encrypted_fixture_reaches_the_targeted_core_event_after_receipt() {
         let connection = connections.open(false, || credential.connect(&service), |status| host.delivery_status(status)).await.unwrap();
         core.registration().rename_sender("fixture-pairing", &SENDER.encode_utf16().collect::<Vec<_>>()).unwrap();
         let mut worker = DeliveryWorker::default();
-        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), || None);
+        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
         send.send(()).unwrap();
         timeout(Duration::from_secs(5), async {
             tokio::select! {

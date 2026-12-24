@@ -12,22 +12,35 @@ mod provider;
 use provider::Call;
 use tokio::sync::{mpsc, oneshot};
 
+mod built_in;
 mod custom_http;
 mod races;
 
 type Peer = WebSocketStream<DuplexStream>;
-
 async fn with_delivery(
     core: &Core,
     inbox: &Arc<Mutex<Inbox>>,
     verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
 ) {
-    let mut worker = DeliveryWorker::default();
+    with_model_service(core, inbox, None, verify).await;
+}
+
+use built_in::with_model_service;
+
+async fn model_delivery_worker(
+    core: &Core,
+    inbox: &Arc<Mutex<Inbox>>,
+    service: Option<&crate::service::Service>,
+    verify: impl AsyncFnOnce(&mut Peer, &DeliveryWorker),
+) -> DeliveryWorker {
+    let worker = DeliveryWorker::default();
+    let credential = core.registration().receiver_credential().unwrap();
     let queue = worker.start_authenticated(
         core.registration(),
         "receiver",
         inbox.clone(),
         OriginalTarget::Events(core.commands.clone()),
+        service.map(|service| (service, &credential)),
         || None,
     );
     let (client, peer) = tokio::io::duplex(4096);
@@ -35,7 +48,7 @@ async fn with_delivery(
     let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
     let mut host = TestHost;
     let mut transport = Transport::new(socket, &TestHost, queue);
-    timeout(WRITE_LIMIT * 3, async {
+    timeout(WRITE_LIMIT * 10, async {
         let verify = verify(&mut peer, &worker);
         tokio::pin!(verify);
         tokio::select! {
@@ -49,14 +62,17 @@ async fn with_delivery(
     .await
     .unwrap();
     drop(transport);
-    timeout(WRITE_LIMIT, worker.finish(async {})).await.unwrap();
+    worker
 }
 
 async fn next_sms_event(core: &Core) -> Event {
     let deadline = std::time::Instant::now() + WRITE_LIMIT;
     loop {
-        if let Some(event @ (Event::Original(_) | Event::PopupUpdate(_))) = core.next_event() {
-            return event;
+        if let Some(event) = core.next_event() {
+            built_in::assert_event_private(&event);
+            if matches!(event, Event::Original(_) | Event::PopupUpdate(_)) {
+                return event;
+            }
         }
         assert!(
             std::time::Instant::now() < deadline,

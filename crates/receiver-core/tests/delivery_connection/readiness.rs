@@ -92,6 +92,7 @@ fn a_failed_resume_read_recovers_on_the_same_socket() {
             "fixture-receiver",
             Default::default(),
             OriginalTarget::Events(core.commands.clone()),
+            Some((&service, &credential)),
             || None,
         );
         timeout(Duration::from_secs(5), async {
@@ -181,7 +182,7 @@ fn core_observes_connection_changes_without_usable_pairings() {
         let host = ObservedDisplay { core: &core, statuses };
         let connection = connections.open(false, || credential.connect(&service), |status| host.delivery_status(status)).await.unwrap();
         let mut worker = DeliveryWorker::default();
-        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), || None);
+        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
         timeout(Duration::from_secs(8), async {
             tokio::select! {
                 () = connections.receive(connection, &host, queue, || credential.connect(&service)) => panic!("fixture disconnected"),
@@ -259,7 +260,7 @@ fn reconnect_and_resume_revalidate_key_availability_and_authentication_recovers_
             let connection = connections.open(false, || credential.connect(&service), |status| host.delivery_status(status)).await.unwrap();
             let mut worker = DeliveryWorker::default();
             let inbox = Arc::new(Mutex::new(Inbox::default()));
-            let queue = worker.start_authenticated(core.registration(), "fixture-receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), || None);
+            let queue = worker.start_authenticated(core.registration(), "fixture-receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
             timeout(Duration::from_secs(15), async {
                 tokio::select! {
                     () = connections.receive(connection, &host, queue, || credential.connect(&service)) => panic!("fixture disconnected"),
@@ -336,7 +337,7 @@ fn completing_a_different_receiver_does_not_make_the_old_socket_ready() {
         let host = ObservedDisplay { core: &core, statuses };
         let connection = connections.open(false, || credential.connect(&service), |status| host.delivery_status(status)).await.unwrap();
         let mut worker = DeliveryWorker::default();
-        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), || None);
+        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
         timeout(Duration::from_secs(8), async {
             tokio::select! {
                 () = connections.receive(connection, &host, queue, || credential.connect(&service)) => panic!("old socket disconnected"),

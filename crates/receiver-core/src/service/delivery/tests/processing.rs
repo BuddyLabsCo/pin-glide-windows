@@ -22,7 +22,7 @@ async fn ordered_worker_releases_held_deliveries_before_later_arrivals_for_that_
     let queue = worker.start_ordered(
         &store,
         "receiver",
-        None,
+        (None, None),
         move |queued, _, envelope, _, _| {
             send.send((queued.arrival().order, envelope.pairing_id.to_owned()))
                 .unwrap();
@@ -89,10 +89,15 @@ async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held
     let mut worker = DeliveryWorker::default();
     let inbox = Arc::new(Mutex::new(Default::default()));
     let (send, mut observed) = tokio::sync::mpsc::unbounded_channel();
-    let queue = worker.start_ordered(&store, "receiver", None, move |_, _, envelope, _, _| {
-        send.send(envelope.pairing_id.to_owned()).unwrap();
-        Ok(())
-    });
+    let queue = worker.start_ordered(
+        &store,
+        "receiver",
+        (None, None),
+        move |_, _, envelope, _, _| {
+            send.send(envelope.pairing_id.to_owned()).unwrap();
+            Ok(())
+        },
+    );
     let host = ControlHost {
         core: &core,
         worker: &worker,
@@ -314,7 +319,7 @@ fn removal_answers_ping_while_authentication_is_delayed_and_discards_the_origina
     let inbox = Arc::new(Mutex::new(crate::delivery::Inbox::default()));
     core.run(async {
         let senders = core.registration().watch_pairing_senders("receiver", &inbox).unwrap();
-        let queue = worker.start_authenticated(core.registration(), "receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), || None);
+        let queue = worker.start_authenticated(core.registration(), "receiver", inbox.clone(), OriginalTarget::Events(core.commands.clone()), None, || None);
         let (client, peer) = tokio::io::duplex(4096);
         let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;

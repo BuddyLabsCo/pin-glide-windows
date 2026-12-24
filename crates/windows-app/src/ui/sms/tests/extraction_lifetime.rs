@@ -1,4 +1,5 @@
 use std::{
+    io::BufReader,
     path::Path,
     sync::{Arc, mpsc},
 };
@@ -16,11 +17,27 @@ use crate::{
     service::{PairingOperation, PairingStart, Service},
 };
 
+#[path = "../../../../../receiver-core/tests/support/model_credentials.rs"]
+mod model_credentials;
 #[path = "../../../../../receiver-core/tests/support/extraction.rs"]
+#[expect(
+    dead_code,
+    reason = "only transport-backed acquisition is used in the desktop tests"
+)]
 mod provider;
+use fixture::socket;
 use provider::Call;
 
-fn with_desktop_delivery(verify: impl FnOnce(&Path, Service, mpsc::Sender<&'static str>)) {
+fn with_desktop_delivery(
+    hold_response: bool,
+    verify: impl FnOnce(
+        &Path,
+        Service,
+        mpsc::Sender<&'static str>,
+        oneshot::Receiver<()>,
+        oneshot::Receiver<()>,
+    ),
+) {
     fixture::run_isolated(
         |command| command.arg("--ignored").status().unwrap(),
         |directory| {
@@ -31,13 +48,18 @@ fn with_desktop_delivery(verify: impl FnOnce(&Path, Service, mpsc::Sender<&'stat
             platform::set_animation_preference_override(Some(false));
             registration_fixture::register(directory, "Phone");
             let (listener, service) = fixture::listen();
+            let model_listener = listener.try_clone().unwrap();
             let (send, bodies) = mpsc::channel();
+            let (connected, delivery_connected) = mpsc::channel();
+            let (requested, request) = oneshot::channel();
+            let (closed, disconnected) = oneshot::channel();
             let peer = std::thread::spawn(move || {
                 let mut socket = fixture::accept_delivery(fixture::accept_with_timeout(
                     &fixture::acceptor(),
                     &listener,
                     Duration::from_secs(10),
                 ));
+                connected.send(()).unwrap();
                 for number in 1.. {
                     let body = match bodies.recv_timeout(Duration::from_secs(5)) {
                         Ok(body) => body,
@@ -56,8 +78,28 @@ fn with_desktop_delivery(verify: impl FnOnce(&Path, Service, mpsc::Sender<&'stat
                     fixture::assert_receipt(&mut socket, "sender-1", &id);
                 }
             });
-            verify(directory, service, send);
+            let model_peer = std::thread::spawn(move || {
+                delivery_connected
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                let mut stream =
+                    BufReader::new(fixture::accept(&fixture::acceptor(), &model_listener));
+                model_credentials::assert_request(&mut stream, fixture::RECEIVER_TOKEN);
+                if hold_response {
+                    requested.send(()).unwrap();
+                    model_credentials::assert_disconnected(&mut stream);
+                    closed.send(()).unwrap();
+                } else {
+                    model_credentials::respond(
+                        stream.get_mut(),
+                        "200 OK",
+                        &model_credentials::bundle("2099-01-01T00:00:00Z"),
+                    );
+                }
+            });
+            verify(directory, service, send, request, disconnected);
             peer.join().unwrap();
+            model_peer.join().unwrap();
         },
     );
 }
@@ -65,7 +107,7 @@ fn with_desktop_delivery(verify: impl FnOnce(&Path, Service, mpsc::Sender<&'stat
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn authenticated_extraction_follows_the_live_popup_lifetime() {
-    with_desktop_delivery(|_, service, send| {
+    with_desktop_delivery(false, |_, service, send, _, _| {
         let _process = application::Process::start(Some(service)).unwrap();
         let core = application::current_core().unwrap();
         core.set_extraction_enabled(true).unwrap();
@@ -161,82 +203,83 @@ async fn check_growth_cancellation(
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
 fn disabling_extraction_invalidates_progress_buffered_before_display() {
-    with_desktop_delivery(|directory, service, send| {
-        // Drain Core events explicitly to withhold the cancellation completion until display.
-        let core = Arc::new(
-            Core::start(
-                crate::storage::platform_storage(directory.into()),
-                true,
-                || {},
-            )
-            .unwrap(),
-        );
-        core.set_extraction_enabled(true).unwrap();
-        let mut calls = provider::control(&core);
-        let operation = PairingOperation::start_on(
-            &core,
-            platform::popup_epoch,
-            move || Some(service),
-            PairingStart::Registered,
-        );
-        slint::spawn_local(async move {
-            let text = "Buffered AB07";
-            send.send(text).unwrap();
-            let Call::Acquire(request) = expect_call(&mut calls, "acquisition").await else {
-                panic!("expected acquisition");
-            };
-            let mut events = std::iter::from_fn(|| core.next_event())
-                .filter(|event| matches!(event, Event::Original(_) | Event::PopupUpdate(_)));
-            let Some(Event::Original(original)) = events.next() else {
-                panic!("expected original");
-            };
-            let order = original.source.order();
-            let Some(Event::PopupUpdate(pending)) = events.next() else {
-                panic!("expected extraction progress");
-            };
-            assert!(matches!(pending.state, ExtractionState::Pending));
-            super::super::show_original(original);
-            super::super::show_update(pending);
-            assert!(
-                STACK
-                    .with_borrow(|stack| stack.displaying.get(&order).is_some_and(Option::is_some))
+    with_desktop_delivery(
+        true,
+        |directory, service, send, mut request, mut disconnected| {
+            // Drain Core events explicitly to withhold the cancellation completion until display.
+            let core = Arc::new(
+                Core::start(
+                    crate::storage::platform_storage(directory.into()),
+                    true,
+                    || {},
+                )
+                .unwrap(),
             );
-
-            core.set_extraction_enabled(false).unwrap();
             core.set_extraction_enabled(true).unwrap();
-            until(Duration::from_secs(2), || {
-                STACK.with_borrow(|stack| stack.visible.contains_key(&order))
-            })
-            .await;
-            let popup = super::original::window(order);
-            assert!(popup.window().is_visible());
-            assert_eq!(popup.get_sms(), text);
-            assert!(
-                !popup.get_extracting(),
-                "stale extraction progress reached the first visible state"
+            let mut calls = provider::control(&core);
+            let operation = PairingOperation::start_on(
+                &core,
+                platform::popup_epoch,
+                move || Some(service),
+                PairingStart::Registered,
             );
-            assert!(popup.get_otp().is_empty());
+            slint::spawn_local(async move {
+                let text = "Buffered AB07";
+                send.send(text).unwrap();
+                wait_for_peer(&mut request).await;
+                let mut events = std::iter::from_fn(|| core.next_event())
+                    .filter(|event| matches!(event, Event::Original(_) | Event::PopupUpdate(_)));
+                let Some(Event::Original(original)) = events.next() else {
+                    panic!("expected original");
+                };
+                let order = original.source.order();
+                let Some(Event::PopupUpdate(pending)) = events.next() else {
+                    panic!("expected extraction progress");
+                };
+                assert!(matches!(pending.state, ExtractionState::Pending));
+                super::super::show_original(original);
+                super::super::show_update(pending);
+                assert!(STACK.with_borrow(|stack| {
+                    stack.displaying.get(&order).is_some_and(Option::is_some)
+                }));
 
-            until(Duration::from_secs(2), || {
-                std::iter::from_fn(|| core.next_event()).any(|event| {
-                    let Event::PopupUpdate(update) = event else {
-                        return false;
-                    };
-                    assert!(matches!(update.state, ExtractionState::Finished(None)));
-                    super::super::show_update(update);
-                    true
+                core.set_extraction_enabled(false).unwrap();
+                core.set_extraction_enabled(true).unwrap();
+                until(Duration::from_secs(2), || {
+                    STACK.with_borrow(|stack| stack.visible.contains_key(&order))
                 })
+                .await;
+                let popup = super::original::window(order);
+                assert!(popup.window().is_visible());
+                assert_eq!(popup.get_sms(), text);
+                assert!(
+                    !popup.get_extracting(),
+                    "stale extraction progress reached the first visible state"
+                );
+                assert!(popup.get_otp().is_empty());
+
+                until(Duration::from_secs(2), || {
+                    std::iter::from_fn(|| core.next_event()).any(|event| {
+                        let Event::PopupUpdate(update) = event else {
+                            return false;
+                        };
+                        assert!(matches!(update.state, ExtractionState::Finished(None)));
+                        super::super::show_update(update);
+                        true
+                    })
+                })
+                .await;
+                wait_for_peer(&mut disconnected).await;
+                assert!(calls.try_recv().is_err());
+                popup.invoke_dismiss();
+                drop(send);
+                slint::quit_event_loop().unwrap();
             })
-            .await;
-            assert!(request.is_closed());
-            popup.invoke_dismiss();
-            drop(send);
-            slint::quit_event_loop().unwrap();
-        })
-        .unwrap();
-        slint::run_event_loop_until_quit().unwrap();
-        operation.shutdown();
-    });
+            .unwrap();
+            slint::run_event_loop_until_quit().unwrap();
+            operation.shutdown();
+        },
+    );
 }
 
 async fn pending(
@@ -245,16 +288,23 @@ async fn pending(
     text: &'static str,
 ) -> (SmsWindow, oneshot::Sender<Result<Option<String>, ()>>) {
     send.send(text).unwrap();
-    let Call::Acquire(key) = expect_call(calls, "acquisition").await else {
-        panic!("expected acquisition")
-    };
-    let popup = pending_popup(text).await;
-    key.send(Ok(())).unwrap();
-    let Call::Infer(original, reply) = expect_call(calls, "inference").await else {
-        panic!("expected inference")
-    };
-    assert_eq!(original, text);
-    (popup, reply)
+    let reply = expect_call(calls, "inference").await.expect_built_in(
+        text,
+        (
+            model_credentials::BASE_URL,
+            model_credentials::MODEL,
+            model_credentials::KEY,
+        ),
+    );
+    (pending_popup(text).await, reply)
+}
+
+async fn wait_for_peer(signal: &mut oneshot::Receiver<()>) {
+    tokio::select! {
+        biased;
+        result = signal => result.unwrap(),
+        () = super::pause(2_000) => panic!("missing credential peer signal"),
+    }
 }
 
 async fn expect_call(calls: &mut UnboundedReceiver<Call>, stage: &str) -> Call {

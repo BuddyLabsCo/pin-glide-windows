@@ -39,7 +39,8 @@ async fn checks_the_existing_socket_after_resume() {
     let mut state = power.subscribe();
     let (updates, _progress) = progress_channel();
     let mut status = updates.delivery.subscribe();
-    let authenticate = start_processing(&store, &updates, "fixture".into());
+    let credential = ReceiverCredential::new("fixture", TOKEN).unwrap();
+    let authenticate = start_processing(&store, &updates, &service, &credential);
     let run = async {
         connection
             .run(&authenticate, &mut state, authenticate.queue)

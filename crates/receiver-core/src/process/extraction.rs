@@ -18,7 +18,7 @@ use crate::{
         ExtractionState, Inbox, Original, PopupClose, PopupSource, PopupUpdate, ReceivedSms,
     },
     registration::{ExtractionFailure as Failure, ModelAuthority, RegistrationStore},
-    service::{delivery::DeliveryCancellation, model::ModelClient},
+    service::{built_in::BuiltInAccess, delivery::DeliveryCancellation, model::ModelClient},
     settings::{ExtractionModel, ExtractionSettings},
 };
 
@@ -30,6 +30,14 @@ pub type Acquisition<'a> = BoxFuture<'a, Result<BuiltInInference<'a>, ()>>;
 
 pub trait ExtractionProvider: Send + Sync {
     fn acquire(&self) -> Acquisition<'_>;
+    fn infer_built_in<'a>(
+        &'a self,
+        base_url: &'a str,
+        model: &'a str,
+        api_key: &'a str,
+        original: &'a str,
+    ) -> Inference<'a>;
+
     fn infer_custom<'a>(
         &'a self,
         model: &'a CustomModel,
@@ -56,6 +64,7 @@ struct Work {
     authority: ModelAuthority,
     settings: ExtractionSettings,
     delivery_cancelled: DeliveryCancellation,
+    built_in: Option<Arc<BuiltInAccess>>,
 }
 
 fn eligible(text: &str) -> bool {
@@ -115,10 +124,11 @@ impl Commands {
         inbox: &Arc<Mutex<Inbox>>,
         store: &RegistrationStore,
         (receiver_id, sender_id, authority): (&str, &str, Option<ModelAuthority>),
-        (settings, delivery_cancelled, tasks): (
+        (settings, delivery_cancelled, tasks, built_in): (
             Option<ExtractionSettings>,
             &DeliveryCancellation,
             &mut JoinSet<()>,
+            Option<&Arc<BuiltInAccess>>,
         ),
     ) {
         let Some(settings) = settings
@@ -131,10 +141,11 @@ impl Commands {
         let registration_changes = store.watch_changes();
         let inbox_changes = inbox.lock().unwrap().watch_authority();
         let Some(authority) = authority.filter(|authority| {
-            store
-                .model_authority(receiver_id, &message.original.pairing_id, sender_id)
-                .as_ref()
-                == Some(authority)
+            built_in.is_none_or(|access| access.authorizes(authority))
+                && store
+                    .model_authority(receiver_id, &message.original.pairing_id, sender_id)
+                    .as_ref()
+                    == Some(authority)
         }) else {
             let _ = self.enqueue_original(self.state.lock().unwrap(), message, None);
             return;
@@ -149,6 +160,7 @@ impl Commands {
             authority,
             settings,
             delivery_cancelled: delivery_cancelled.clone(),
+            built_in: built_in.cloned(),
         };
         if !matches!(
             self.enqueue_original(self.state.lock().unwrap(), message, Some(&work.settings)),
@@ -161,20 +173,32 @@ impl Commands {
         tasks.spawn(async move {
             let mut canceled = work.settings.canceled.clone();
             let mut closed = work.source.closed.subscribe();
-            let result = tokio::select! {
+            let mut credential_revision = None;
+            let (result, authorized) = tokio::select! {
                 biased;
-                _ = canceled.changed() => Ok(None),
-                () = work.delivery_cancelled.cancelled() => Ok(None),
+                _ = canceled.changed() => (Ok(None), false),
+                () = work.delivery_cancelled.cancelled() => (Ok(None), false),
                 _ = closed.wait_for(|reason| reason.is_some_and(PopupClose::cancels_extraction)) => return,
-                () = work.authority_lost(registration_changes, inbox_changes) => Ok(None),
-                result = work.extract(provider.as_deref(), &commands.model_client) => result,
+                () = work.authority_lost(registration_changes, inbox_changes) => (Ok(None), false),
+                resolved = async {
+                    let result = work
+                        .extract(provider.as_deref(), &commands.model_client, &mut credential_revision)
+                        .await;
+                    let authorized = !matches!(result, Ok(Some(_))) || work.has_registration().await;
+                    (result, authorized)
+                } => resolved,
             };
-            commands.finish_extraction(work, result);
+            commands.finish_extraction(work, result, credential_revision, authorized);
         });
     }
 
-    fn finish_extraction(&self, work: Work, result: Result<Option<String>, Failure>) {
-        let authorized = matches!(result, Ok(None)) || work.has_registration();
+    fn finish_extraction(
+        &self,
+        work: Work,
+        result: Result<Option<String>, Failure>,
+        credential_revision: Option<u64>,
+        authorized: bool,
+    ) {
         let mut state = self.state.lock().unwrap();
         let closed = work.source.closed();
         if *self.stopping.borrow() || closed.is_some_and(PopupClose::cancels_extraction) {
@@ -188,6 +212,11 @@ impl Commands {
         let result = if authorized
             && *current == work.settings.revision
             && !work.delivery_cancelled.is_cancelled()
+            && work
+                .built_in
+                .as_ref()
+                .zip(credential_revision)
+                .is_none_or(|(access, revision)| access.is_current(revision))
         {
             result
         } else {
@@ -221,23 +250,40 @@ impl Commands {
 }
 
 impl Work {
-    fn has_registration(&self) -> bool {
-        self.store
-            .model_authority(
-                &self.receiver_id,
-                &self.original.pairing_id,
-                &self.sender_id,
-            )
-            .as_ref()
-            == Some(&self.authority)
+    async fn has_registration(&self) -> bool {
+        let Some(access) = &self.built_in else {
+            return self
+                .store
+                .model_authority(
+                    &self.receiver_id,
+                    &self.original.pairing_id,
+                    &self.sender_id,
+                )
+                .as_ref()
+                == Some(&self.authority);
+        };
+        let mut changes = self.store.watch_changes();
+        loop {
+            changes.borrow_and_update();
+            let store = self.store.clone();
+            let receiver = self.receiver_id.clone();
+            let pairing = self.original.pairing_id.clone();
+            let sender = self.sender_id.clone();
+            let Ok(authority) = access
+                .run_blocking(move || store.model_authority(&receiver, &pairing, &sender))
+                .await
+            else {
+                return false;
+            };
+            if !changes.has_changed().unwrap_or(false) {
+                return authority.as_ref() == Some(&self.authority);
+            }
+        }
     }
 
-    fn authorized(&self) -> bool {
-        self.source.is_paired() && self.has_registration()
-    }
-
-    fn can_continue(&self) -> bool {
-        self.authorized()
+    async fn can_continue(&self) -> bool {
+        self.has_registration().await
+            && self.source.is_paired()
             && !self
                 .source
                 .closed()
@@ -251,10 +297,13 @@ impl Work {
         mut registration: watch::Receiver<u64>,
         mut inbox: watch::Receiver<()>,
     ) {
-        while self.authorized() {
+        loop {
             tokio::select! {
                 _ = registration.changed() => {},
                 _ = inbox.changed() => {},
+            }
+            if !self.source.is_paired() || !self.has_registration().await {
+                return;
             }
         }
     }
@@ -263,33 +312,34 @@ impl Work {
         &self,
         provider: Option<&dyn ExtractionProvider>,
         model_client: &ModelClient,
+        credential_revision: &mut Option<u64>,
     ) -> Result<Option<String>, Failure> {
-        if !self.can_continue() {
-            return Ok(None);
-        }
         let body = &self.original.body;
-        match self.settings.model.as_ref() {
-            ExtractionModel::BuiltIn => {
-                let Some(provider) = provider else {
-                    return Ok(None);
-                };
+        match (self.settings.model.as_ref(), &self.built_in, provider) {
+            (ExtractionModel::BuiltIn, Some(access), provider) => {
+                self.extract_built_in(access, provider, credential_revision)
+                    .await
+            }
+            (ExtractionModel::BuiltIn, None, Some(provider)) if self.can_continue().await => {
                 let infer = timeout(STAGE_LIMIT, provider.acquire())
                     .await
                     .map_err(|_| Failure::AcquisitionTimedOut)?
                     .map_err(|()| Failure::AcquisitionFailed)?;
-                if !self.can_continue() {
+                if !self.can_continue().await {
                     return Ok(None);
                 }
                 infer_before_deadline(infer(body)).await
             }
-            ExtractionModel::Custom(model, protected_key) => {
+            (ExtractionModel::Custom(model, protected_key), _, provider)
+                if self.can_continue().await =>
+            {
                 let key = (self.store.storage().unprotect)(protected_key)
                     .map_err(|_| Failure::InferenceFailed)?;
                 let key = std::str::from_utf8(&key)
                     .ok()
                     .filter(|key| !key.trim().is_empty())
                     .ok_or(Failure::InferenceFailed)?;
-                if !self.can_continue() {
+                if !self.can_continue().await {
                     return Ok(None);
                 }
                 if let Some(provider) = provider {
@@ -297,7 +347,82 @@ impl Work {
                 }
                 infer_before_deadline(model_client.infer_custom(model, key, body)).await
             }
+            _ => Ok(None),
         }
+    }
+
+    async fn extract_built_in(
+        &self,
+        access: &BuiltInAccess,
+        provider: Option<&dyn ExtractionProvider>,
+        credential_revision: &mut Option<u64>,
+    ) -> Result<Option<String>, Failure> {
+        let (mut revision, entry) = access.cached();
+        let entry = if let Some(entry) = entry {
+            entry
+        } else {
+            let deadline = Instant::now() + STAGE_LIMIT;
+            let entry = timeout_at(deadline, async {
+                if !self.can_continue().await || !access.is_current(revision) {
+                    return Ok(None);
+                }
+                let entry = access
+                    .acquire(self.store.storage().protect)
+                    .await
+                    .map_err(|()| Failure::AcquisitionFailed)?;
+                if entry.is_some() && self.can_continue().await {
+                    Ok(entry)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await
+            .map_err(|_| Failure::AcquisitionTimedOut)??;
+            let Some(entry) = entry else {
+                return Ok(None);
+            };
+            let inbox = self.inbox.lock().unwrap();
+            let consent = self.settings.canceled.borrow();
+            if !inbox.accepts(&self.original.pairing_id)
+                || *consent != self.settings.revision
+                || self.delivery_cancelled.is_cancelled()
+                || self
+                    .source
+                    .closed()
+                    .is_some_and(PopupClose::cancels_extraction)
+            {
+                return Ok(None);
+            }
+            let Some(published) = access.publish(revision, entry.clone(), deadline)? else {
+                return Ok(None);
+            };
+            revision = published;
+            entry
+        };
+        let Some(provider) = provider else {
+            return Ok(None);
+        };
+        let key = (self.store.storage().unprotect)(&entry.protected_key);
+        let key = key
+            .as_deref()
+            .ok()
+            .and_then(|key| std::str::from_utf8(key).ok())
+            .filter(|key| !key.trim().is_empty());
+        if !self.can_continue().await || !access.usable_for_request(revision) {
+            return Ok(None);
+        }
+        let Some(key) = key else {
+            access.invalidate(revision);
+            return Err(Failure::InferenceFailed);
+        };
+        *credential_revision = Some(revision);
+        infer_before_deadline(provider.infer_built_in(
+            &entry.base_url,
+            &entry.model,
+            key,
+            &self.original.body,
+        ))
+        .await
     }
 }
 
