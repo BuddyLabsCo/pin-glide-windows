@@ -71,7 +71,9 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
     let (pong, ready) = mpsc::channel();
     let (revoke, revoking) = mpsc::channel();
     let server = thread::spawn(move || {
-        let mut socket = accept_delivery(accept(&acceptor(), &listener));
+        let tls = acceptor();
+        let mut socket = accept_delivery(accept(&tls, &listener));
+        let initial_query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
         send_event(
             &mut socket,
             json!({"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}),
@@ -80,11 +82,14 @@ fn authoritative_removal_keeps_the_socket_and_revocation_clears_registration() {
         assert_eq!(socket.read().unwrap(), Message::Pong(vec![23].into()));
         pong.send(()).unwrap();
         revoking.recv_timeout(Duration::from_secs(8)).unwrap();
+        drop(initial_query);
+        let pending_query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
         send_event(
             &mut socket,
             json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
         );
         assert_peer_left(&mut socket);
+        drop(pending_query);
         let retry_limit = Instant::now() + Duration::from_secs(2);
         while Instant::now() < retry_limit {
             assert!(

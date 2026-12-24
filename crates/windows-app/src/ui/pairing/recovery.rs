@@ -1,4 +1,4 @@
-use receiver_core::registration::{ReceiverStartup, RegistrationStatus};
+use receiver_core::{ReceptionStartup, registration::RegistrationStatus};
 use slint::ComponentHandle;
 
 use super::{PAIRING, PairingOutcome, PairingProgress, PairingStart, View, create_view};
@@ -32,24 +32,27 @@ pub(in crate::ui) fn main_action(
 }
 
 pub(super) fn retry_startup() -> bool {
-    let startup = PAIRING.with_borrow(|pairing| {
+    let retry = PAIRING.with_borrow(|pairing| {
         let view = pairing.as_ref()?;
         matches!(
             view.operation.current(),
             PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable)
         )
-        .then(|| {
-            view.operation
-                .registration()
-                .map_or(ReceiverStartup::Unavailable, RegistrationStore::startup)
-        })
+        .then(|| view.operation.registration().cloned())
     });
-    let Some(startup) = startup else { return false };
-    match PairingStart::for_startup(startup) {
-        Some((
-            start @ (PairingStart::ResumePending | PairingStart::StartupUnavailable),
-            recovering,
-        )) => {
+    let Some(store) = retry else { return false };
+    let managed = crate::application::current_core().is_some_and(|core| {
+        store
+            .as_ref()
+            .is_some_and(|store| core.registration().path() == store.path())
+    });
+    let startup = if managed {
+        crate::application::start_reception()
+    } else {
+        PairingStart::stored_startup(store.as_ref())
+    };
+    match PairingStart::enrollment_startup(startup) {
+        Some((start, recovering)) => {
             PAIRING.with_borrow_mut(|pairing| {
                 let view = pairing.as_mut().unwrap();
                 view.window.set_recovering_receiver(recovering);
@@ -58,17 +61,19 @@ pub(super) fn retry_startup() -> bool {
                 view.render();
             });
         }
-        next => {
+        None => {
             let view = PAIRING.take().unwrap();
             let chinese = view.window.get_chinese();
             let receiver = view.receiver().unwrap();
             let _ = view.window.hide();
             crate::application::retire(view.operation);
-            let result = if let Some((start, _)) = next {
-                super::super::replace_registered(Some((receiver.start)(
-                    super::super::notify_progress,
-                    start,
-                )));
+            let result = if startup == ReceptionStartup::Registered {
+                if !managed {
+                    super::super::replace_registered(Some((receiver.start)(
+                        super::super::notify_progress,
+                        PairingStart::Registered,
+                    )));
+                }
                 super::super::show_registered(&receiver, chinese).map(drop)
             } else {
                 super::super::show_welcome()
@@ -82,6 +87,9 @@ pub(super) fn retry_startup() -> bool {
 }
 
 pub(super) fn retire_previous() {
+    if let Some(core) = crate::application::current_core() {
+        core.stop_reception();
+    }
     if let Some(operation) = super::super::REGISTERED.take() {
         operation.retire_credential();
     }

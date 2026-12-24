@@ -16,8 +16,8 @@ before releasing the runtime. The host waits for accepted cleanup intents.
 Registered reception and pending enrollment start before Slint initialization.
 Core checks pending enrollment and committed registration for both visible and
 tray startup. A pending operation takes precedence over committed registration.
-With no pending operation, Core passes the usable saved credential to the
-Delivery adapter. It reports missing, rejected or revoked credentials so
+With no pending operation, Core starts registered reception with the usable
+saved credential. It reports missing, rejected or revoked credentials so
 Windows can offer explicit recovery or replacement. A visible launch with
 empty storage opens Welcome.
 Unreadable storage, or an enrollment that disappears before resume can load it,
@@ -104,14 +104,16 @@ within 500 lines.
   captures arrival time and order, classifies pending add-Sender traffic, routes
   controls and attempts each Receipt before decryption. Core checks both the
   Pairing and Sender IDs before removing a known association, and checks the
-  authenticated Receiver ID before accepting revocation. Windows starts
-  Delivery through the existing enrollment or registered startup path and
-  receives typed status and registration notifications. The Core worker
+  authenticated Receiver ID before accepting revocation. Registered startup
+  schedules the reception task on Core. After promotion, the enrollment caller
+  transfers its authenticated socket to Core for the same tracked reception.
+  Windows receives typed status and registration notifications. The Core worker
   authenticates and resolves the Sender, then submits the targeted original
   event to Core's event receiver for the host to display.
   The worker handles the first authenticated connection after enrollment and
   subsequent reconnects. Registered startup uses the stored credential.
-  Windows power and connectivity notifications drive retry timing. A failed resume probe
+  Windows forwards power and connectivity notifications to Core independently
+  of session lock. Core owns retry timers and occupied-slot backoff. A failed resume probe
   triggers an immediate replacement attempt. Keep control frames responsive
   during Receipt writes and authentication. Reserve space in the ordered
   authentication queue before writing a Receipt. Core owns that queue, starts
@@ -157,7 +159,9 @@ within 500 lines.
   the cache revision before publishing credentials or accepting results.
   Disabling AI, losing authority and stopping Core cancel outstanding work.
   Disabling AI invalidates queued and buffered loading events. The delivery
-  worker joins its extraction tasks before returning.
+  worker joins its extraction tasks before returning. Core stops and joins
+  reception from startup or enrollment, including authentication and
+  reconciliation, before flushing accepted cleanup intents on exit.
   Dismissal, expiry and eviction cancel their own work. Session lock closes
   the view and allows extraction to finish. Only an independent nonempty
   result can update the latest OTP, ordered by source time and arrival sequence.

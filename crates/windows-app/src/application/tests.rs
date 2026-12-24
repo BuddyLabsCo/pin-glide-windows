@@ -61,7 +61,7 @@ fn explicit_registration_uses_its_own_storage_connector_and_callback() {
 }
 
 #[test]
-fn registered_operation_publishes_connection_changes_without_ui_dispatch() {
+fn core_reception_publishes_connection_changes_without_ui_dispatch() {
     use DeliveryStatus::{Disconnected, Ready, Unconfigured};
 
     in_test_process(|directory| {
@@ -70,11 +70,15 @@ fn registered_operation_publishes_connection_changes_without_ui_dispatch() {
             Core::start(crate::platform_storage(directory.to_owned()), true, || {}).unwrap(),
         );
         let (listener, service) = listen();
-        let operation = PairingOperation::start_on(
-            &core,
-            || None,
-            move || Some(service),
-            PairingStart::Registered,
+        assert_eq!(
+            core.start_reception(
+                Some(service),
+                crate::service::connectivity_source(),
+                || None,
+                || None
+            )
+            .unwrap(),
+            ReceptionStartup::Registered,
         );
         let mut first = accept_delivery(accept(&acceptor(), &listener));
         wait_for(
@@ -110,7 +114,7 @@ fn registered_operation_publishes_connection_changes_without_ui_dispatch() {
             "Core missed the loss or recovery transition",
         );
         while core.next_event().is_some() {}
-        operation.shutdown();
+        core.stop_reception();
         assert_peer_left(&mut second);
         assert_eq!(core.snapshot().delivery, Disconnected);
         assert!(std::iter::from_fn(|| core.next_event()).any(|event| {

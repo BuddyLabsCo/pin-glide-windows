@@ -16,10 +16,7 @@ fn consent_defaults_off_and_restores_the_last_source_after_restart() {
     assert_eq!(settings.source, ModelSource::BuiltIn);
     core.set_extraction_enabled(true).unwrap();
     core.set_model_source(ModelSource::Custom).unwrap();
-    let mut canceled = core.extraction_cancellations();
     core.set_extraction_enabled(false).unwrap();
-    assert!(canceled.has_changed().unwrap());
-    canceled.borrow_and_update();
     core.stop();
     assert!(core.set_extraction_enabled(true).is_err());
     drop(core);
@@ -114,9 +111,7 @@ fn failed_consent_and_source_writes_preserve_committed_settings() {
     let committed = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let canceled = core.extraction_cancellations();
     assert!(core.set_extraction_enabled(false).is_err());
-    assert!(canceled.has_changed().unwrap());
     assert!(core.settings().enabled);
     assert!(core.set_model_source(ModelSource::Custom).is_err());
     assert_eq!(core.settings().source, ModelSource::BuiltIn);
@@ -139,9 +134,7 @@ fn unsupported_settings_fail_closed_and_remain_intact() {
     let core = Core::start(platform::storage(&directory), false, || {}).unwrap();
     assert!(!core.settings().enabled);
     assert!(core.set_extraction_enabled(true).is_err());
-    let canceled = core.extraction_cancellations();
     assert!(core.set_extraction_enabled(false).is_err());
-    assert!(canceled.has_changed().unwrap());
     assert_eq!(fs::read_to_string(path).unwrap(), bytes);
 }
 

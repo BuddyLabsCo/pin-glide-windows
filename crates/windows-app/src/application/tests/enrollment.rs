@@ -14,6 +14,110 @@ fn main_removes_one_of_two_senders_while_the_tray_stays_ready() {
     main_reflects_snapshot(true);
 }
 
+#[test]
+fn main_refreshes_sender_repair_after_key_loss_and_recovery_on_resume() {
+    use slint::Model;
+
+    in_test_process(|directory| {
+        crate::startup_tests::select_test_backend().unwrap();
+        let path = register(directory, "Phone");
+        let saved = fs::read(&path).unwrap();
+        let (listener, service) = listen();
+        let peer = thread::spawn(move || {
+            let tls = acceptor();
+            let snapshot = json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]});
+            let mut socket = accept_delivery(respond_before_delivery(&tls, &listener, &snapshot));
+            write_response(
+                &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
+                "200 OK",
+                &snapshot,
+            );
+            for _ in 0..2 {
+                assert!(socket.read().unwrap().is_ping());
+                socket.flush().unwrap();
+            }
+            assert_peer_left(&mut socket);
+        });
+        let process = Process::start(Some(service)).unwrap();
+        assert!(!ui::start_receiver());
+        let core = current_core().unwrap();
+        wait_for(
+            || core.snapshot().delivery == DeliveryStatus::Ready,
+            "initial Delivery is ready",
+        );
+        dispatch();
+        ui::open();
+        let main = ui::visible_main().unwrap();
+        let needs_repair = || main.get_sender_devices().row_data(0).unwrap().needs_repair;
+        assert!(!needs_repair());
+        let mut broken: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        broken["active_pairings"]["pairing-1"]["protected_key"] = json!([]);
+        for (bytes, status, repair) in [
+            (
+                serde_json::to_vec(&broken).unwrap(),
+                DeliveryStatus::Unregistered,
+                true,
+            ),
+            (saved, DeliveryStatus::Ready, false),
+        ] {
+            crate::service::power_changed(true);
+            wait_for(
+                || core.snapshot().delivery == DeliveryStatus::Suspended,
+                "simulated suspension",
+            );
+            dispatch();
+            fs::write(&path, bytes).unwrap();
+            crate::service::power_changed(false);
+            wait_for(
+                || {
+                    dispatch();
+                    platform::delivery_status() == status && needs_repair() == repair
+                },
+                "the open Main window reflects the Pairing key after resume",
+            );
+        }
+        drop(process);
+        peer.join().unwrap();
+    });
+}
+
+#[test]
+fn repeated_startup_keeps_the_first_enrollment_socket_until_core_stops_it() {
+    in_test_process(|directory| {
+        let (listener, service) = listen();
+        let path = crate::registration_fixture::issued(directory, &listener);
+        let process = Process::start(Some(service)).unwrap();
+        assert!(ui::start_receiver());
+        let core = current_core().unwrap();
+        let tls = acceptor();
+        let upgrade = accept_request(&tls, &listener, Duration::from_secs(5));
+        assert_eq!(
+            start_reception(),
+            ReceptionStartup::PendingEnrollment {
+                recovering_receiver: false
+            }
+        );
+        let mut socket = accept_delivery(upgrade);
+        let mut query = accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN);
+        write_response(
+            &mut query,
+            "200 OK",
+            &json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]}),
+        );
+        wait_for(
+            || core.snapshot().delivery == DeliveryStatus::Ready,
+            "promoted reception is ready",
+        );
+        assert!(path.exists() && !path.with_extension("pending.json").exists());
+        core.stop_reception();
+        assert_peer_left(&mut socket);
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        drop(process);
+    });
+}
+
 fn main_reflects_snapshot(keep_sender: bool) {
     use slint::Model;
 

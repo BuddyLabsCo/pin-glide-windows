@@ -8,7 +8,7 @@ mod pairing_snapshot;
 mod regressions;
 
 const SURVIVOR: &str = r#"{"items":[{"pairingId":"fixture-pairing","senderId":"fixture-sender"}]}"#;
-const BOTH: &str = r#"{"items":[{"pairingId":"fixture-pairing","senderId":"fixture-sender"},{"pairingId":"removed-pairing","senderId":"removed-sender"}]}"#;
+pub(super) const BOTH: &str = r#"{"items":[{"pairingId":"fixture-pairing","senderId":"fixture-sender"},{"pairingId":"removed-pairing","senderId":"removed-sender"}]}"#;
 const EMPTY: &str = r#"{"items":[]}"#;
 
 #[test]
@@ -39,45 +39,42 @@ fn registered_startup_reconciles_while_delivery_is_offline() {
         assert!(!journal.exists());
         reply(snapshot, "200 OK", SURVIVOR).unwrap();
         let stream = tls.accept(tls::accept_loopback(&listener)).unwrap();
-        let _socket = socket::accept_socket(stream, "/v2/receiver/events", FIXTURE_TOKEN);
+        let mut socket = socket::accept_socket(stream, "/v2/receiver/events", FIXTURE_TOKEN);
         respond(&listener, &tls, "200 OK", SURVIVOR);
         refreshed.send(()).unwrap();
         stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+        assert!(matches!(
+            socket.read(),
+            Ok(Message::Close(_))
+                | Err(Error::ConnectionClosed
+                    | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+        ));
     });
-    let credential = core.registration().receiver_credential().unwrap();
     let source = ConnectivitySource::new(Connectivity {
         suspended: true,
         ..Default::default()
     });
-    let host = SyntheticDisplay(&core);
+    use receiver_core::ReceptionStartup;
+    assert_eq!(
+        core.start_reception(Some(service), &source, || Some(2), || None)
+            .unwrap(),
+        ReceptionStartup::Registered
+    );
     core.run(async {
-        let mut worker = DeliveryWorker::default();
-        let queue = worker.start_authenticated(core.registration(), "fixture-receiver", Default::default(), OriginalTarget::Events(core.commands.clone()), Some((&service, &credential)), || None);
-        let mut connections = ConnectionLoop::new(source.subscribe());
         timeout(Duration::from_secs(8), async {
-            tokio::select! {
-                () = connections.receive_registered(&service, &credential, &host, queue) => panic!("registered delivery exited"),
-                () = async {
-                    loop {
-                        let snapshot = core.registration().snapshot().unwrap();
-                        if snapshot.pairings.len() == 1 {
-                            assert_eq!(snapshot.status, RegistrationStatus::Registered);
-                            assert_eq!(snapshot.pairings[0].name, "Fixture");
-                            assert!(!snapshot.pairings[0].needs_repair);
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    assert_ne!(core.snapshot().delivery, DeliveryStatus::Ready);
-                    source.set_suspended(false);
-                    while core.snapshot().delivery != DeliveryStatus::Ready {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    refresh.await.unwrap();
-                } => {}
-            }
-        }).await.unwrap();
-        worker.finish(std::future::pending()).await;
+            wait_for(|| pairings(&core).len() == 1).await;
+            let snapshot = core.registration().snapshot().unwrap();
+            assert_eq!(snapshot.status, RegistrationStatus::Registered);
+            assert_eq!(snapshot.pairings[0].name, "Fixture");
+            assert!(!snapshot.pairings[0].needs_repair);
+            assert_eq!(core.snapshot().delivery, DeliveryStatus::Suspended);
+            source.set_suspended(false);
+            wait_for(|| core.snapshot().delivery == DeliveryStatus::Ready).await;
+            refresh.await.unwrap();
+        })
+        .await
+        .unwrap();
     });
     drop(core);
     stop.send(()).unwrap();
@@ -91,7 +88,7 @@ fn registered_startup_reconciles_while_delivery_is_offline() {
     assert_eq!(saved["active_pairings"]["fixture-pairing"], survivor);
 }
 
-fn respond(
+pub(super) fn respond(
     listener: &std::net::TcpListener,
     tls: &native_tls::TlsAcceptor,
     status: &str,

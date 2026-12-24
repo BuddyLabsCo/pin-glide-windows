@@ -1,6 +1,6 @@
 use std::{cell::RefCell, sync::Arc};
 
-use receiver_core::{Core, Event};
+use receiver_core::{Core, Event, ReceptionStartup};
 
 use crate::{
     platform,
@@ -24,6 +24,25 @@ thread_local! {
 
 pub(crate) fn current_core() -> Option<Arc<Core>> {
     PROCESS.with_borrow(|host| Some(host.as_ref()?.core.clone()))
+}
+
+pub(crate) fn start_reception() -> ReceptionStartup {
+    let Some((core, service)) = PROCESS.with_borrow(|host| {
+        let host = host.as_ref()?;
+        Some((host.core.clone(), host.service.clone()))
+    }) else {
+        return ReceptionStartup::Unregistered;
+    };
+    core.start_reception(
+        service,
+        crate::service::connectivity_source(),
+        platform::popup_epoch,
+        crate::service::test_code,
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("Could not start Receiver reception: {error}");
+        ReceptionStartup::Unavailable
+    })
 }
 
 pub(crate) fn start_operation(start: PairingStart) -> Option<PairingOperation> {
