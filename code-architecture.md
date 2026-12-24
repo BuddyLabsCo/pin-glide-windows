@@ -181,9 +181,11 @@ within 500 lines.
   replacement can recover malformed registration data. A failed replacement
   leaves the previous registration, including any provisional Pairing, intact.
   Continue reading older in-file enrollment records on startup.
-  Persist a terminal rejection beside the enrollment file before cleanup so an
-  undeletable attempt cannot resume. The sidecar retains one operation ID per
-  enrollment file, including the legacy in-file location.
+  Try to persist a terminal rejection beside the enrollment file before cleaning
+  up the known attempt. A recorded rejection or successful cleanup prevents a
+  retry. The sidecar retains one operation ID per enrollment file. Preserve
+  unreadable sidecars and retire rejected in-file enrollment on the next
+  registration edit.
 - Scope key loss and Pairing removal to the affected Pairing. Check the Pairing
   and Sender identities before applying a removal. Apply authoritative cleanup
   immediately, persist the intent in `registration.cleanup.json`, and retry

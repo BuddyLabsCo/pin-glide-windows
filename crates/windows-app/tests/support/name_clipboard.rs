@@ -21,7 +21,39 @@ pub(super) fn type_long_name(window: &PairingWindow, text: &str) {
     assert_eq!(window.get_sender_name(), text);
 }
 
-pub(super) fn long_name_end(window: &PairingWindow) -> Vec<slint::Rgba8Pixel> {
+pub(super) fn preset_long_name(window: &PairingWindow, text: &str) {
+    window.set_sender_name(text.into());
+    if window.get_name_focused() {
+        for key in [Key::Home, Key::Tab] {
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        }
+    }
+    assert!(!window.get_name_focused());
+
+    let prefix = || {
+        let frame = window.window().take_snapshot().unwrap();
+        let physical =
+            |coordinate: f32| (coordinate * window.window().scale_factor()).round() as usize;
+        let width = frame.width() as usize;
+        // Sample the first glyph inside the field without including the border.
+        (physical(353.0)..physical(372.0))
+            .flat_map(|y| &frame.as_slice()[y * width + physical(79.0)..y * width + physical(93.0)])
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let preset = prefix();
+    window.set_sender_name(text.chars().take(3).collect::<String>().into());
+    assert!(
+        preset == prefix(),
+        "the unfocused field must show the start of the long name"
+    );
+    window.set_sender_name(text.into());
+    assert!(preset == prefix());
+}
+
+pub(super) fn assert_long_name_end(window: &PairingWindow) {
     assert!(window.get_name_focused());
     let frame = window.window().take_snapshot().unwrap();
     let scale = window.window().scale_factor();
@@ -44,9 +76,6 @@ pub(super) fn long_name_end(window: &PairingWindow) -> Vec<slint::Rgba8Pixel> {
         }),
         "the long name must show the caret at the right edge"
     );
-    rows.flat_map(|y| &pixels[y * width + physical(79.0)..y * width + right])
-        .copied()
-        .collect()
 }
 
 pub(super) fn saved_name(path: &Path) -> String {

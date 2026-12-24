@@ -313,26 +313,26 @@ fn verify_naming(
         if (state == "duplicate") != duplicate {
             continue;
         }
-        if state == "too-long" {
-            name_clipboard::type_long_name(window, input);
+        let long_name = state == "too-long";
+        window.set_name_error("".into());
+        if long_name {
+            name_clipboard::preset_long_name(window, input);
         } else {
             window.set_sender_name(input.into());
         }
-        window.set_name_error("".into());
-        let name_end = (state == "too-long").then(|| name_clipboard::long_name_end(window));
         if let Some(directory) = evidence {
             capture(
                 window.window(),
                 &directory.join(format!("pair-done-input-{state}.ppm")),
             );
         }
+        if long_name {
+            name_clipboard::type_long_name(window, input);
+        }
         window.invoke_finish_naming();
         assert_eq!(window.get_name_error(), error);
-        if let Some(before) = name_end {
-            assert!(
-                before == name_clipboard::long_name_end(window),
-                "the visible suffix and caret must stay in place"
-            );
+        if long_name {
+            name_clipboard::assert_long_name_end(window);
         }
         assert!(window.window().is_visible());
         assert_eq!(saved_name(store), "未命名设备");

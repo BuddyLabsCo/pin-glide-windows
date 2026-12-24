@@ -1,8 +1,14 @@
-use std::time::{Duration, SystemTime};
-
-use receiver_core::pairing::{
-    EnrollmentAction as Action, EnrollmentEvent as Event, EnrollmentPhase as Phase,
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, SystemTime},
 };
+
+use receiver_core::{
+    pairing::{EnrollmentAction as Action, EnrollmentEvent as Event, EnrollmentPhase as Phase},
+    registration::{PairingReference, RegistrationStore},
+};
+use serde_json::{Value, json};
 
 const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 const B: &str = "restricted credential";
@@ -56,11 +62,6 @@ fn only_the_issued_credential_can_connect() {
 #[cfg(windows)]
 #[test]
 fn failed_promotion_preserves_the_committed_registration_and_can_retry() {
-    use std::{fs, os::windows::fs::OpenOptionsExt};
-
-    use receiver_core::registration::{PairingReference, RegistrationStore};
-    use serde_json::{Value, json};
-
     let directory = tempfile::tempdir().unwrap();
     let platform = fixture::storage(&directory);
     let store = RegistrationStore::from_storage(platform.clone());
@@ -82,12 +83,7 @@ fn failed_promotion_preserves_the_committed_registration_and_can_retry() {
     let issued = Phase::Issued((platform.protect)(R.as_bytes()).unwrap());
     store.save_enrollment(&pending, &issued).unwrap();
 
-    // Allow readers while denying the delete sharing needed for atomic replacement.
-    let in_use = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(path)
-        .unwrap();
+    let in_use = block_replacement(path);
     assert!(store.finish_enrollment("operation", true).is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), existing.to_string());
     drop(in_use);
@@ -133,9 +129,140 @@ fn failed_promotion_preserves_the_committed_registration_and_can_retry() {
     assert!(!reopened.has_pending_enrollment());
 }
 
+#[test]
+fn rejection_preserves_unknown_marker_bytes_and_cleans_the_pending_attempt() {
+    for legacy in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let platform = fixture::storage(&directory);
+        let store = RegistrationStore::from_storage(platform.clone());
+        let path = save_pending_attempt(&store, legacy);
+        let marker = path.with_extension("rejected.json");
+        let unknown = br#"{"version":2,"operation":"previous"}"#;
+        fs::write(&marker, unknown).unwrap();
+        assert!(store.enrollment().is_err());
+
+        #[cfg(windows)]
+        {
+            let blocked = block_replacement(&path);
+            assert!(store.finish_enrollment("operation", false).is_err());
+            assert_eq!(fs::read(&marker).unwrap(), unknown);
+            drop(blocked);
+        }
+        assert!(
+            store
+                .finish_enrollment("operation", false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(&marker).unwrap(), unknown);
+        let reopened = RegistrationStore::from_storage(platform);
+        assert!(reopened.enrollment().unwrap().is_none());
+        if legacy {
+            assert!(reopened.receiver_credential().is_ok());
+        } else {
+            assert!(!path.exists());
+        }
+    }
+}
+
 #[cfg(windows)]
+#[test]
+fn legacy_rejection_with_blocked_cleanup_preserves_the_receiver_and_allows_add_sender() {
+    let directory = tempfile::tempdir().unwrap();
+    let platform = fixture::storage(&directory);
+    let store = RegistrationStore::from_storage(platform.clone());
+    let path = save_pending_attempt(&store, true);
+    let prior = fs::read(&path).unwrap();
+    let blocked = block_replacement(&path);
+    assert!(
+        store
+            .finish_enrollment("operation", false)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    drop(blocked);
+
+    let reopened = RegistrationStore::from_storage(platform);
+    assert!(reopened.enrollment().unwrap().is_none());
+    assert_eq!(
+        reopened.receiver_credential().unwrap().receiver_id(),
+        "receiver"
+    );
+    let sender = PairingReference {
+        session_id: "add",
+        receiver_id: "receiver",
+        pairing_id: "added",
+        sender_id: "another-sender",
+    };
+    reopened
+        .commit_provisional(&sender, &enrollment::PAIRING_KEY, true)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .finish_add_sender("add", "receiver", true)
+            .unwrap()
+            .as_deref(),
+        Some("added")
+    );
+
+    let before: Value = serde_json::from_slice(&prior).unwrap();
+    let after: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        after["protected_receiver_token"],
+        before["protected_receiver_token"]
+    );
+    assert_eq!(
+        after["active_pairings"]["previous"],
+        before["active_pairings"]["previous"]
+    );
+    assert_eq!(
+        after["active_pairings"]["added"]["sender_id"],
+        "another-sender"
+    );
+    assert!(after["enrollment"].is_null());
+}
+
+#[cfg(windows)]
+fn block_replacement(path: &std::path::Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // Allow readers while denying the delete sharing needed for atomic replacement.
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .unwrap()
+}
+
+fn save_pending_attempt(store: &RegistrationStore, legacy: bool) -> PathBuf {
+    let pairing = PairingReference {
+        session_id: "pending",
+        receiver_id: "receiver",
+        pairing_id: "candidate",
+        sender_id: "candidate-sender",
+    };
+    let attempt =
+        enrollment::stage_enrollment(store, &pairing, SystemTime::now() + Duration::from_secs(30));
+    store.save_enrollment(&attempt, &attempt.phase).unwrap();
+    let pending = store.path().with_extension("pending.json");
+    if !legacy {
+        return pending;
+    }
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&pending).unwrap()).unwrap();
+    let protect = store.storage().protect;
+    legacy["version"] = json!(3);
+    legacy["receiver_id"] = json!("receiver");
+    legacy["protected_receiver_token"] = json!(protect(R.as_bytes()).unwrap());
+    legacy["active_pairings"] = json!({
+        "previous": {"sender_id":"old-sender", "name":"Phone", "protected_key":protect(&[7; 32]).unwrap()}
+    });
+    fs::write(store.path(), legacy.to_string()).unwrap();
+    fs::remove_file(pending).unwrap();
+    store.path().to_owned()
+}
+
 #[path = "support/enrollment.rs"]
 mod enrollment;
-#[cfg(windows)]
 #[path = "support/storage.rs"]
 mod fixture;

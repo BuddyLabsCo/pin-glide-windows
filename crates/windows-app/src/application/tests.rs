@@ -321,7 +321,7 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
             move || Some(service),
             PairingStart::Fresh,
         );
-        let (mut redeem, key) = first_redemption(&listener, &operation);
+        let (mut redeem, key) = first_redemption(&listener, &operation, "fresh");
         assert_redeem(&mut redeem, "fresh", 0);
         write_response(
             redeem.get_mut(),
@@ -385,13 +385,14 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
 fn first_redemption(
     listener: &std::net::TcpListener,
     operation: &PairingOperation,
+    session: &str,
 ) -> (std::io::BufReader<Connection>, [u8; 32]) {
     use crate::service::PairingProgress;
 
     let tls = acceptor();
-    let waiting = snapshot("fresh", "awaiting_authorization", 30);
+    let waiting = snapshot(session, "awaiting_authorization", 30);
     accept_creation(accept(&tls, listener), &waiting);
-    let mut events = accept_events(accept(&tls, listener), "fresh");
+    let mut events = accept_events(accept(&tls, listener), session);
     send_state(&mut events, &waiting);
     wait_for(
         || matches!(operation.current(), PairingProgress::Waiting { .. }),
@@ -403,7 +404,7 @@ fn first_redemption(
     let claimed = claim(waiting);
     send_state(&mut events, &claimed);
     let key = sender_handshake(&mut events, &decode_qr(&code));
-    let mut complete = accept_completion(accept(&tls, listener), "fresh");
+    let mut complete = accept_completion(accept(&tls, listener), session);
     credential_ready(&mut events, complete.get_mut(), claimed);
     (std::io::BufReader::new(accept(&tls, listener)), key)
 }

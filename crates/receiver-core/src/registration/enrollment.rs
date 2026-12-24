@@ -198,8 +198,8 @@ impl RegistrationStore {
             let (enrollment, pairing) = staged.take_enrollment(operation_id)?;
             let path = self.enrollment_path();
             if !completed {
-                remember_rejection(&path, operation_id)?;
-                let _ = remove_file_if_present(&path);
+                let recorded = remember_rejection(&path, operation_id);
+                remove_file_if_present(&path).or(recorded)?;
                 return Ok(None);
             }
             if rejected(&path, operation_id)? {
@@ -226,10 +226,12 @@ impl RegistrationStore {
         let mut active = self.read()?;
         let (enrollment, pairing) = active.take_enrollment(operation_id)?;
         if !completed {
-            remember_rejection(&self.path, operation_id)?;
-            if replace_json(&self.path, &active).is_ok() {
+            let recorded = remember_rejection(&self.path, operation_id);
+            let cleaned = replace_json(&self.path, &active);
+            if cleaned.is_ok() {
                 self.changed();
             }
+            cleaned.or(recorded)?;
             return Ok(None);
         }
         if rejected(&self.path, operation_id)? {
@@ -243,8 +245,10 @@ impl RegistrationStore {
 }
 
 fn remember_rejection(path: &Path, operation_id: &str) -> io::Result<()> {
-    // Keep the terminal decision even if the enrollment file cannot be removed.
-    replace_json(&path.with_extension("rejected.json"), &operation_id)
+    if !rejected(path, operation_id)? {
+        replace_json(&path.with_extension("rejected.json"), &operation_id)?;
+    }
+    Ok(())
 }
 
 fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
@@ -256,7 +260,7 @@ fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
 }
 
 impl Registration {
-    fn checked_enrollment(&self, path: &Path) -> io::Result<Option<Enrollment>> {
+    pub(super) fn checked_enrollment(&self, path: &Path) -> io::Result<Option<Enrollment>> {
         let Some(enrollment) = &self.enrollment else {
             return Ok(None);
         };

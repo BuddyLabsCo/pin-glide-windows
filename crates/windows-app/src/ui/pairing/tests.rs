@@ -210,7 +210,7 @@ fn refresh_starts_a_new_pairing_while_exit_joins_the_previous_cancellation() {
         let mut delete = BufReader::new(accept());
         let (request, headers, _) = peer::read_request_parts(&mut delete);
         assert_eq!(request, "DELETE /v2/pairing-sessions/previous HTTP/1.1\r\n");
-        peer::assert_bearer(&headers);
+        peer::assert_bearer(&headers, peer::TOKEN);
 
         let started = Instant::now();
         PAIRING
