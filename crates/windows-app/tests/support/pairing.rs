@@ -127,10 +127,11 @@ pub fn accept(acceptor: &TlsAcceptor, listener: &TcpListener) -> Connection {
     acceptor.accept(tls::accept_loopback(listener)).unwrap()
 }
 
-pub fn assert_bearer(headers: &[String]) {
+pub fn assert_bearer(headers: &[String], credential: &str) {
+    let expected = format!("Bearer {credential}");
     assert!(headers.iter().any(|header| {
         header.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization") && value.trim() == format!("Bearer {TOKEN}")
+            name.eq_ignore_ascii_case("authorization") && value.trim() == expected
         })
     }));
 }
@@ -142,7 +143,7 @@ pub fn accept_completion(connection: Connection, session_id: &str) -> BufReader<
         request,
         format!("POST /v2/pairing-sessions/{session_id}/complete HTTP/1.1\r\n")
     );
-    assert_bearer(&headers);
+    assert_bearer(&headers, TOKEN);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
         json!({"keyConfirmation":"confirmed"})
@@ -178,7 +179,7 @@ pub fn assert_delete(stream: Connection, session: &str) {
         request,
         format!("DELETE /v2/pairing-sessions/{session} HTTP/1.1\r\n")
     );
-    assert_bearer(&headers);
+    assert_bearer(&headers, TOKEN);
     no_content(stream.get_mut());
 }
 
@@ -271,13 +272,18 @@ pub fn assert_peer_left(socket: &mut Socket) {
     ));
 }
 
-pub fn assert_redeem(connection: &mut BufReader<Connection>, session_id: &str, attempt: i32) {
+pub fn assert_redeem(
+    connection: &mut BufReader<Connection>,
+    session_id: &str,
+    attempt: i32,
+) -> String {
     let (request, headers, body) = read_request_parts(connection);
     assert_eq!(
         request,
         format!("POST /v2/pairing-sessions/{session_id}/receiver-token HTTP/1.1\r\n")
     );
-    assert_bearer(&headers);
+    assert_bearer(&headers, TOKEN);
     let body: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(body["attempt"], attempt);
+    body["operationId"].as_str().unwrap().to_owned()
 }

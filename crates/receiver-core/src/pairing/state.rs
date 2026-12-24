@@ -72,6 +72,36 @@ impl<Token> EnrollmentPhase<Token> {
             _ => EnrollmentAction::Fail,
         }
     }
+
+    pub(crate) fn can_save_after(&self, previous: Option<&Self>, expires_at: SystemTime) -> bool
+    where
+        Token: PartialEq,
+    {
+        let Some(previous) = previous else {
+            return matches!(self, Self::Attempt0(_));
+        };
+        let next = self.as_ref();
+        let event = match next {
+            EnrollmentPhase::Attempt0(_) => return false,
+            EnrollmentPhase::Attempt1(_) => EnrollmentEvent::Uncertain,
+            EnrollmentPhase::Issued(token) => EnrollmentEvent::Issued(token),
+        };
+        match previous
+            .as_ref()
+            .advance(event, SystemTime::now(), expires_at)
+        {
+            EnrollmentAction::Redeem(_, phase) | EnrollmentAction::Connect(phase) => phase == next,
+            EnrollmentAction::Fail => false,
+        }
+    }
+
+    fn as_ref(&self) -> EnrollmentPhase<&Token> {
+        match self {
+            Self::Attempt0(token) => EnrollmentPhase::Attempt0(token),
+            Self::Attempt1(token) => EnrollmentPhase::Attempt1(token),
+            Self::Issued(token) => EnrollmentPhase::Issued(token),
+        }
+    }
 }
 
 pub fn pairing_lifetime(

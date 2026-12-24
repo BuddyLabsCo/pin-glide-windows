@@ -331,6 +331,10 @@ impl RegistrationStore {
     {
         let _writer = registration_writer()?;
         let mut next = self.read()?;
+        if next.enrollment.is_some() && next.checked_enrollment(&self.path)?.is_none() {
+            next.enrollment = None;
+            next.provisional_pairing = None;
+        }
         let value = change(&mut next)?;
         next.version = CURRENT_VERSION;
         replace_json(&self.path, &next)?;

@@ -10,7 +10,6 @@ use slint::{
     winit_030::winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows},
 };
 use std::{
-    fs,
     io::BufReader,
     net::TcpListener,
     path::Path,
@@ -37,6 +36,7 @@ mod window_size;
 
 use completion_frames::capture;
 use fixture::*;
+use name_clipboard::saved_name;
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -296,14 +296,6 @@ fn verify_pending_name_route(window: &PairingWindow) {
     assert_eq!(window.get_sender_name(), "Draft");
 }
 
-fn saved_name(path: &Path) -> String {
-    let stored: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    stored["active_pairings"]["pairing-1"]["name"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
 fn verify_naming(
     window: &PairingWindow,
     store: &Path,
@@ -321,16 +313,27 @@ fn verify_naming(
         if (state == "duplicate") != duplicate {
             continue;
         }
-        window.set_sender_name(input.into());
+        let long_name = state == "too-long";
         window.set_name_error("".into());
+        if long_name {
+            name_clipboard::preset_long_name(window, input);
+        } else {
+            window.set_sender_name(input.into());
+        }
         if let Some(directory) = evidence {
             capture(
                 window.window(),
                 &directory.join(format!("pair-done-input-{state}.ppm")),
             );
         }
+        if long_name {
+            name_clipboard::type_long_name(window, input);
+        }
         window.invoke_finish_naming();
         assert_eq!(window.get_name_error(), error);
+        if long_name {
+            name_clipboard::assert_long_name_end(window);
+        }
         assert!(window.window().is_visible());
         assert_eq!(saved_name(store), "未命名设备");
         if let Some(directory) = evidence {

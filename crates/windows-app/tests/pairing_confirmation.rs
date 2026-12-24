@@ -381,7 +381,7 @@ fn accept_redemption(
         request,
         "POST /v2/pairing-sessions/session-1/receiver-token HTTP/1.1\r\n"
     );
-    assert_bearer(&headers);
+    assert_bearer(&headers, TOKEN);
     let body: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(body["attempt"], attempt);
     assert!(!body["operationId"].as_str().unwrap().is_empty());

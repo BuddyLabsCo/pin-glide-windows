@@ -84,23 +84,24 @@ async fn issue_credential(
         let newly_issued = matches!(event, EnrollmentEvent::Issued(_));
         let action = pending
             .phase
+            .clone()
             .advance(event, SystemTime::now(), pending.expires_at);
         match action {
             EnrollmentAction::Redeem(attempt, phase) => {
-                pending.phase = phase;
                 updates.publish(if attempt == 1 {
                     PairingProgress::Checking
                 } else {
                     PairingProgress::CredentialReady
                 });
-                registration.save_registration(|| store.save_enrollment(&pending))?;
+                registration.save_registration(|| store.save_enrollment(&pending, &phase))?;
+                pending.phase = phase;
                 event = pending.redeem(service, store).await?;
             }
             EnrollmentAction::Connect(phase) => {
-                pending.phase = phase;
                 if newly_issued {
-                    registration.save_registration(|| store.save_enrollment(&pending))?;
+                    registration.save_registration(|| store.save_enrollment(&pending, &phase))?;
                 }
+                pending.phase = phase;
                 break;
             }
             EnrollmentAction::Fail => return reject(store, registration, &pending.operation_id),
