@@ -148,7 +148,11 @@ pub fn accept_with_timeout(
     }
 }
 
-fn accept_request(acceptor: &TlsAcceptor, listener: &TcpListener, timeout: Duration) -> Connection {
+pub fn accept_request(
+    acceptor: &TlsAcceptor,
+    listener: &TcpListener,
+    timeout: Duration,
+) -> Connection {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline

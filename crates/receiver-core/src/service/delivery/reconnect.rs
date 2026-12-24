@@ -167,9 +167,10 @@ impl ConnectionLoop {
                 },
             );
             let mut open = std::pin::pin!(open);
+            let refresh_after_upgrade = credential.recovery_refresh_pending();
             tokio::select! {
                 biased;
-                snapshot = reconcile(service, credential, queue, host, current) => {
+                snapshot = reconcile(service, credential, queue, host, current), if !refresh_after_upgrade => {
                     match snapshot {
                         Reconciliation::CredentialRejected => {
                             host.delivery_status(DeliveryStatus::Credential);

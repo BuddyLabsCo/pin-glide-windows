@@ -20,6 +20,7 @@ use crate::{
 
 pub enum PairingTarget<'a> {
     NewReceiver,
+    RecoverReceiver,
     AddSender(&'a ReceiverCredential),
 }
 
@@ -77,6 +78,13 @@ impl Core {
             let material = PairingMaterial::generate().map_err(|_| PairingOutcome::CreateFailed)?;
             let result = match target {
                 PairingTarget::NewReceiver => service.new_receiver().await,
+                PairingTarget::RecoverReceiver => {
+                    let id = self
+                        .registration()
+                        .recovery_target()
+                        .map_err(|_| PairingOutcome::CreateFailed)?;
+                    service.recover_receiver(id).await
+                }
                 PairingTarget::AddSender(credential) => {
                     if credential.is_unavailable().unwrap_or(true) {
                         return Err(PairingOutcome::CreateFailed);

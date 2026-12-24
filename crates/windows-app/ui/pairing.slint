@@ -306,6 +306,8 @@ export component PairingWindow inherits Window {
     in-out property <string> name-error;
     in-out property <bool> invalid-paste;
     out property <bool> name-focused: name-form.name-focused;
+    in property <bool> recovering-receiver;
+    callback register-new-receiver();
     callback refresh();
     callback back();
     callback finish-naming();
@@ -468,6 +470,10 @@ export component PairingWindow inherits Window {
                 clicked => { root.refresh(); }
             }
 
+            if root.recovering-receiver: Button {
+                text: root.chinese ? "注册新接收端" : "Register a new Receiver";
+                clicked => { root.register-new-receiver(); }
+            }
             Rectangle {
                 horizontal-stretch: 1;
             }

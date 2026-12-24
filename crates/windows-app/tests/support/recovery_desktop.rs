@@ -28,8 +28,10 @@ use windows_sys::Win32::{
 
 #[test]
 #[ignore = "requires an unlocked Windows desktop"]
-fn denied_receiver_credential_opens_explicit_replacement_from_main() {
-    if !desktop_child("denied_receiver_credential_opens_explicit_replacement_from_main") {
+fn denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registration() {
+    if !desktop_child(
+        "denied_receiver_credential_opens_recovery_and_failed_approval_keeps_registration",
+    ) {
         return;
     }
     select_backend();
@@ -67,12 +69,21 @@ fn denied_receiver_credential_opens_explicit_replacement_from_main() {
                     .all(|header| !header.to_ascii_lowercase().starts_with("authorization:"))
             );
             assert_eq!(
-                serde_json::from_slice::<Value>(&body).unwrap()["mode"],
-                "new_receiver"
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"mode":"recover_receiver","receiverId":"receiver-1"})
             );
             creation.send(()).unwrap();
+            let mut waiting = snapshot("recovery", "awaiting_authorization", 30);
+            waiting["mode"] = json!("recover_receiver");
+            write_response(replacement.get_mut(), "201 Created", &json!({
+                "session":waiting, "pairingToken":TOKEN, "pairingTokenExpiresAt":waiting["expiresAt"]
+            }));
+            drop(replacement);
+            let mut events = accept_events(accept(&tls, &listener), "recovery");
+            send_state(&mut events, &waiting);
             finishing.recv_timeout(Duration::from_secs(10)).unwrap();
-            write_response(replacement.get_mut(), "503 Service Unavailable", &json!({}));
+            events.close(None).unwrap();
+            assert_delete(accept(&tls, &listener), "recovery");
         });
         let main = ui::open_registered(true, path.clone(), move || Some(service.clone()))
             .unwrap()
@@ -89,18 +100,21 @@ fn denied_receiver_credential_opens_explicit_replacement_from_main() {
         click(main.window(), 200.0, 188.0);
         let pairing = ui::visible_pairing().unwrap();
         assert!(!pairing.get_adding_device());
+        assert!(pairing.get_recovering_receiver());
         assert_eq!(pairing.get_stage(), PairingStage::Preparing);
         evidence(pairing.window(), "pair-rejected-r-preparing");
         wait_for(
             || requested.try_recv().is_ok(),
-            "replacement starts without the denied R",
+            "recovery starts without the denied R",
         )
         .await;
+        wait_for(|| pairing.get_stage() == PairingStage::Waiting, "recovery QR").await;
+        assert!(pairing.get_qr().to_rgb8().is_some());
         finish.send(()).unwrap();
         server.join().unwrap();
         wait_for(
-            || pairing.get_stage() == PairingStage::CreateFailed,
-            "replacement failure reached the UI",
+            || pairing.get_stage() == PairingStage::Failed,
+            "approval failure reached the UI",
         )
         .await;
         wait_for(

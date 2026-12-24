@@ -7,7 +7,10 @@ fn unavailable(status: DeliveryStatus, adding: bool, progress: &PairingProgress)
     match status {
         DeliveryStatus::Revoked => adding,
         DeliveryStatus::Credential if adding => matches!(progress, PairingProgress::Finished(_)),
-        DeliveryStatus::Credential => matches!(progress, PairingProgress::Completed { .. }),
+        DeliveryStatus::Credential => matches!(
+            progress,
+            PairingProgress::Completed { .. } | PairingProgress::RecoveryConnected
+        ),
         _ => false,
     }
 }

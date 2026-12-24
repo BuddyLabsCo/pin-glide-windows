@@ -304,13 +304,10 @@ impl PairingAttempt {
         save().map_err(|_| PairingOutcome::Failed)
     }
 
-    pub fn promote(
-        &self,
-        commit: impl FnOnce() -> io::Result<Option<String>>,
-    ) -> Result<String, PairingOutcome> {
+    pub fn promote<T>(&self, commit: impl FnOnce() -> io::Result<T>) -> Result<T, PairingOutcome> {
         // Cancellation and replacement take the same lock. Release it before waking the host.
         let mut state = self.current_for(PairingStatus::Registering)?;
-        let pairing_id = commit().ok().flatten().ok_or(PairingOutcome::Failed)?;
+        let committed = commit().map_err(|_| PairingOutcome::Failed)?;
         state.snapshot.pairing = Some(PairingStatus::Finished(PairingOutcome::KeyConfirmed(
             SessionState::Completed,
         )));
@@ -318,7 +315,7 @@ impl PairingAttempt {
         self.observer
             .commands
             .enqueue(state, Event::State(snapshot));
-        Ok(pairing_id)
+        Ok(committed)
     }
 }
 

@@ -26,7 +26,7 @@ fn rejected_add_sender(duplicate: bool) {
     let path = directory.path().join("registration.json");
     let old_key = [21; 32];
     let original = json!({
-        "version":5, "receiver_id":"receiver-1",
+        "version":6, "receiver_id":"receiver-1",
         "protected_receiver_token":dpapi::protect(RECEIVER_TOKEN.as_bytes()),
         "active_pairings":{"old-pairing":{
             "sender_id":"old-sender", "name":"Original", "protected_key":dpapi::protect(&old_key)
@@ -197,7 +197,7 @@ fn a_superseded_add_sender_report_survives_the_session_deadline() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("registration.json");
         let original = json!({
-            "version":5, "receiver_id":"receiver-1",
+            "version":6, "receiver_id":"receiver-1",
             "protected_receiver_token":dpapi::protect(RECEIVER_TOKEN.as_bytes()),
             "active_pairings":{}, "provisional_pairing":null,
         });

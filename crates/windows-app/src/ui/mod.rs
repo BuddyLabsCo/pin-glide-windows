@@ -307,12 +307,10 @@ fn registered_window(
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
         let unavailable = window.get_receiver_credential_missing() || window.get_receiver_revoked();
-        let adding = match registration_snapshot(&pairing_store) {
-            Ok(snapshot) => snapshot.status == RegistrationStatus::Registered,
-            Err(_) if unavailable => false,
-            Err(_) => return,
-        } && !pairing::enrolling();
-        let result = pairing::open_from_main(window.get_chinese(), start.clone(), adding);
+        let Some(phase) = pairing::main_action(&pairing_store, unavailable) else {
+            return;
+        };
+        let result = pairing::open_from_main(window.get_chinese(), start.clone(), phase);
         match result {
             Ok(pairing) if pairing.window().is_visible() => {
                 let _ = window.hide();

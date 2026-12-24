@@ -124,7 +124,7 @@ impl PairingEvents {
             Some("credential_ready") => {
                 let ready: CredentialReady =
                     serde_json::from_value(event).map_err(|_| SubscriptionError::Protocol)?;
-                if self.mode != pairing_session_view::Mode::NewReceiver
+                if self.mode == pairing_session_view::Mode::AddSender
                     || ready.session_id != self.session_id
                     || ready.receiver_id != self.receiver_id
                     || OffsetDateTime::parse(&ready.expires_at, &Rfc3339).ok()
@@ -159,6 +159,9 @@ impl PairingEvents {
                 ) | (
                     pairing_session_view::Mode::AddSender,
                     AnonymousSchema26::AddSender
+                ) | (
+                    pairing_session_view::Mode::RecoverReceiver,
+                    AnonymousSchema26::RecoverReceiver
                 )
             )
         {
@@ -183,7 +186,11 @@ impl PairingEvents {
             receiver_confirmed: session.receiver_confirmed,
             sender_confirmed: session.sender_confirmed,
         }
-        .validated(&self.session_id, &self.receiver_id)
+        .validated(
+            &self.session_id,
+            &self.receiver_id,
+            self.mode == pairing_session_view::Mode::RecoverReceiver,
+        )
         .map(PairingEvent::State)
         .ok_or(SubscriptionError::Protocol)
     }

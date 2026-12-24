@@ -89,6 +89,9 @@ where
         let mut lifetime = Some(lifetime);
         let (queue, host) = (self.queue, self.updates);
         let mut reconciled = false;
+        // Hold Receipts until recovery decides which existing keys can be used.
+        let mut awaiting_recovery =
+            reconciliation.is_some_and(|(_, credential)| credential.recovery_refresh_pending());
         let mut snapshot = std::pin::pin!(async move {
             if let Some((service, credential)) = reconciliation {
                 reconcile(service, credential, queue, host, current).await
@@ -150,7 +153,7 @@ where
                         None
                     };
                     Some((queue, delivery))
-                }, if capacity.is_none() && !self.flushing && receipt_capacity.is_some() => {
+                }, if !awaiting_recovery && capacity.is_none() && !self.flushing && receipt_capacity.is_some() => {
                     match permit {
                         Some(permit) => capacity = Some(permit),
                         None => return DeliveryStatus::Disconnected,
@@ -160,6 +163,10 @@ where
                 event = timeout_at(deadline, self.next_event(capacity.is_some())) => event,
                 result = &mut snapshot, if !reconciled => {
                     reconciled = true;
+                    if awaiting_recovery && matches!(result, Reconciliation::CredentialRejected) {
+                        return DeliveryStatus::Credential;
+                    }
+                    awaiting_recovery = false;
                     if matches!(result, Reconciliation::CredentialRejected) {
                         if self.probe.is_none() {
                             self.updates.delivery_status(self.queue.connected_status());

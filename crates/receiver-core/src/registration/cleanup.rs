@@ -176,6 +176,9 @@ impl RegistrationStore {
         }
 
         let receiver = credential.receiver_id();
+        if next.recovery_refresh_pending {
+            return self.reconcile_recovery(next, receiver, revision, remote, current, notify);
+        }
         let removed: Vec<_> = next
             .active_pairings
             .iter()
@@ -448,10 +451,7 @@ impl RegistrationStore {
         for event in &durable {
             if let Some(entry) = &registration.enrollment
                 && event.rejects_enrollment(entry)
-                && registration
-                    .provisional_pairing
-                    .as_ref()
-                    .is_some_and(|pairing| entry.matches(pairing))
+                && entry.matches_staging(registration.provisional_pairing.as_ref())
             {
                 let _ = super::enrollment::remember_rejection(&self.path, &entry.operation_id);
             }
@@ -493,5 +493,6 @@ fn merge(durable: &mut Vec<Cleanup>, entries: &[Cleanup]) -> bool {
     durable.len() != before
 }
 
+mod recovery;
 #[cfg(test)]
 mod tests;

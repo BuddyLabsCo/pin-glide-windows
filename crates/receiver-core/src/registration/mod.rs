@@ -36,7 +36,7 @@ pub mod pending_add;
 mod sender_names;
 pub use sender_names::SenderNameError;
 
-const CURRENT_VERSION: u32 = 5;
+const CURRENT_VERSION: u32 = 6;
 static WRITER: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -136,6 +136,8 @@ struct Registration {
     receiver_revoked: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     receiver_credential_rejected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recovery_refresh_pending: bool,
     active_pairings: BTreeMap<String, ProtectedPairing>,
     provisional_pairing: Option<ProvisionalPairing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,7 +260,7 @@ impl RegistrationStore {
         sender_id: &str,
     ) -> Option<DeliveryTarget> {
         let mut stored = self.read().ok()?;
-        if stored.receiver_id.as_deref() != Some(receiver_id) {
+        if stored.recovery_refresh_pending || stored.receiver_id.as_deref() != Some(receiver_id) {
             return None;
         }
         let pairing = stored.active_pairings.remove(pairing_id)?;
@@ -290,29 +292,6 @@ impl RegistrationStore {
                 .filter_map(|(id, pairing)| pairing.name.map(|name| (id, name)))
                 .collect(),
         })
-    }
-
-    pub fn snapshot(&self) -> io::Result<RegistrationSnapshot> {
-        let stored = self.read()?;
-        let status = if stored.receiver_revoked {
-            RegistrationStatus::Revoked
-        } else if !stored.has_registration() {
-            RegistrationStatus::Unregistered
-        } else if stored.credential(self).is_ok() {
-            RegistrationStatus::Registered
-        } else {
-            RegistrationStatus::MissingCredential
-        };
-        let pairings = stored
-            .active_pairings
-            .into_iter()
-            .map(|(pairing_id, pairing)| SenderDevice {
-                pairing_id,
-                needs_repair: pairing.key(&self.storage).is_none(),
-                name: pairing.name.unwrap_or_default(),
-            })
-            .collect();
-        Ok(RegistrationSnapshot { status, pairings })
     }
 
     pub fn delete_unreadable_pairing(&self, pairing_id: &str) -> io::Result<()> {
@@ -479,7 +458,7 @@ impl Registration {
         else {
             return Err(io::ErrorKind::NotFound.into());
         };
-        ReceiverCredential::recover(store, id, protected, false)
+        ReceiverCredential::recover(store, id, protected, false, self.recovery_refresh_pending)
     }
 }
 
@@ -491,6 +470,7 @@ impl Default for Registration {
             protected_receiver_token: None,
             receiver_revoked: false,
             receiver_credential_rejected: false,
+            recovery_refresh_pending: false,
             active_pairings: BTreeMap::new(),
             provisional_pairing: None,
             enrollment: None,

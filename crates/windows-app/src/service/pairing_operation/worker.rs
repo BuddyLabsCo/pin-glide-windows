@@ -50,6 +50,13 @@ pub(super) fn spawn(
             }),
     };
     let window_store = store.clone();
+    #[cfg(windows)]
+    let recovering_receiver = matches!(start, PairingStart::RecoverReceiver)
+        || (matches!(start, PairingStart::ResumePending)
+            && store
+                .as_ref()
+                .and_then(|store| store.enrollment().ok().flatten())
+                .is_some_and(|pending| pending.recovering_receiver));
     let worker = thread::Builder::new()
         .name("pairing".into())
         .spawn(move || {
@@ -123,6 +130,8 @@ pub(super) fn spawn(
         worker,
         inbox,
         store: window_store,
+        #[cfg(windows)]
+        recovering_receiver,
     }
 }
 
@@ -163,7 +172,7 @@ async fn drive_pairing(
                 }
                 return;
             }
-            (Ok(Some(pending)), PairingStart::Fresh)
+            (Ok(Some(pending)), PairingStart::Fresh | PairingStart::RecoverReceiver)
                 if store
                     .finish_enrollment(&pending.operation_id, false)
                     .is_err() =>
@@ -185,6 +194,7 @@ async fn drive_pairing(
     };
     let target = match existing {
         Some(ref credential) => PairingTarget::AddSender(credential),
+        None if matches!(start, PairingStart::RecoverReceiver) => PairingTarget::RecoverReceiver,
         None => PairingTarget::NewReceiver,
     };
     let publish = |observer| updates.pairing_changed(observer);
@@ -221,8 +231,11 @@ async fn finish_pairing(
         return;
     }
     if let Some(store) = store {
-        let result = attempt
-            .promote(|| store.finish_add_sender(&session.session_id, &session.receiver_id, true));
+        let result = attempt.promote(|| {
+            store
+                .finish_add_sender(&session.session_id, &session.receiver_id, true)?
+                .ok_or(std::io::ErrorKind::InvalidData.into())
+        });
         if let Ok(pairing_id) = result {
             drop(pending_add);
             updates.publish(PairingProgress::Completed { pairing_id });

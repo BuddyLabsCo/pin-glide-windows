@@ -21,6 +21,8 @@ use tokio_tungstenite::tungstenite::{
 
 #[path = "support/storage.rs"]
 mod platform;
+#[path = "pairing_session/recovery.rs"]
+mod recovery;
 #[path = "support/sender.rs"]
 mod sender;
 #[path = "support/socket.rs"]

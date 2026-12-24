@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::RegistrationStore;
+use super::{RegistrationSnapshot, RegistrationStatus, RegistrationStore, SenderDevice};
 use crate::{DeliveryStatus, delivery::usable_correlation};
 
 pub(super) struct RegistrationChanges {
@@ -37,6 +37,30 @@ pub(super) fn for_path(path: &Path) -> Arc<RegistrationChanges> {
 }
 
 impl RegistrationStore {
+    pub fn snapshot(&self) -> std::io::Result<RegistrationSnapshot> {
+        let stored = self.read()?;
+        let status = if stored.receiver_revoked {
+            RegistrationStatus::Revoked
+        } else if !stored.has_registration() {
+            RegistrationStatus::Unregistered
+        } else if stored.credential(self).is_ok() {
+            RegistrationStatus::Registered
+        } else {
+            RegistrationStatus::MissingCredential
+        };
+        let pairings = stored
+            .active_pairings
+            .into_iter()
+            .filter(|_| !stored.recovery_refresh_pending)
+            .map(|(pairing_id, pairing)| SenderDevice {
+                pairing_id,
+                needs_repair: pairing.key(&self.storage).is_none(),
+                name: pairing.name.unwrap_or_default(),
+            })
+            .collect();
+        Ok(RegistrationSnapshot { status, pairings })
+    }
+
     /// Whether an active Pairing has recoverable key material.
     pub fn has_pairings(&self) -> std::io::Result<bool> {
         Ok(self.usable_pairings(&self.read()?))
@@ -53,6 +77,7 @@ impl RegistrationStore {
         match self.read() {
             Ok(stored)
                 if stored.receiver_id.as_deref() == Some(receiver_id)
+                    && !stored.recovery_refresh_pending
                     && self.usable_pairings(&stored) =>
             {
                 DeliveryStatus::Ready

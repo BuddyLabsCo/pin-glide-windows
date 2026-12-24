@@ -20,6 +20,8 @@ use crate::{
 
 #[path = "tests/enrollment.rs"]
 mod enrollment;
+#[path = "tests/recovery.rs"]
+mod recovery;
 
 #[test]
 fn isolated_fixture_has_no_default_service_connection() {
