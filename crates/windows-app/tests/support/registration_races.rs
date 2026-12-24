@@ -1,15 +1,16 @@
 use std::{
     fs,
-    io::BufReader,
+    io::{BufReader, ErrorKind},
+    os::windows::fs::OpenOptionsExt,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
-use receiver_core::{Command, Core, PairingStatus};
+use receiver_core::{Command, Core, PairingStatus, Storage, registration::ReceiverStartup};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 use windows_app::service::{
@@ -27,6 +28,126 @@ fn previous_registration() -> String {
         }}
     })
     .to_string()
+}
+
+#[test]
+fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = Storage {
+        directory: directory.path().into(),
+        protect: |bytes| Ok(bytes.iter().map(|byte| !byte).collect()),
+        unprotect: |bytes| {
+            Ok(zeroize::Zeroizing::new(
+                bytes.iter().map(|byte| !byte).collect(),
+            ))
+        },
+    };
+    let protect = |bytes: &[u8]| (storage.protect)(bytes).unwrap();
+    let path = directory.path().join("registration.json");
+    let prior = json!({
+        "version": 4, "receiver_id": "previous",
+        "protected_receiver_token": protect(b"previous-r"), "active_pairings": {}
+    })
+    .to_string();
+    fs::write(&path, &prior).unwrap();
+    let (listener, service) = listen();
+    listener.set_nonblocking(true).unwrap();
+    let staged = json!({
+        "version": 4, "active_pairings": {},
+        "provisional_pairing": {
+            "session_id": "resume", "receiver_id": "receiver-1",
+            "pairing_id": "pairing-1", "sender_id": "sender-1", "protected_key": protect(&[8; 32])
+        },
+        "enrollment": {
+            "origin": service.origin(), "session_id": "resume", "receiver_id": "receiver-1",
+            "operation_id": "original-operation", "expires_at": SystemTime::now() + Duration::from_secs(60),
+            "phase": {"Attempt0": protect(TOKEN.as_bytes())}
+        }
+    })
+    .to_string();
+    let pending = path.with_extension("pending.json");
+    fs::write(&pending, &staged).unwrap();
+    let core = Arc::new(Core::start(storage, true, || {}).unwrap());
+    assert_eq!(
+        core.registration().startup(),
+        ReceiverStartup::PendingEnrollment {
+            recovering_receiver: false
+        }
+    );
+
+    let blocked = fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(&pending)
+        .unwrap();
+    let resume = || {
+        let service = service.clone();
+        PairingOperation::start_on(
+            &core,
+            || Some(0),
+            move || Some(service),
+            PairingStart::ResumePending,
+        )
+    };
+    let no_connection = || {
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock),
+            "automatic resume contacted the Service without reading a pending enrollment"
+        );
+    };
+    let assert_retryable = || {
+        let failed = resume();
+        wait_for(
+            || {
+                no_connection();
+                matches!(
+                    failed.current(),
+                    PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable)
+                )
+            },
+            "the unavailable pending enrollment did not report a retryable result",
+        );
+        failed.shutdown();
+        no_connection();
+    };
+    assert_retryable();
+    drop(blocked);
+    assert_eq!(fs::read(&path).unwrap(), prior.as_bytes());
+    assert_eq!(fs::read(&pending).unwrap(), staged.as_bytes());
+
+    let parked = pending.with_extension("parked");
+    assert!(matches!(
+        core.registration().startup(),
+        ReceiverStartup::PendingEnrollment { .. }
+    ));
+    fs::rename(&pending, &parked).unwrap();
+    assert_retryable();
+    assert!(!pending.exists());
+    assert_eq!(fs::read(&path).unwrap(), prior.as_bytes());
+    fs::rename(&parked, &pending).unwrap();
+
+    let retry = resume();
+    let tls = acceptor();
+    let mut redemption = BufReader::new(accept(&tls, &listener));
+    assert_eq!(
+        assert_redeem(&mut redemption, "resume", 1),
+        "original-operation"
+    );
+    write_response(
+        redemption.get_mut(),
+        "200 OK",
+        &json!({
+            "receiverId": "receiver-1", "receiverToken": RECEIVER_TOKEN
+        }),
+    );
+    let mut delivery = accept_delivery(accept(&tls, &listener));
+    wait_for(
+        || retry.delivery_status() == DeliveryStatus::Ready,
+        "the original pending enrollment did not complete after restoring reads",
+    );
+    assert!(!pending.exists());
+    retry.shutdown();
+    assert_peer_left(&mut delivery);
 }
 
 fn wait_for_cancellation(operation: &PairingOperation) {

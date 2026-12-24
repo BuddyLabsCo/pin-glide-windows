@@ -105,6 +105,14 @@ impl Enrollment {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiverStartup {
+    Unregistered,
+    Registered,
+    PendingEnrollment { recovering_receiver: bool },
+    Unavailable,
+}
+
 impl RegistrationStore {
     pub fn recovery_target(&self) -> io::Result<String> {
         let active = self.read()?;
@@ -187,25 +195,40 @@ impl RegistrationStore {
         self.enrollment().is_ok_and(|entry| entry.is_some())
     }
 
+    pub fn startup(&self) -> ReceiverStartup {
+        match self.read_enrollment() {
+            Ok((Some(pending), _)) => ReceiverStartup::PendingEnrollment {
+                recovering_receiver: pending.recovering_receiver,
+            },
+            Ok((None, Ok(active))) if active.has_registration() => ReceiverStartup::Registered,
+            Ok((None, Ok(_))) => ReceiverStartup::Unregistered,
+            _ => ReceiverStartup::Unavailable,
+        }
+    }
+
+    /// Read pending work, including staged replacement of a malformed committed record.
     pub fn enrollment(&self) -> io::Result<Option<Enrollment>> {
+        self.read_enrollment().map(|(pending, _)| pending)
+    }
+
+    fn read_enrollment(&self) -> io::Result<(Option<Enrollment>, io::Result<Registration>)> {
         let staged = self.staged_enrollment()?;
         let active = self.read();
-        if let Some(pending) = staged.checked_enrollment(&self.enrollment_path())? {
-            if let Ok(active) = active
-                && active.receiver_id.as_ref() == Some(&pending.receiver_id)
-                && matches!(&pending.phase, EnrollmentPhase::Issued(token)
-                    if active.protected_receiver_token.as_ref() == Some(token))
-            {
-                return Ok(None);
-            }
-            return Ok(Some(pending));
-        }
-        match active {
-            Ok(active) if staged.provisional_pairing.is_none() => {
-                active.checked_enrollment(&self.path)
-            }
-            _ => Ok(None),
-        }
+        let pending = if let Some(pending) = staged.checked_enrollment(&self.enrollment_path())? {
+            let promoted = active.as_ref().is_ok_and(|active| {
+                active.receiver_id.as_ref() == Some(&pending.receiver_id)
+                    && matches!(&pending.phase, EnrollmentPhase::Issued(token)
+                        if active.protected_receiver_token.as_ref() == Some(token))
+            });
+            (!promoted).then_some(pending)
+        } else if staged.provisional_pairing.is_none()
+            && let Ok(active) = &active
+        {
+            active.checked_enrollment(&self.path)?
+        } else {
+            None
+        };
+        Ok((pending, active))
     }
 
     /// Save an initial attempt or a transition from the supplied enrollment snapshot.

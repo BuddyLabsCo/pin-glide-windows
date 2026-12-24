@@ -11,18 +11,23 @@ use super::{
 };
 use crate::storage::{Enrollment, RegistrationStore};
 
+pub(super) enum EnrollmentStart {
+    Confirmed(PairingSession),
+    Persisted(Enrollment),
+}
+
 pub(super) async fn finish_enrollment(
     service: &Service,
     store: &RegistrationStore,
     updates: &ProgressUpdates,
     stopping: impl Future + Unpin,
     attempt: PairingAttempt,
-    session: Option<PairingSession>,
+    source: EnrollmentStart,
 ) {
     let result = tokio::select! {
         biased;
         _ = stopping => return,
-        result = register(service, store, updates, &attempt, session) => result,
+        result = register(service, store, updates, &attempt, source) => result,
     };
     if result.is_err() {
         updates.registration_failed(&attempt);
@@ -34,25 +39,17 @@ async fn register(
     store: &RegistrationStore,
     updates: &ProgressUpdates,
     attempt: &PairingAttempt,
-    session: Option<PairingSession>,
+    source: EnrollmentStart,
 ) -> Result<(), PairingOutcome> {
-    let pending = match session.as_ref() {
-        Some(session) => start(service, store, session)?,
-        None => store
-            .enrollment()
-            .ok()
-            .flatten()
-            .ok_or(PairingOutcome::Failed)?,
+    let (pending, event) = match source {
+        EnrollmentStart::Confirmed(session) => {
+            (start(service, store, &session)?, EnrollmentEvent::Start)
+        }
+        EnrollmentStart::Persisted(pending) => (pending, EnrollmentEvent::Resume),
     };
     if pending.origin != service.origin() {
         return Err(PairingOutcome::Failed);
     }
-    let event = if session.is_some() {
-        EnrollmentEvent::Start
-    } else {
-        EnrollmentEvent::Resume
-    };
-    drop(session);
     let operation_id = pending.operation_id.clone();
     let session_id = pending.session_id.clone();
     let result = async {

@@ -57,6 +57,7 @@ pub struct PairingOperation {
 #[derive(Clone, Copy)]
 pub enum PairingStart {
     ResumePending,
+    StartupUnavailable,
     Fresh,
     RecoverReceiver,
     Registered,

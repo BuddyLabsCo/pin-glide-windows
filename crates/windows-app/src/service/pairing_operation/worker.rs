@@ -17,7 +17,11 @@ use super::{
     OriginalTarget, PairingOperation, PairingProgress, PairingStart, Progress, ProgressUpdates,
     RegistrationStore, Service, SmsReceiver, Worker,
 };
-use crate::service::{DeliveryStatus, enrollment::finish_enrollment, reconnect::Reconnect};
+use crate::service::{
+    DeliveryStatus,
+    enrollment::{EnrollmentStart, finish_enrollment},
+    reconnect::Reconnect,
+};
 
 pub(super) fn spawn(
     connect: impl FnOnce() -> Option<Service> + Send + 'static,
@@ -50,13 +54,14 @@ pub(super) fn spawn(
             }),
     };
     let window_store = store.clone();
-    #[cfg(windows)]
-    let recovering_receiver = matches!(start, PairingStart::RecoverReceiver)
-        || (matches!(start, PairingStart::ResumePending)
-            && store
-                .as_ref()
-                .and_then(|store| store.enrollment().ok().flatten())
-                .is_some_and(|pending| pending.recovering_receiver));
+    let start_failure = if matches!(
+        start,
+        PairingStart::ResumePending | PairingStart::StartupUnavailable
+    ) {
+        PairingOutcome::EnrollmentUnavailable
+    } else {
+        PairingOutcome::CreateFailed
+    };
     let worker = thread::Builder::new()
         .name("pairing".into())
         .spawn(move || {
@@ -68,6 +73,11 @@ pub(super) fn spawn(
                     .ok()
                     .map(Arc::new)
             });
+            if matches!(start, PairingStart::StartupUnavailable) {
+                updates.delivery_status(DeliveryStatus::RegistrationUnavailable);
+                updates.publish(PairingProgress::Finished(PairingOutcome::EnrollmentUnavailable));
+                return core;
+            }
             let registered = if matches!(start, PairingStart::Registered) {
                 let Some(store) = store.as_ref() else {
                     updates.delivery_status(DeliveryStatus::MissingCredential);
@@ -111,7 +121,7 @@ pub(super) fn spawn(
                 }
                 _ => {
                     updates.delivery_status(DeliveryStatus::Unconfigured);
-                    updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
+                    updates.publish(PairingProgress::Finished(start_failure));
                 }
             }
             // Keep standalone Core cleanup alive after disconnect until the host joins this operation.
@@ -119,9 +129,7 @@ pub(super) fn spawn(
         });
     let worker = worker.ok().map(|worker| (stop, worker));
     if worker.is_none() {
-        snapshot.send_replace(Progress::Display(PairingProgress::Finished(
-            PairingOutcome::CreateFailed,
-        )));
+        snapshot.send_replace(Progress::Display(PairingProgress::Finished(start_failure)));
         notify();
     }
     PairingOperation {
@@ -131,7 +139,7 @@ pub(super) fn spawn(
         inbox,
         store: window_store,
         #[cfg(windows)]
-        recovering_receiver,
+        recovering_receiver: false,
     }
 }
 
@@ -164,38 +172,53 @@ async fn drive_pairing(
     store: Option<&RegistrationStore>,
     start: PairingStart,
 ) {
-    if let Some(store) = store {
-        match (store.enrollment(), start) {
-            (Ok(Some(_)), PairingStart::ResumePending) => {
-                if let Some(attempt) = core.resume_registration() {
-                    finish_enrollment(service, store, updates, stopping, attempt, None).await;
-                }
-                return;
+    if matches!(start, PairingStart::ResumePending) {
+        match core.resume_pending_enrollment() {
+            Ok((attempt, pending)) => {
+                finish_enrollment(
+                    service,
+                    core.registration(),
+                    updates,
+                    stopping,
+                    attempt,
+                    EnrollmentStart::Persisted(pending),
+                )
+                .await;
             }
-            (Ok(Some(pending)), PairingStart::Fresh | PairingStart::RecoverReceiver)
-                if store
-                    .finish_enrollment(&pending.operation_id, false)
-                    .is_err() =>
-            {
+            Err(outcome) => {
+                if outcome == PairingOutcome::EnrollmentUnavailable {
+                    updates.delivery_status(DeliveryStatus::RegistrationUnavailable);
+                }
+                updates.publish(PairingProgress::Finished(outcome));
+            }
+        }
+        return;
+    }
+    if matches!(start, PairingStart::Fresh | PairingStart::RecoverReceiver)
+        && let Some(store) = store
+        && let Ok(Some(pending)) = store.enrollment()
+        && store
+            .finish_enrollment(&pending.operation_id, false)
+            .is_err()
+    {
+        updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
+        return;
+    }
+    let credential;
+    let target = match start {
+        PairingStart::Fresh => PairingTarget::NewReceiver,
+        PairingStart::RecoverReceiver => PairingTarget::RecoverReceiver,
+        PairingStart::AddSender => {
+            let Some(existing) = store.and_then(|store| store.receiver_credential().ok()) else {
                 updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
                 return;
-            }
-            _ => {}
+            };
+            credential = existing;
+            PairingTarget::AddSender(&credential)
         }
-    }
-    let existing = if matches!(start, PairingStart::AddSender) {
-        let Some(credential) = store.and_then(|store| store.receiver_credential().ok()) else {
-            updates.publish(PairingProgress::Finished(PairingOutcome::CreateFailed));
-            return;
-        };
-        Some(credential)
-    } else {
-        None
-    };
-    let target = match existing {
-        Some(ref credential) => PairingTarget::AddSender(credential),
-        None if matches!(start, PairingStart::RecoverReceiver) => PairingTarget::RecoverReceiver,
-        None => PairingTarget::NewReceiver,
+        PairingStart::ResumePending
+        | PairingStart::StartupUnavailable
+        | PairingStart::Registered => return,
     };
     let publish = |observer| updates.pairing_changed(observer);
     let Ok(pairing) = core.pair(service, target, &mut stopping, publish).await else {
@@ -224,7 +247,15 @@ async fn finish_pairing(
     };
     if !session.adding_sender() {
         if let Some(store) = store {
-            finish_enrollment(service, store, updates, stopping, attempt, Some(session)).await;
+            finish_enrollment(
+                service,
+                store,
+                updates,
+                stopping,
+                attempt,
+                EnrollmentStart::Confirmed(session),
+            )
+            .await;
         } else {
             updates.registration_failed(&attempt);
         }

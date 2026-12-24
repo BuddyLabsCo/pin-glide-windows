@@ -56,7 +56,7 @@ pub fn open_pairing(
     if reopen()? {
         return Ok(PAIRING.with_borrow(|pairing| pairing.as_ref().unwrap().window.clone_strong()));
     }
-    create_view(chinese, Rc::new(start), true, PairingStart::ResumePending)
+    create_view(chinese, Rc::new(start), true, PairingStart::Fresh)
 }
 
 pub fn visible_pairing() -> Option<PairingWindow> {
@@ -298,6 +298,9 @@ fn back() {
 
 fn refresh() {
     retirement::retire_unavailable();
+    if recovery::retry_startup() {
+        return;
+    }
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {
@@ -451,6 +454,7 @@ impl View {
             PairingProgress::Completed { .. } => PairingStage::Completed,
             PairingProgress::Finished(outcome) => match outcome {
                 PairingOutcome::CreateFailed => PairingStage::CreateFailed,
+                PairingOutcome::EnrollmentUnavailable => PairingStage::EnrollmentUnavailable,
                 PairingOutcome::RecoveryUnavailable => PairingStage::RecoveryUnavailable,
                 PairingOutcome::Failed | PairingOutcome::Superseded => PairingStage::Failed,
                 PairingOutcome::Expired => PairingStage::Expired,

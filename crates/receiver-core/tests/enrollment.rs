@@ -5,14 +5,65 @@ use std::{
 };
 
 use receiver_core::{
-    pairing::{EnrollmentAction as Action, EnrollmentEvent as Event, EnrollmentPhase as Phase},
-    registration::{PairingReference, RegistrationStore},
+    Core, PairingStatus,
+    pairing::{
+        EnrollmentAction as Action, EnrollmentEvent as Event, EnrollmentPhase as Phase,
+        PairingOutcome,
+    },
+    registration::{PairingReference, ReceiverStartup, RegistrationStore},
 };
 use serde_json::{Value, json};
 
 const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 const B: &str = "restricted credential";
 const R: &str = "receiver credential";
+
+#[test]
+fn startup_distinguishes_absent_unreadable_pending_and_registered_storage() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start(fixture::storage(&directory), true, || {}).unwrap();
+    let store = core.registration();
+    assert_eq!(store.startup(), ReceiverStartup::Unregistered);
+    assert!(matches!(
+        core.resume_pending_enrollment(),
+        Err(PairingOutcome::EnrollmentUnavailable)
+    ));
+
+    let path = store.path();
+    let invalid = br#"{"version":99}"#;
+    fs::write(path, invalid).unwrap();
+    assert_eq!(store.startup(), ReceiverStartup::Unavailable);
+    assert!(matches!(
+        core.resume_pending_enrollment(),
+        Err(PairingOutcome::EnrollmentUnavailable)
+    ));
+    assert_eq!(
+        core.snapshot().pairing,
+        Some(PairingStatus::Finished(
+            PairingOutcome::EnrollmentUnavailable
+        ))
+    );
+    assert_eq!(fs::read(path).unwrap(), invalid);
+    fs::remove_file(path).unwrap();
+
+    let pending = save_pending_attempt(store, true);
+    assert_eq!(pending, path);
+    assert_eq!(
+        store.startup(),
+        ReceiverStartup::PendingEnrollment {
+            recovering_receiver: false
+        }
+    );
+    let (attempt, enrollment) = core.resume_pending_enrollment().unwrap();
+    assert_eq!(enrollment.operation_id, "operation");
+    drop(attempt);
+    store.finish_enrollment("operation", false).unwrap();
+    assert_eq!(store.startup(), ReceiverStartup::Registered);
+    assert_eq!(
+        store.receiver_credential().unwrap().receiver_id(),
+        "receiver"
+    );
+}
 
 #[test]
 fn only_an_uncertain_original_attempt_can_retransmit_before_expiry() {

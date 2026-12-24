@@ -29,7 +29,7 @@ mod credential;
 pub use credential::ReceiverCredential;
 pub(crate) use credential::{CredentialRejection, ModelAuthority};
 mod enrollment;
-pub use enrollment::Enrollment;
+pub use enrollment::{Enrollment, ReceiverStartup};
 mod pairing_senders;
 pub use pairing_senders::PairingSenders;
 pub mod pending_add;
