@@ -9,7 +9,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     Storage,
-    delivery::{PopupClose, ReceivedSms},
+    delivery::PopupClose,
     pairing::{PairingOutcome, SessionState},
     registration::RegistrationStore,
     settings::{ModelSource, SettingsSnapshot, SettingsStore},
@@ -46,29 +46,8 @@ pub struct Snapshot {
     pub pairing: Option<PairingStatus>,
 }
 
-pub enum Command {
-    CancelPairing,
-    SessionLocked,
-    PopupClosed { order: u64, reason: PopupClose },
-    Refresh,
-    Delivery(DeliveryStatus),
-    Received(ReceivedSms),
-}
-
-pub enum Event {
-    Refresh,
-    State(Snapshot),
-    Original(ReceivedSms),
-}
-
-impl Event {
-    fn is_current(&self) -> bool {
-        match self {
-            Self::Original(message) => message.source.is_active(),
-            Self::State(_) | Self::Refresh => true,
-        }
-    }
-}
+mod events;
+pub use events::{Command, Event};
 
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
@@ -122,6 +101,13 @@ pub struct Commands {
 }
 
 impl Commands {
+    pub fn popup_undisplayable(&self, order: u64) -> io::Result<()> {
+        self.submit(Command::PopupClosed {
+            order,
+            reason: PopupClose::Evicted,
+        })
+    }
+
     pub fn submit(&self, command: Command) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
@@ -155,6 +141,7 @@ impl Commands {
                 {
                     let _ = target.set(reason);
                 }
+                state.pending.retain(Event::is_current);
                 return Ok(());
             }
             Command::Refresh => {
@@ -176,6 +163,9 @@ impl Commands {
                     return Ok(());
                 }
                 let order = message.original.arrival.order;
+                if message.source.order() != order {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
                 if state.popups.contains_key(&order) {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
@@ -183,6 +173,17 @@ impl Commands {
                     .popups
                     .insert(order, Arc::downgrade(&message.source.closed));
                 Event::Original(message)
+            }
+            Command::PopupUpdate(update) => {
+                if !update.source.is_active()
+                    || !state
+                        .popups
+                        .get(&update.source.order())
+                        .is_some_and(|target| target.ptr_eq(&Arc::downgrade(&update.source.closed)))
+                {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Event::PopupUpdate(update)
             }
         };
         self.enqueue(state, event);

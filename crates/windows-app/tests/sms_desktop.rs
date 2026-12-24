@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::delivery::{Arrival, Envelope, Inbox, Sms};
 use slint::{
     ComponentHandle, LogicalPosition, Window,
-    platform::{Key, PointerEventButton, WindowEvent},
+    platform::{Key, WindowEvent},
     winit_030::WinitWindowAccessor,
     winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
 };
@@ -35,7 +35,7 @@ use windows_app::{SmsWindow, select_backend, set_animation_preference_override, 
 
 #[path = "support/sms.rs"]
 mod sms;
-use sms::{Sample, capture, check_body_only_scroll, check_popup, samples};
+use sms::{Sample, capture, check_body_only_scroll, check_popup, click, samples};
 
 const SENDER_NAME: &str = "我的设备";
 static CLIPBOARD: Mutex<()> = Mutex::new(());
@@ -399,15 +399,4 @@ fn pixel_at(window: &Window, position: LogicalPosition) -> [u8; 3] {
     let point = position.to_physical(window.scale_factor());
     let pixel = &frame.as_slice()[(point.y as u32 * frame.width() + point.x as u32) as usize];
     [pixel.r, pixel.g, pixel.b]
-}
-
-fn click(window: &slint::Window, position: LogicalPosition) {
-    window.dispatch_event(WindowEvent::PointerPressed {
-        position,
-        button: PointerEventButton::Left,
-    });
-    window.dispatch_event(WindowEvent::PointerReleased {
-        position,
-        button: PointerEventButton::Left,
-    });
 }

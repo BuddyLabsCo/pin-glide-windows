@@ -52,14 +52,31 @@ pub enum PopupClose {
     Locked,
 }
 
+#[derive(PartialEq, Eq)]
+pub enum ExtractionState {
+    Pending,
+    /// Every completion without a usable result clears progress silently.
+    Finished(Option<String>),
+}
+
+pub struct PopupUpdate {
+    pub source: PopupSource,
+    pub state: ExtractionState,
+}
+
 #[derive(Clone)]
 pub struct PopupSource {
+    order: u64,
     pairing_id: String,
     inbox: Weak<Mutex<Inbox>>,
     pub(crate) closed: Arc<OnceLock<PopupClose>>,
 }
 
 impl PopupSource {
+    pub fn order(&self) -> u64 {
+        self.order
+    }
+
     pub fn closed(&self) -> Option<PopupClose> {
         self.closed.get().copied()
     }
@@ -80,6 +97,7 @@ impl PopupSource {
 impl Original {
     pub fn from_sender(self, sender_name: String, inbox: &Arc<Mutex<Inbox>>) -> ReceivedSms {
         let source = PopupSource {
+            order: self.arrival.order,
             pairing_id: self.pairing_id.clone(),
             inbox: Arc::downgrade(inbox),
             closed: Arc::default(),

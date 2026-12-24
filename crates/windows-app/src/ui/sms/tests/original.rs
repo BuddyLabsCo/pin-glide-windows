@@ -24,7 +24,7 @@ use crate::{application, ui::settings};
 mod fixture;
 
 #[test]
-#[ignore = "requires an unlocked interactive Windows desktop"]
+#[ignore = "requires an unlocked interactive Windows desktop and writes a synthetic code to the clipboard"]
 fn original_popups_follow_their_core_arrivals() {
     crate::fixture::run_isolated(
         |command| command.arg("--ignored").status().unwrap(),
@@ -46,8 +46,10 @@ fn original_popups_follow_their_core_arrivals() {
                 check_stale_callbacks(&inbox, handle).await;
                 check_eviction(&inbox).await;
                 check_original_layout(&inbox).await;
+                super::extraction::check_live_extraction(&inbox, &settings).await;
                 // SAFETY: this only queries the clipboard sequence.
                 assert_eq!(unsafe { GetClipboardSequenceNumber() }, clipboard);
+                super::extraction::check_live_copy(&inbox, handle).await;
                 slint::quit_event_loop().unwrap();
             })
             .unwrap();
@@ -188,6 +190,7 @@ async fn check_original_layout(inbox: &Arc<Mutex<Inbox>>) {
             let scale = popup.window().scale_factor();
             check_short_work_area(inbox, &sample.sms, scale).await;
             check_one_line_popups(sample, scale).await;
+            super::extraction::check_live_one_line(inbox, sample, scale).await;
         }
     }
 }
@@ -245,7 +248,7 @@ async fn check_short_work_area(inbox: &Arc<Mutex<Inbox>>, body: &str, scale: f32
     super::WORK_AREA.set(None);
 }
 
-fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSource) {
+pub(super) fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSource) {
     fixture::queue_original(
         &application::current_core().unwrap(),
         inbox,
@@ -257,6 +260,6 @@ fn queue(inbox: &Arc<Mutex<Inbox>>, sender: &str, body: &str) -> (u64, PopupSour
     .unwrap()
 }
 
-fn window(order: u64) -> SmsWindow {
+pub(super) fn window(order: u64) -> SmsWindow {
     STACK.with_borrow(|stack| stack.visible[&order].window.clone_strong())
 }

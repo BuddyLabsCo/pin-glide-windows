@@ -6,7 +6,7 @@ use std::{
 
 use receiver_core::{
     Command, Core, DeliveryStatus, Event,
-    delivery::{Arrival, Inbox, PopupClose},
+    delivery::{Arrival, ExtractionState, Inbox, PopupClose, PopupSource, PopupUpdate},
     registration::DeliveryRejection,
 };
 #[path = "support/storage.rs"]
@@ -242,4 +242,60 @@ fn removal_releases_only_its_original_and_revocation_rejects_all_late_results() 
     assert_eq!(Arc::weak_count(&inbox), 0);
     assert_eq!(originals.next(), None);
     assert!(queue("second").is_err());
+}
+
+#[test]
+fn extraction_updates_follow_their_original_and_stop_at_popup_close() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start(storage(&directory), true, || {}).unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let queue = |name| {
+        queue_original(
+            &core,
+            &inbox,
+            Arrival::capture(Some(1)),
+            name,
+            name,
+            "Sample",
+        )
+        .unwrap()
+    };
+    let (first, phone) = queue("Phone");
+    let (second, tablet) = queue("Tablet");
+    let update = |source: &PopupSource, state| {
+        core.commands.submit(Command::PopupUpdate(PopupUpdate {
+            source: source.clone(),
+            state,
+        }))
+    };
+    update(&phone, ExtractionState::Pending).unwrap();
+    update(&tablet, ExtractionState::Finished(Some("AB07".into()))).unwrap();
+    let mut events = std::iter::from_fn(|| core.next_event());
+    assert!(matches!(events.next(), Some(Event::State(_))));
+    assert!(
+        matches!(events.next(), Some(Event::Original(message)) if message.original.arrival.order == first)
+    );
+    assert!(
+        matches!(events.next(), Some(Event::Original(message)) if message.original.arrival.order == second)
+    );
+    assert!(
+        matches!(events.next(), Some(Event::PopupUpdate(update)) if update.source.order() == first && update.state == ExtractionState::Pending)
+    );
+    assert!(
+        matches!(events.next(), Some(Event::PopupUpdate(update)) if update.source.order() == second && update.state == ExtractionState::Finished(Some("AB07".into())))
+    );
+
+    update(&phone, ExtractionState::Finished(Some("1234".into()))).unwrap();
+    core.commands
+        .submit(Command::PopupClosed {
+            order: first,
+            reason: PopupClose::Dismissed,
+        })
+        .unwrap();
+    assert!(update(&phone, ExtractionState::Pending).is_err());
+    assert!(events.next().is_none());
+    update(&tablet, ExtractionState::Pending).unwrap();
+    inbox.lock().unwrap().remove_pairing("Tablet".into());
+    assert!(events.next().is_none());
+    assert!(update(&tablet, ExtractionState::Finished(None)).is_err());
 }

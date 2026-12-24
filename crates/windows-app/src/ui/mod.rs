@@ -24,8 +24,8 @@ pub use pairing::{open_pairing, visible_pairing};
 pub(crate) use settings::initialize as initialize_preferences;
 pub use settings::settings_visible;
 pub(crate) use settings::{finish_shortcut_capture, restore_shortcut};
-pub(crate) use sms::show_original;
 pub use sms::show_sms;
+pub(crate) use sms::{show_original, show_update};
 
 pub(crate) fn start_receiver() -> bool {
     let Ok(store) = current_registration() else {
