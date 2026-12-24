@@ -340,12 +340,7 @@ unsafe extern "system" fn window_proc(
             if shortcut::triggered(wparam, lparam) {
                 let _outcome = super::unlocked_epoch().and_then(|epoch| {
                     let code = crate::application::current_core()?.latest_otp()?;
-                    Some(super::write_unicode_clipboard(
-                        window,
-                        code.code(),
-                        epoch,
-                        || code.is_current(),
-                    ))
+                    Some(super::clipboard::write_latest_otp(window, &code, epoch))
                 });
                 #[cfg(debug_assertions)]
                 if let Some(directory) = crate::test_environment::directory() {

@@ -74,20 +74,15 @@ fn verify_shortcut(revoke_before_exit: bool) {
             );
             service_fixture::assert_receipt(&mut socket, "sender-1", message_id);
         }
+        revoke_requested
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
         if revoke_before_exit {
-            revoke_requested
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap();
             service_fixture::send_event(
                 &mut socket,
                 json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
             );
             service_fixture::assert_peer_left(&mut socket);
-        } else {
-            // Keep the connection open until the Receiver exits with its code still cached.
-            revoke_requested
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap();
         }
     });
     let mut receiver = child("receiver", Some((fixture.path(), &origin)));

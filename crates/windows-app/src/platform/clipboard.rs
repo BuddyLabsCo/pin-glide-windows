@@ -1,5 +1,6 @@
 use std::ptr;
 
+use receiver_core::LatestOtp;
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
     System::{
@@ -28,8 +29,30 @@ pub(crate) fn write_unicode_clipboard(
     epoch: u64,
     is_current: impl Fn() -> bool,
 ) -> ClipboardWrite {
+    write_clipboard(owner, text, epoch, &is_current, |publish| {
+        is_current().then(publish)
+    })
+}
+
+pub(super) fn write_latest_otp(owner: HWND, otp: &LatestOtp, epoch: u64) -> ClipboardWrite {
+    // Serialize only the final write with Delivery cleanup.
+    write_clipboard(
+        owner,
+        otp.code(),
+        epoch,
+        || otp.is_current(),
+        |publish| otp.with_current(publish),
+    )
+}
+
+fn write_clipboard(
+    owner: HWND,
+    text: &str,
+    epoch: u64,
+    is_current: impl Fn() -> bool,
+    publish_if_current: impl FnOnce(&mut dyn FnMut() -> ClipboardWrite) -> Option<ClipboardWrite>,
+) -> ClipboardWrite {
     let text = zeroize::Zeroizing::new(super::wide(text));
-    let allowed = || super::unlocked_epoch() == Some(epoch) && is_current();
     // SAFETY: transfer the movable allocation to Windows only if SetClipboardData succeeds.
     unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()));
@@ -49,16 +72,21 @@ pub(crate) fn write_unicode_clipboard(
         ptr::copy_nonoverlapping(text.as_ptr(), data, text.len());
         GlobalUnlock(handle);
         // EmptyClipboard can run the previous owner's window procedure before returning.
-        let outcome = if !allowed() {
+        let outcome = if super::unlocked_epoch() != Some(epoch) || !is_current() {
             ClipboardWrite::Blocked
         } else if EmptyClipboard() == 0 {
             ClipboardWrite::Failed
-        } else if !allowed() {
-            ClipboardWrite::Blocked
-        } else if SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null() {
-            ClipboardWrite::Failed
         } else {
-            ClipboardWrite::Written
+            publish_if_current(&mut || {
+                if super::unlocked_epoch() != Some(epoch) {
+                    ClipboardWrite::Blocked
+                } else if SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null() {
+                    ClipboardWrite::Failed
+                } else {
+                    ClipboardWrite::Written
+                }
+            })
+            .unwrap_or(ClipboardWrite::Blocked)
         };
         CloseClipboard();
         if !matches!(outcome, ClipboardWrite::Written) {

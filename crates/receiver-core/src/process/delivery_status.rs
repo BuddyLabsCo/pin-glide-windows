@@ -66,13 +66,15 @@ impl LatestOtp {
     }
 
     pub fn is_current(&self) -> bool {
-        self.inbox.upgrade().is_some_and(|inbox| {
-            inbox.lock().is_ok_and(|inbox| {
-                inbox
-                    .latest_with_order()
-                    .is_some_and(|(_, order)| order == self.order)
-            })
-        })
+        self.with_current(|| ()).is_some()
+    }
+
+    /// Run a final publication under the inbox lock. The callback must not reenter Core.
+    pub fn with_current<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let inbox = self.inbox.upgrade()?;
+        let inbox = inbox.lock().ok()?;
+        let (_, order) = inbox.latest_with_order()?;
+        (order == self.order).then(publish)
     }
 }
 

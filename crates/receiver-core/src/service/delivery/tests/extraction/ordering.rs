@@ -140,17 +140,9 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
             .registration()
             .watch_pairing_senders("receiver", &inbox)
             .unwrap();
-        let (historical, reply) =
-            pending(&core, peer, &mut calls, (Tablet, 1, "Earlier 1111", None)).await;
-        reply.send(Ok(Some("1111".into()))).unwrap();
-        update(
-            &core,
-            &historical,
-            ExtractionState::Finished(Some("1111".into())),
-        )
-        .await;
-        let (older, older_reply) =
-            pending(&core, peer, &mut calls, (Tablet, 2, "Older 2222", None)).await;
+        let historical = pending(&core, peer, &mut calls, (Tablet, 1, "Earlier 1111", None)).await;
+        finish(&core, historical, "1111").await;
+        let older = pending(&core, peer, &mut calls, (Tablet, 2, "Older 2222", None)).await;
         let (owner, reply) = pending(&core, peer, &mut calls, (Phone, 3, "Owner 3333", None)).await;
         reply.send(Ok(Some("3333".into()))).unwrap();
         update(
@@ -178,24 +170,11 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
             Ok(true)
         );
         assert!(core.latest_otp().is_none());
-        older_reply.send(Ok(Some("2222".into()))).unwrap();
-        update(
-            &core,
-            &older,
-            ExtractionState::Finished(Some("2222".into())),
-        )
-        .await;
+        finish(&core, older, "2222").await;
         assert!(core.latest_otp().is_none());
 
-        let (newer, reply) =
-            pending(&core, peer, &mut calls, (Tablet, 4, "Newer 4444", None)).await;
-        reply.send(Ok(Some("4444".into()))).unwrap();
-        update(
-            &core,
-            &newer,
-            ExtractionState::Finished(Some("4444".into())),
-        )
-        .await;
+        let newer = pending(&core, peer, &mut calls, (Tablet, 4, "Newer 4444", None)).await;
+        finish(&core, newer, "4444").await;
         assert_latest(&core, "4444");
         core.set_extraction_enabled(false).unwrap();
         assert_latest(&core, "4444");
@@ -218,20 +197,14 @@ fn removal_keeps_the_shortcut_empty_when_an_older_sender_finishes() {
 fn stopping_core_clears_a_completed_code_even_while_delivery_holds_the_inbox() {
     let (_directory, core, inbox, mut calls) = setup();
     core.run(with_delivery(&core, &inbox, async |peer, _| {
-        let (source, reply) = pending(
+        let completed = pending(
             &core,
             peer,
             &mut calls,
             (Phone, 1, "Completed 482913", None),
         )
         .await;
-        reply.send(Ok(Some("482913".into()))).unwrap();
-        update(
-            &core,
-            &source,
-            ExtractionState::Finished(Some("482913".into())),
-        )
-        .await;
+        finish(&core, completed, "482913").await;
         assert_latest(&core, "482913");
         core.stop();
         assert!(core.latest_otp().is_none());

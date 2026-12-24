@@ -19,7 +19,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{ClipboardWrite, read_unicode_clipboard, write_unicode_clipboard};
+use super::{ClipboardWrite, read_unicode_clipboard, write_latest_otp, write_unicode_clipboard};
 use crate::{platform, platform_storage, registration_fixture::register};
 
 thread_local! {
@@ -154,8 +154,7 @@ fn clipboard_ownership_transfer_rechecks_lock_removal_and_revocation() {
             let _ = report.send(outcome);
         })));
 
-        let outcome =
-            write_unicode_clipboard(window, pending.code(), epoch, || pending.is_current());
+        let outcome = write_latest_otp(window, &pending, epoch);
         assert_eq!(
             result.try_recv().unwrap(),
             match invalidation {
@@ -168,6 +167,7 @@ fn clipboard_ownership_transfer_rechecks_lock_removal_and_revocation() {
         assert_eq!(read_unicode_clipboard(), Ok(None));
         match invalidation {
             Lock => {
+                assert!(platform::unlocked_epoch().is_none());
                 assert!(pending.is_current());
                 // SAFETY: Simulate unlock on the live tray before the next case.
                 unsafe {
