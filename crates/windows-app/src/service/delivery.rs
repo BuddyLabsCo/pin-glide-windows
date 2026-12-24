@@ -89,7 +89,9 @@ pub(super) fn start_processing<'a>(
     updates: &'a ProgressUpdates,
     receiver_id: String,
 ) -> Receiver<'a> {
-    let pairing_senders = store.watch_pairing_senders(&receiver_id).ok();
+    let pairing_senders = store
+        .watch_pairing_senders(&receiver_id, &updates.inbox)
+        .ok();
     let queue = updates.authentication.start_authenticated(
         store,
         &receiver_id,

@@ -12,15 +12,20 @@ const HELD_CAPACITY: u8 = 32;
 
 #[test]
 fn adds_a_sender_on_the_existing_receiver_and_delivery_connection() {
-    exercise_add_sender(true);
+    exercise_add_sender(true, false);
 }
 
 #[test]
 fn adds_the_first_local_sender_to_an_already_connected_empty_receiver() {
-    exercise_add_sender(false);
+    exercise_add_sender(false, false);
 }
 
-fn exercise_add_sender(existing: bool) {
+#[test]
+fn replaces_one_sender_and_releases_held_messages_across_a_delivery_reconnect() {
+    exercise_add_sender(true, true);
+}
+
+fn exercise_add_sender(existing: bool, replacing: bool) {
     let directory = tempdir().unwrap();
     let path = directory.path().join("registration.json");
     let old_key = [21; 32];
@@ -35,6 +40,13 @@ fn exercise_add_sender(existing: bool) {
     if !existing {
         original["active_pairings"] = json!({});
     }
+    if replacing {
+        original["active_pairings"]["old-pairing"]["name"] = json!("Original");
+        original["active_pairings"]["spare-pairing"] = json!({
+            "sender_id":"spare-sender", "name":"Spare", "protected_key":dpapi::protect(&old_key)
+        });
+    }
+    let claimant = if replacing { "old" } else { "new" };
     fs::write(&path, original.to_string()).unwrap();
     let (listener, service) = listen();
     let (qr_out, qr_in) = mpsc::channel();
@@ -59,7 +71,7 @@ fn exercise_add_sender(existing: bool) {
         let qr = qr_in.recv().unwrap();
         let mut claimed = claim(initial);
         claimed["pairingId"] = json!("new-pairing");
-        claimed["senderId"] = json!("new-sender");
+        claimed["senderId"] = json!(format!("{claimant}-sender"));
         send_state(&mut events, &claimed);
         let new_key = sender_handshake(&mut events, &qr);
         let mut completed = accept_completion(accept(&tls, &listener), "add-1");
@@ -74,20 +86,47 @@ fn exercise_add_sender(existing: bool) {
         assert_eq!(pending["session_id"], "add-1");
         assert_eq!(pending["receiver_id"], "receiver-1");
         assert_eq!(pending["pairing_id"], "new-pairing");
-        assert_eq!(pending["sender_id"], "new-sender");
+        assert_eq!(pending["sender_id"], format!("{claimant}-sender"));
         assert_eq!(dpapi::unprotect(&pending["protected_key"]), new_key);
         claimed["receiverConfirmed"] = json!(true);
         write_response(completed.get_mut(), "200 OK", &claimed);
         for sequence in 1..=held {
-            deliver(&mut live, "new", "new", &new_key, &body(sequence), sequence);
+            deliver(
+                &mut live,
+                "new",
+                claimant,
+                &new_key,
+                &body(sequence),
+                sequence,
+            );
         }
         if existing {
             for sequence in held + 1..=held + 40 {
-                send_delivery(&mut live, "new", "new", &new_key, &body(sequence), sequence);
+                send_delivery(
+                    &mut live,
+                    "new",
+                    claimant,
+                    &new_key,
+                    &body(sequence),
+                    sequence,
+                );
             }
             deliver(&mut live, "old", "old", &old_key, "Active Sender", 21);
         }
         release.recv_timeout(WAIT).unwrap();
+        if replacing {
+            drop(live);
+            live = accept_delivery(accept(&tls, &listener));
+            deliver(
+                &mut live,
+                "spare",
+                "spare",
+                &old_key,
+                "Spare after reconnect",
+                23,
+            );
+            release.recv_timeout(WAIT).unwrap();
+        }
         claimed["senderConfirmed"] = json!(true);
         claimed["state"] = json!("completed");
         send_state(&mut events, claimed);
@@ -98,7 +137,10 @@ fn exercise_add_sender(existing: bool) {
             }))
             .unwrap();
         release.recv_timeout(WAIT).unwrap();
-        deliver(&mut live, "new", "new", &new_key, "New Sender", 90);
+        if replacing {
+            deliver(&mut live, "old", "old", &old_key, "Retired association", 91);
+        }
+        deliver(&mut live, "new", claimant, &new_key, "New Sender", 90);
         (live, new_key)
     });
     let delivery_service = service.clone();
@@ -107,9 +149,7 @@ fn exercise_add_sender(existing: bool) {
         path.clone(),
         move |message| sms.send(message.body).unwrap(),
     );
-    connected
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    connected.recv_timeout(WAIT).unwrap();
     let expected = if existing {
         DeliveryStatus::Ready
     } else {
@@ -148,6 +188,14 @@ fn exercise_add_sender(existing: bool) {
     }
     assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
     advance.send(()).unwrap();
+    if replacing {
+        assert_eq!(
+            received.recv_timeout(WAIT).unwrap(),
+            "Spare after reconnect"
+        );
+        assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
+        advance.send(()).unwrap();
+    }
     wait_for(
         || matches!(add.current(), PairingProgress::Completed { pairing_id } if pairing_id == "new-pairing"),
         "add Sender did not complete",
@@ -158,19 +206,30 @@ fn exercise_add_sender(existing: bool) {
     }
     assert_eq!(received.recv_timeout(WAIT).unwrap(), "New Sender");
     let (_live, new_key) = server.join().unwrap();
-    assert_eq!(delivery.delivery_status(), DeliveryStatus::Ready);
+    wait_for(
+        || delivery.delivery_status() == DeliveryStatus::Ready,
+        "delivery did not become ready after promotion",
+    );
     let stored: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(
         stored["protected_receiver_token"],
         original["protected_receiver_token"]
     );
     assert_eq!(
-        stored["active_pairings"]["old-pairing"],
-        original["active_pairings"]["old-pairing"]
+        stored["active_pairings"].get("old-pairing"),
+        original["active_pairings"]
+            .get("old-pairing")
+            .filter(|_| !replacing)
+    );
+    assert_eq!(
+        stored["active_pairings"]["spare-pairing"],
+        original["active_pairings"]["spare-pairing"]
     );
     assert_eq!(
         stored["active_pairings"]["new-pairing"]["name"],
-        if existing {
+        if replacing {
+            "Original"
+        } else if existing {
             "未命名设备-2"
         } else {
             "未命名设备"
@@ -187,12 +246,12 @@ fn exercise_add_sender(existing: bool) {
 }
 
 #[test]
-fn duplicate_sender_cancels_with_b_and_preserves_the_saved_association() {
+fn reusing_an_active_pairing_id_cancels_with_b_and_preserves_the_saved_association() {
     rejected_add_sender(true);
 }
 
 #[test]
-fn failed_confirmation_discards_staged_delivery_without_interrupting_the_existing_sender() {
+fn failed_replacement_discards_staged_delivery_without_interrupting_the_existing_sender() {
     rejected_add_sender(false);
 }
 
@@ -219,12 +278,12 @@ fn rejected_add_sender(duplicate: bool) {
         send_state(&mut events, &initial);
         let qr = qr_in.recv_timeout(Duration::from_secs(5)).unwrap();
         let mut claimed = claim(initial);
-        claimed["pairingId"] = json!("new-pairing");
-        claimed["senderId"] = if duplicate {
-            json!("old-sender")
+        claimed["pairingId"] = json!(if duplicate {
+            "old-pairing"
         } else {
-            json!("new-sender")
-        };
+            "new-pairing"
+        });
+        claimed["senderId"] = json!("old-sender");
         send_state(&mut events, &claimed);
         let pending_key = sender_handshake(&mut events, &qr);
         if !duplicate {
@@ -234,7 +293,7 @@ fn rejected_add_sender(duplicate: bool) {
             deliver(
                 &mut live,
                 "new",
-                "new",
+                "old",
                 &pending_key,
                 "should-be-discarded",
                 22,
@@ -288,6 +347,7 @@ fn rejected_add_sender(duplicate: bool) {
     );
     let _live = server.join().unwrap();
     assert_eq!(received.recv_timeout(WAIT).unwrap(), "Active Sender");
+    assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
     assert!(delivery.latest_otp().is_none());
     add.shutdown();
     delivery.shutdown();

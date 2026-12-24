@@ -97,6 +97,9 @@ async fn add_sender(mode: &str) {
         evidence(window.window(), "add-preparing-reduced");
     }
     verify_refresh(&window, &advance, &path, &original).await;
+    if reduced {
+        evidence(window.window(), "add-waiting");
+    }
     let code = reopen_add_sender(&window, &main, !reduced);
     advance.send(()).unwrap();
     stage(&window, PairingStage::Confirming).await;
@@ -170,14 +173,23 @@ async fn finish_add_sender(
     } else {
         verify_fade(window, fade_start, reduced).await;
         assert_eq!(window.get_sender_name(), "未命名设备");
+        if reduced {
+            evidence(window.window(), "pair-added");
+        }
         window.set_sender_name("我的设备".into());
         window.invoke_finish_naming();
         assert_eq!(window.get_name_error(), "已有一台同名设备，请换一个名称。");
         assert!(window.get_name_focused());
+        if reduced {
+            evidence(window.window(), "pair-added-error-duplicate");
+        }
         window.set_sender_name("备用设备".into());
         window.invoke_finish_naming();
         assert!(main.window().is_visible());
         assert_eq!(sender_names(main), ["我的设备", "备用设备"]);
+        if reduced {
+            evidence(main.window(), "pair-added-name-saved");
+        }
     }
 }
 

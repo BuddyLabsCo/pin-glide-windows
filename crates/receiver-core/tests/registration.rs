@@ -1,5 +1,6 @@
 use std::{
     fs,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -7,7 +8,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::{
     Core,
-    delivery::{Arrival, Envelope},
+    delivery::{Arrival, Envelope, Inbox, Original},
     registration::{
         Enrollment, PairingReference, RegistrationStatus, RegistrationStore, SenderNameError,
     },
@@ -428,6 +429,62 @@ fn verify_migration(version: u32) {
     assert_eq!(
         current["provisional_pairing"],
         legacy["provisional_pairing"]
+    );
+}
+
+#[test]
+fn only_the_current_replacement_retires_the_previous_popup_source() {
+    let directory = tempdir().unwrap();
+    let store = RegistrationStore::from_storage(storage(&directory));
+    fs::write(
+        store.path(),
+        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{"old":{"sender_id":"sender","name":"Home","protected_key":[1]},"spare":{"sender_id":"other","name":"Spare","protected_key":[2]}}}"#,
+    )
+    .unwrap();
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
+    let source = |pairing_id: &str| {
+        let arrival = Arrival::capture(Some(0));
+        Original {
+            arrival,
+            source_time: arrival.time,
+            pairing_id: pairing_id.into(),
+            body: "Synthetic original".into(),
+        }
+        .from_sender(String::new(), &inbox)
+        .source
+    };
+    let old = source("old");
+    let spare = source("spare");
+    let mut replacement = PairingReference {
+        session_id: "first",
+        receiver_id: "receiver",
+        pairing_id: "first-pairing",
+        sender_id: "sender",
+    };
+    store
+        .commit_provisional(&replacement, &[4; 32], true)
+        .unwrap();
+    replacement.session_id = "second";
+    replacement.pairing_id = "second-pairing";
+    store
+        .commit_provisional(&replacement, &[5; 32], true)
+        .unwrap();
+    assert!(store.finish_add_sender("first", "receiver", true).is_err());
+    assert!(old.is_active());
+    assert_eq!(
+        store
+            .finish_add_sender("second", "receiver", true)
+            .unwrap()
+            .as_deref(),
+        Some("second-pairing")
+    );
+    assert!(!old.is_active());
+    assert!(spare.is_active());
+    assert_eq!(senders.matches("old", "sender").unwrap(), None);
+    assert_eq!(
+        senders.matches("second-pairing", "sender").unwrap(),
+        Some(true)
     );
 }
 

@@ -96,7 +96,7 @@ fn core_observes_connection_changes_without_usable_pairings() {
             .filter_map(|event| match event {
                 Event::State(snapshot) => Some(snapshot.delivery),
                 Event::Original(_) => panic!("no fixture message was sent"),
-                Event::Refresh => None,
+                Event::Refresh | Event::PopupUpdate(_) => None,
             })
             .collect::<Vec<_>>()
     };
