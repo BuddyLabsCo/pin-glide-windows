@@ -1,4 +1,17 @@
 use super::*;
+use std::cell::Cell;
+
+fn fail_then_deny(attempts: &Cell<usize>) -> SubscriptionError {
+    attempts.set(attempts.get() + 1);
+    if attempts.get() == 1 {
+        SubscriptionError::Transport
+    } else {
+        SubscriptionError::Rejected {
+            status: 403,
+            code: None,
+        }
+    }
+}
 
 #[tokio::test(start_paused = true)]
 async fn network_improvement_interrupts_a_wait_for_retry() {
@@ -7,18 +20,7 @@ async fn network_improvement_interrupts_a_wait_for_retry() {
     let attempts = std::cell::Cell::new(0);
     let pending = connection.open(
         false,
-        || {
-            attempts.set(attempts.get() + 1);
-            let failure = if attempts.get() == 1 {
-                SubscriptionError::Transport
-            } else {
-                SubscriptionError::Rejected {
-                    status: 403,
-                    code: None,
-                }
-            };
-            async move { Err(failure) }
-        },
+        || std::future::ready(Err(fail_then_deny(&attempts))),
         |_| {},
     );
     tokio::pin!(pending);
@@ -109,16 +111,17 @@ async fn suspending_cancels_an_in_flight_upgrade() {
     ));
 
     source.set_suspended(true);
-    assert!(
-        timeout(Duration::from_secs(60), &mut pending)
-            .await
-            .is_err()
-    );
+    assert!(timeout(Duration::from_secs(1), &mut pending).await.is_err());
     assert_eq!(observed.get(), Some(DeliveryStatus::Suspended));
     assert!(matches!(
         cancelled.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Closed)
     ));
+    assert!(
+        timeout(Duration::from_secs(60), &mut pending)
+            .await
+            .is_err()
+    );
 
     drop(source);
     let result = timeout(Duration::from_secs(1), &mut pending).await.unwrap();
@@ -241,18 +244,7 @@ fn successful_upgrade_resets_retry_delay() {
             Duration::from_secs(10),
             connection.open(
                 false,
-                || {
-                    attempts.set(attempts.get() + 1);
-                    let failure = if attempts.get() == 1 {
-                        SubscriptionError::Transport
-                    } else {
-                        SubscriptionError::Rejected {
-                            status: 403,
-                            code: None,
-                        }
-                    };
-                    std::future::ready(Err(failure))
-                },
+                || std::future::ready(Err(fail_then_deny(&attempts))),
                 |_| {},
             ),
         )

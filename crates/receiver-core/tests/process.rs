@@ -70,6 +70,24 @@ fn process_owns_state_and_disables_queued_events_on_shutdown() {
 }
 
 #[test]
+fn replaced_delivery_observer_cannot_publish_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::start(storage(&directory), true, || {}).unwrap();
+    let previous = core.commands.begin_delivery().unwrap();
+    previous.publish(DeliveryStatus::Ready);
+    let active = core.commands.begin_delivery().unwrap();
+    previous.publish(DeliveryStatus::Ready);
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
+    active.publish(DeliveryStatus::Credential);
+    previous.publish(DeliveryStatus::Disconnected);
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Credential);
+    core.stop();
+    active.publish(DeliveryStatus::Ready);
+    assert_eq!(core.snapshot().delivery, DeliveryStatus::Credential);
+    assert!(core.next_event().is_none());
+}
+
+#[test]
 fn originals_are_excluded_from_snapshots_and_files_and_locked_arrivals_stay_private() {
     let directory = tempfile::tempdir().unwrap();
     let storage = storage(&directory);

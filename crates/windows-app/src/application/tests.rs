@@ -56,6 +56,66 @@ fn explicit_registration_uses_its_own_storage_connector_and_callback() {
 }
 
 #[test]
+fn registered_operation_publishes_connection_changes_without_ui_dispatch() {
+    in_test_process(|directory| {
+        register(directory, "Phone");
+        let core = Arc::new(
+            Core::start(crate::platform_storage(directory.to_owned()), true, || {}).unwrap(),
+        );
+        let (listener, service) = listen();
+        let operation = PairingOperation::start_on(
+            &core,
+            || None,
+            move || Some(service),
+            PairingStart::Registered,
+        );
+        let mut first = accept_delivery(accept(&acceptor(), &listener));
+        wait_for(
+            || core.snapshot().delivery == DeliveryStatus::Ready,
+            "Core did not become ready without UI dispatch",
+        );
+        let add_sender =
+            PairingOperation::start_on(&core, || None, || None, PairingStart::AddSender);
+        wait_for(
+            || add_sender.delivery_status() == DeliveryStatus::Unconfigured,
+            "Add Sender fixture did not finish",
+        );
+        assert_eq!(core.snapshot().delivery, DeliveryStatus::Ready);
+        add_sender.shutdown();
+        first.close(None).unwrap();
+        let mut second = accept_delivery(accept(&acceptor(), &listener));
+
+        let mut states = Vec::new();
+        wait_for(
+            || {
+                states.extend(
+                    std::iter::from_fn(|| core.next_event()).filter_map(|event| match event {
+                        Event::State(snapshot)
+                            if matches!(
+                                snapshot.delivery,
+                                DeliveryStatus::Ready | DeliveryStatus::Disconnected
+                            ) =>
+                        {
+                            Some(snapshot.delivery)
+                        }
+                        _ => None,
+                    }),
+                );
+                states
+                    == [
+                        DeliveryStatus::Ready,
+                        DeliveryStatus::Disconnected,
+                        DeliveryStatus::Ready,
+                    ]
+            },
+            "Core missed the loss or recovery transition",
+        );
+        operation.shutdown();
+        assert_peer_left(&mut second);
+    });
+}
+
+#[test]
 fn registered_login_receives_during_backend_failure() {
     in_test_process(|directory| {
         register(directory, "Phone");

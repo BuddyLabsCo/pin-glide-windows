@@ -55,6 +55,8 @@ thread_local! {
     static SESSION: RefCell<Option<SessionNotifications>> = const { RefCell::new(None) };
     static TRAY_WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
     static DELIVERY_STATUS: Cell<DeliveryStatus> = const { Cell::new(DeliveryStatus::Unregistered) };
+    #[cfg(test)]
+    pub(super) static TOOLTIP_UPDATES: RefCell<Vec<[u16; 128]>> = const { RefCell::new(Vec::new()) };
 }
 
 static FALLBACK_WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
@@ -237,6 +239,8 @@ pub(crate) fn refresh_tooltip() {
     unsafe {
         Shell_NotifyIconW(NIM_MODIFY, &data);
     }
+    #[cfg(test)]
+    TOOLTIP_UPDATES.with_borrow_mut(|updates| updates.push(data.szTip));
 }
 
 pub(crate) fn delivery_status() -> DeliveryStatus {

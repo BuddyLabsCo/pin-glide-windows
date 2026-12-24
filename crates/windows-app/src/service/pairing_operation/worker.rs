@@ -36,6 +36,10 @@ pub(super) fn spawn(
         authentication: Default::default(),
         snapshot: snapshot.clone(),
         delivery: delivery_updates,
+        delivery_observer: core
+            .as_ref()
+            .filter(|_| !matches!(start, PairingStart::AddSender))
+            .and_then(|core| core.commands.begin_delivery()),
         notify: notify.clone(),
         unlocked_epoch,
         inbox: Arc::clone(&inbox),

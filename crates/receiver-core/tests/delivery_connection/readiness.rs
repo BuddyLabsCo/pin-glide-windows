@@ -1,6 +1,8 @@
 use super::*;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc as async_mpsc;
+use tokio_tungstenite::tungstenite::WebSocket;
 
 struct ObservedDisplay<'a> {
     core: &'a Core,
@@ -54,6 +56,25 @@ fn fixture_frame() -> Message {
     }).to_string())
 }
 
+fn replace_socket(
+    listener: &TcpListener,
+    replacing: mpsc::Receiver<()>,
+    replace_timeout: Duration,
+) -> WebSocket<native_tls::TlsStream<TcpStream>> {
+    let tls = tls::acceptor();
+    let open = || {
+        socket::accept_socket(
+            tls.accept(tls::accept_loopback(listener)).unwrap(),
+            "/v2/receiver/events",
+            FIXTURE_TOKEN,
+        )
+    };
+    let mut first = open();
+    replacing.recv_timeout(replace_timeout).unwrap();
+    first.close(None).unwrap();
+    open()
+}
+
 #[test]
 fn core_observes_connection_changes_without_usable_pairings() {
     let (directory, core) = registered_core();
@@ -66,18 +87,7 @@ fn core_observes_connection_changes_without_usable_pairings() {
     let (replace, replacing) = mpsc::channel();
     let (stop, stopped) = mpsc::channel();
     let server = thread::spawn(move || {
-        let tls = tls::acceptor();
-        let open = || {
-            socket::accept_socket(
-                tls.accept(tls::accept_loopback(&listener)).unwrap(),
-                "/v2/receiver/events",
-                FIXTURE_TOKEN,
-            )
-        };
-        let mut first = open();
-        replacing.recv_timeout(Duration::from_secs(5)).unwrap();
-        first.close(None).unwrap();
-        let _second = open();
+        let _second = replace_socket(&listener, replacing, Duration::from_secs(5));
         stopped.recv_timeout(Duration::from_secs(8)).unwrap();
     });
     let credential = core.registration().receiver_credential().unwrap();
@@ -147,18 +157,7 @@ fn reconnect_and_resume_revalidate_key_availability_and_authentication_recovers_
         let (send, sending) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let server = thread::spawn(move || {
-            let tls = tls::acceptor();
-            let open = || {
-                socket::accept_socket(
-                    tls.accept(tls::accept_loopback(&listener)).unwrap(),
-                    "/v2/receiver/events",
-                    FIXTURE_TOKEN,
-                )
-            };
-            let mut first = open();
-            replacing.recv_timeout(Duration::from_secs(8)).unwrap();
-            first.close(None).unwrap();
-            let mut second = open();
+            let mut second = replace_socket(&listener, replacing, Duration::from_secs(8));
             assert!(second.read().unwrap().is_ping());
             second.flush().unwrap();
             if !initial {

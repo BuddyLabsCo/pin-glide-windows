@@ -42,6 +42,203 @@ fn receive_original(core: &Core) -> ReceivedSms {
 
 #[cfg(debug_assertions)]
 #[test]
+fn connectivity_hint_adapter_only_advances_retry_on_improvement() {
+    use super::{
+        CONSTRAINED_ACCESS, INTERNET_ACCESS, LOCAL_ACCESS, NL_NETWORK_CONNECTIVITY_HINT,
+        network_changed,
+    };
+    use receiver_core::{
+        DeliveryStatus,
+        service::{SubscriptionError, delivery::ConnectionLoop},
+    };
+    use std::{cell::Cell, ptr::null};
+    use tokio::time::timeout;
+
+    in_test_process(|_| {
+        let hint = |level| {
+            // SAFETY: the callback ignores its context and the hint is a complete fixture value.
+            unsafe {
+                network_changed(
+                    null(),
+                    NL_NETWORK_CONNECTIVITY_HINT {
+                        ConnectivityLevel: level,
+                        ..Default::default()
+                    },
+                )
+            };
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                hint(CONSTRAINED_ACCESS);
+                let mut connection =
+                    ConnectionLoop::new(crate::service::connectivity_events_for_test());
+                let attempts = Cell::new(0);
+                let pending = connection.open(
+                    false,
+                    || {
+                        attempts.set(attempts.get() + 1);
+                        std::future::ready(Err(if attempts.get() == 1 {
+                            SubscriptionError::Transport
+                        } else {
+                            SubscriptionError::Rejected {
+                                status: 403,
+                                code: None,
+                            }
+                        }))
+                    },
+                    |_| {},
+                );
+                tokio::pin!(pending);
+                assert!(
+                    timeout(Duration::from_millis(100), &mut pending)
+                        .await
+                        .is_err()
+                );
+                hint(LOCAL_ACCESS);
+                assert!(
+                    timeout(Duration::from_millis(100), &mut pending)
+                        .await
+                        .is_err()
+                );
+                hint(LOCAL_ACCESS);
+                assert!(
+                    timeout(Duration::from_millis(100), &mut pending)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(attempts.get(), 1);
+                hint(INTERNET_ACCESS);
+                let result = timeout(Duration::from_millis(100), &mut pending)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    result,
+                    Err(SubscriptionError::Rejected { status: 403, .. })
+                ));
+                assert_eq!(attempts.get(), 2);
+
+                crate::service::power_changed(true);
+                hint(LOCAL_ACCESS);
+                let mut connection =
+                    ConnectionLoop::new(crate::service::connectivity_events_for_test());
+                let status = Cell::new(None);
+                let suspended = connection.open(
+                    false,
+                    || async { panic!("suspended hint caused an upgrade") },
+                    |value| status.set(Some(value)),
+                );
+                tokio::pin!(suspended);
+                assert!(
+                    timeout(Duration::from_secs(1), &mut suspended)
+                        .await
+                        .is_err()
+                );
+                hint(INTERNET_ACCESS);
+                assert!(
+                    timeout(Duration::from_secs(60), &mut suspended)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(status.get(), Some(DeliveryStatus::Suspended));
+                crate::service::power_changed(false);
+            });
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn tray_reports_simulated_resume_recovery_while_logically_locked() {
+    use crate::{
+        application, platform::tray::TOOLTIP_UPDATES, service::DeliveryStatus,
+        storage::settings::Language,
+    };
+    use std::sync::atomic::Ordering;
+
+    in_test_process(|directory| {
+        register(directory, "Phone");
+        let (listener, service) = listen();
+        let _process = application::Process::start(Some(service.clone())).unwrap();
+        platform::set_language(Language::English);
+        let tray = platform::Tray::new(&platform::wide("Pin Glide recovery fixture")).unwrap();
+        let signal = |message, event| {
+            // SAFETY: the fixture owns the live HWND; these messages only update logical state.
+            unsafe { SendMessageW(tray.window(), message, event as usize, 0) };
+        };
+        let logical_epoch = || {
+            let epoch = super::POPUP_EPOCH.load(Ordering::Acquire);
+            (epoch & 1 == 0).then_some(epoch)
+        };
+        let wait_for_status = |expected| {
+            wait_for(
+                || {
+                    application::dispatch();
+                    platform::delivery_status() == expected
+                },
+                "tray missed the connection state",
+            );
+        };
+        let tooltip_requested = |label| {
+            TOOLTIP_UPDATES.with_borrow(|updates| {
+                updates
+                    .iter()
+                    .any(|tip| tip.starts_with(&platform::wide(label)))
+            })
+        };
+        let core = application::current_core().unwrap();
+        signal(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        let operation = PairingOperation::start_on(
+            &core,
+            logical_epoch,
+            move || Some(service),
+            PairingStart::Registered,
+        );
+        let mut first = accept_delivery(accept(&acceptor(), &listener));
+        wait_for_status(DeliveryStatus::Ready);
+        assert!(tooltip_requested("Pin Glide · Ready"));
+        TOOLTIP_UPDATES.with_borrow_mut(Vec::clear);
+
+        signal(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        assert!(logical_epoch().is_none());
+        signal(WM_POWERBROADCAST, PBT_APMSUSPEND);
+        wait_for_status(DeliveryStatus::Suspended);
+        assert!(tooltip_requested(
+            "Pin Glide · Not Ready: Windows suspended"
+        ));
+        signal(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+        assert!(first.read().unwrap().is_ping());
+        // Leave the probe unanswered; the test never performs a real power transition.
+        let mut second = accept_delivery(
+            acceptor()
+                .accept(tls::accept_loopback_with_timeout(
+                    &listener,
+                    Duration::from_secs(8),
+                ))
+                .unwrap(),
+        );
+        wait_for_status(DeliveryStatus::Ready);
+        assert!(logical_epoch().is_none());
+        assert!(tooltip_requested(
+            "Pin Glide · Not Ready: Connection timed out"
+        ));
+        assert!(tooltip_requested("Pin Glide · Ready"));
+
+        signal(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        assert!(logical_epoch().is_some());
+        deliver_sms(&mut second, 3);
+        let fresh = receive_original(&core);
+        assert_eq!(fresh.original.body, "Synthetic SMS 3");
+        assert_eq!(fresh.original.arrival.unlocked_epoch, logical_epoch());
+        operation.shutdown();
+        assert_peer_left(&mut second);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn locked_arrivals_are_authenticated_but_only_the_fresh_original_reaches_the_host() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOCKED: AtomicBool = AtomicBool::new(true);

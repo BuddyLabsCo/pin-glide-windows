@@ -29,6 +29,7 @@ pub(in crate::service) fn progress_channel() -> (ProgressUpdates, watch::Receive
         ProgressUpdates {
             snapshot,
             delivery: watch::channel(super::DeliveryStatus::Unregistered).0,
+            delivery_observer: None,
             notify: std::sync::Arc::new(|| {}),
             inbox: Default::default(),
             original_target: OriginalTarget::Host(std::sync::Arc::new(drop)),

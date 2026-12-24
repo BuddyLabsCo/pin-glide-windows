@@ -15,6 +15,12 @@ mod tests;
 
 static CONNECTIVITY: LazyLock<ConnectivitySource> = LazyLock::new(ConnectivitySource::default);
 
+#[cfg(all(test, windows))]
+pub(crate) fn connectivity_events_for_test() -> receiver_core::service::delivery::ConnectivityEvents
+{
+    CONNECTIVITY.subscribe()
+}
+
 #[cfg(windows)]
 pub(crate) fn power_changed(suspended: bool) {
     CONNECTIVITY.set_suspended(suspended);
