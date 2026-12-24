@@ -61,7 +61,7 @@ impl RegistrationStore {
         &self,
         registration: &Registration,
         receiver_id: &str,
-        retired: Option<String>,
+        retired: Option<&str>,
     ) {
         let watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
         for watch in watched
@@ -74,13 +74,13 @@ impl RegistrationStore {
                 *senders.0.lock().unwrap_or_else(PoisonError::into_inner) =
                     registration.pairing_senders(receiver_id);
             }
-            if let Some(pairing_id) = &retired
+            if let Some(pairing_id) = retired
                 && let Some(inbox) = watch.inbox.upgrade()
             {
                 inbox
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .remove_pairing(pairing_id.clone());
+                    .remove_pairing(pairing_id.to_owned());
             }
         }
     }

@@ -20,9 +20,24 @@ enum Scenario {
     ReplaceAfterDeniedReconnect,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Reconnect {
+    KeepSocket,
+    Accepted,
+    Denied,
+}
+
 impl Scenario {
+    fn reconnect(self) -> Reconnect {
+        match self {
+            Self::Empty | Self::Add => Reconnect::KeepSocket,
+            Self::Replace => Reconnect::Accepted,
+            Self::ReplaceAfterDeniedReconnect => Reconnect::Denied,
+        }
+    }
+
     fn replacing(self) -> bool {
-        matches!(self, Self::Replace | Self::ReplaceAfterDeniedReconnect)
+        self.reconnect() != Reconnect::KeepSocket
     }
 
     fn names(self) -> (Option<&'static str>, &'static str, &'static str) {
@@ -82,6 +97,7 @@ fn exercise_add_sender(scenario: Scenario) {
     let directory = tempdir().unwrap();
     let path = directory.path().join("registration.json");
     let (old_name, claimant, new_name) = scenario.names();
+    let reconnect = scenario.reconnect();
     let original = scenario.registration(old_name);
     fs::write(&path, original.to_string()).unwrap();
     let (listener, service) = listen();
@@ -159,8 +175,8 @@ fn exercise_add_sender(scenario: Scenario) {
             );
         }
         release.recv_timeout(WAIT).unwrap();
-        let mut live = reconnect_delivery(scenario, live, &tls, &listener);
-        if scenario.replacing() {
+        let mut live = reconnect_delivery(reconnect, live, &tls, &listener);
+        if reconnect != Reconnect::KeepSocket {
             release.recv_timeout(WAIT).unwrap();
         }
         claimed["senderConfirmed"] = json!(true);
@@ -178,7 +194,7 @@ fn exercise_add_sender(scenario: Scenario) {
                 deliver(socket, "old", "old", &OLD_KEY, "Retired association", 91);
             }
             deliver(socket, "new", claimant, &new_key, "New Sender", 90);
-            if matches!(scenario, Scenario::Replace) {
+            if reconnect == Reconnect::Accepted {
                 release.recv_timeout(WAIT).unwrap();
                 deliver(
                     socket,
@@ -244,7 +260,7 @@ fn exercise_add_sender(scenario: Scenario) {
         },
         "add Sender never offered a QR",
     );
-    let (old, spare) = before_promotion(&core, &delivery, &advance, scenario, old_name);
+    let (old, spare) = before_promotion(&core, &delivery, &advance, reconnect, old_name);
     wait_for(
         || matches!(add.current(), PairingProgress::Completed { pairing_id } if pairing_id == "new-pairing"),
         "add Sender did not complete",
@@ -254,8 +270,17 @@ fn exercise_add_sender(scenario: Scenario) {
     for sequence in 1..=held {
         assert_original(&core, "new-pairing", new_name, &body(sequence));
     }
-    after_promotion(&core, &advance, scenario, new_name, old.zip(spare));
+    after_promotion(&core, &advance, reconnect, new_name, old.zip(spare));
     let (_live, new_key) = server.join().unwrap();
+    let expected = if reconnect == Reconnect::Denied {
+        DeliveryStatus::Credential
+    } else {
+        DeliveryStatus::Ready
+    };
+    wait_for(
+        || delivery.delivery_status() == expected,
+        &format!("expected {expected:?} after Pairing promotion"),
+    );
     assert_eq!(
         stored["protected_receiver_token"],
         original["protected_receiver_token"]
@@ -282,13 +307,13 @@ fn exercise_add_sender(scenario: Scenario) {
 }
 
 fn reconnect_delivery(
-    scenario: Scenario,
+    reconnect: Reconnect,
     socket: Socket,
     tls: &native_tls::TlsAcceptor,
     listener: &TcpListener,
 ) -> Option<Socket> {
-    match scenario {
-        Scenario::Replace => {
+    match reconnect {
+        Reconnect::Accepted => {
             drop(socket);
             let mut next = accept_delivery(accept(tls, listener));
             deliver(
@@ -301,7 +326,7 @@ fn reconnect_delivery(
             );
             Some(next)
         }
-        Scenario::ReplaceAfterDeniedReconnect => {
+        Reconnect::Denied => {
             drop(socket);
             let mut next = BufReader::new(accept(tls, listener));
             assert_eq!(
@@ -315,7 +340,7 @@ fn reconnect_delivery(
             );
             None
         }
-        Scenario::Add | Scenario::Empty => Some(socket),
+        Reconnect::KeepSocket => Some(socket),
     }
 }
 
@@ -323,24 +348,23 @@ fn before_promotion(
     core: &Core,
     delivery: &PairingOperation,
     advance: &mpsc::Sender<()>,
-    scenario: Scenario,
+    reconnect: Reconnect,
     old_name: Option<&str>,
 ) -> (Option<PopupSource>, Option<PopupSource>) {
     let old = old_name.map(|name| assert_original(core, "old-pairing", name, "Active Sender"));
-    let spare = scenario
-        .replacing()
+    let spare = (reconnect != Reconnect::KeepSocket)
         .then(|| assert_original(core, "spare-pairing", SPARE_NAME, "Spare before reconnect"));
     assert_no_original(core);
     advance.send(()).unwrap();
-    match scenario {
-        Scenario::Replace => {
+    match reconnect {
+        Reconnect::Accepted => {
             assert_original(core, "spare-pairing", SPARE_NAME, "Spare after reconnect");
         }
-        Scenario::ReplaceAfterDeniedReconnect => wait_for(
+        Reconnect::Denied => wait_for(
             || delivery.delivery_status() == DeliveryStatus::Credential,
             "the replacement socket was denied",
         ),
-        Scenario::Add | Scenario::Empty => return (old, spare),
+        Reconnect::KeepSocket => return (old, spare),
     }
     assert!(old.as_ref().unwrap().is_active());
     assert!(spare.as_ref().unwrap().is_active());
@@ -352,11 +376,11 @@ fn before_promotion(
 fn after_promotion(
     core: &Core,
     advance: &mpsc::Sender<()>,
-    scenario: Scenario,
+    reconnect: Reconnect,
     new_name: &str,
     original_sources: Option<(PopupSource, PopupSource)>,
 ) {
-    if matches!(scenario, Scenario::ReplaceAfterDeniedReconnect) {
+    if reconnect == Reconnect::Denied {
         let (old, spare) = original_sources.unwrap();
         let update = |source| {
             Command::PopupUpdate(PopupUpdate {
@@ -372,7 +396,7 @@ fn after_promotion(
         return;
     }
     assert_original(core, "new-pairing", new_name, "New Sender");
-    if matches!(scenario, Scenario::Replace) {
+    if reconnect == Reconnect::Accepted {
         let renamed = "Office";
         core.registration()
             .rename_sender("new-pairing", &renamed.encode_utf16().collect::<Vec<_>>())

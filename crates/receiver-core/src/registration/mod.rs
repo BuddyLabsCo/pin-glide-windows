@@ -299,17 +299,20 @@ impl RegistrationStore {
     }
 
     pub fn delete_unreadable_pairing(&self, pairing_id: &str) -> io::Result<()> {
-        self.update(|next| -> io::Result<()> {
-            let pairing = next
-                .active_pairings
-                .get(pairing_id)
-                .ok_or(io::ErrorKind::NotFound)?;
-            if pairing.key(&self.storage).is_some() {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            next.active_pairings.remove(pairing_id);
-            Ok(())
-        })?;
+        self.update(
+            |next| -> io::Result<()> {
+                let pairing = next
+                    .active_pairings
+                    .get(pairing_id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if pairing.key(&self.storage).is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                next.active_pairings.remove(pairing_id);
+                Ok(())
+            },
+            |_, ()| {},
+        )?;
         self.changed();
         Ok(())
     }
@@ -321,6 +324,7 @@ impl RegistrationStore {
     fn update<Value, Error>(
         &self,
         change: impl FnOnce(&mut Registration) -> Result<Value, Error>,
+        after_commit: impl FnOnce(&Registration, &Value),
     ) -> Result<Value, Error>
     where
         Error: From<io::Error>,
@@ -330,6 +334,7 @@ impl RegistrationStore {
         let value = change(&mut next)?;
         next.version = CURRENT_VERSION;
         replace_json(&self.path, &next)?;
+        after_commit(&next, &value);
         Ok(value)
     }
 

@@ -1,24 +1,21 @@
 use std::io;
 
-use super::{
-    CURRENT_VERSION, ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore,
-    registration_writer, replace_json,
-};
+use super::{ProtectedPairing, ProvisionalPairing, Registration, RegistrationStore};
 
 impl RegistrationStore {
     pub(super) fn stage_add_sender(&self, pairing: ProvisionalPairing) -> io::Result<()> {
-        let _writer = registration_writer()?;
-        let mut next = self.read()?;
-        if next.enrollment.is_some() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        next.validate_add_sender(&pairing)?;
         let receiver_id = pairing.receiver_id.clone();
-        next.provisional_pairing = Some(pairing);
-        next.version = CURRENT_VERSION;
-        replace_json(&self.path, &next)?;
-        self.refresh_pairing_watch(&next, &receiver_id, None);
-        Ok(())
+        self.update(
+            |next| {
+                if next.enrollment.is_some() {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                next.validate_add_sender(&pairing)?;
+                next.provisional_pairing = Some(pairing);
+                Ok(())
+            },
+            |committed, ()| self.refresh_pairing_watch(committed, &receiver_id, None),
+        )
     }
 
     pub fn finish_add_sender(
@@ -27,15 +24,15 @@ impl RegistrationStore {
         receiver_id: &str,
         completed: bool,
     ) -> io::Result<Option<String>> {
-        let _writer = registration_writer()?;
-        let mut next = self.read()?;
-        let (pairing_id, replaced) = next.finish_add_sender(session_id, receiver_id, completed)?;
-        next.version = CURRENT_VERSION;
-        replace_json(&self.path, &next)?;
-        self.refresh_pairing_watch(&next, receiver_id, replaced);
-        if pairing_id.is_some() {
-            self.changed();
-        }
+        let (pairing_id, _) = self.update(
+            |next| next.finish_add_sender(session_id, receiver_id, completed),
+            |committed, (pairing_id, replaced)| {
+                self.refresh_pairing_watch(committed, receiver_id, replaced.as_deref());
+                if pairing_id.is_some() {
+                    self.changed();
+                }
+            },
+        )?;
         Ok(pairing_id)
     }
 }

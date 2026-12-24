@@ -37,13 +37,25 @@ fn only_the_current_replacement_retires_the_previous_popup_source() {
     store
         .commit_provisional(&replacement, &[4; 32], true)
         .unwrap();
+    assert_eq!(
+        senders.matches("first-pairing", "sender").unwrap(),
+        Some(true)
+    );
     replacement.session_id = "second";
     replacement.pairing_id = "second-pairing";
     store
         .commit_provisional(&replacement, &[5; 32], true)
         .unwrap();
+    assert_eq!(
+        senders.matches("second-pairing", "sender").unwrap(),
+        Some(true)
+    );
     assert_eq!(senders.matches("first-pairing", "sender").unwrap(), None);
     assert!(store.finish_add_sender("first", "receiver", true).is_err());
+    assert_eq!(
+        senders.matches("second-pairing", "sender").unwrap(),
+        Some(true)
+    );
     assert_eq!(
         store
             .finish_add_sender("second", "receiver", false)

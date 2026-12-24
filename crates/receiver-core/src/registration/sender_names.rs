@@ -80,16 +80,19 @@ impl RegistrationStore {
         if name.chars().count() > 40 {
             return Err(SenderNameError::TooLong);
         }
-        self.update(|next| {
-            if next.has_sender_name(id, name) {
-                return Err(SenderNameError::Duplicate);
-            }
-            let pairing = next
-                .active_pairings
-                .get_mut(id)
-                .ok_or(SenderNameError::Storage)?;
-            pairing.name = Some(name.into());
-            Ok(name.into())
-        })
+        self.update(
+            |next| {
+                if next.has_sender_name(id, name) {
+                    return Err(SenderNameError::Duplicate);
+                }
+                let pairing = next
+                    .active_pairings
+                    .get_mut(id)
+                    .ok_or(SenderNameError::Storage)?;
+                pairing.name = Some(name.into());
+                Ok(name.into())
+            },
+            |_, _| {},
+        )
     }
 }
