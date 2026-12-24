@@ -5,7 +5,11 @@ use std::{
 };
 
 use futures_util::future::BoxFuture;
-use tokio::{sync::watch, task::JoinSet, time::timeout};
+use tokio::{
+    sync::watch,
+    task::JoinSet,
+    time::{Instant, timeout, timeout_at},
+};
 
 use super::{Commands, Event, State};
 use crate::{
@@ -14,7 +18,7 @@ use crate::{
         ExtractionState, Inbox, Original, PopupClose, PopupSource, PopupUpdate, ReceivedSms,
     },
     registration::{ExtractionFailure as Failure, ModelAuthority, RegistrationStore},
-    service::delivery::DeliveryCancellation,
+    service::{delivery::DeliveryCancellation, model::ModelClient},
     settings::{ExtractionModel, ExtractionSettings},
 };
 
@@ -163,7 +167,7 @@ impl Commands {
                 () = work.delivery_cancelled.cancelled() => Ok(None),
                 _ = closed.wait_for(|reason| reason.is_some_and(PopupClose::cancels_extraction)) => return,
                 () = work.authority_lost(registration_changes, inbox_changes) => Ok(None),
-                result = work.extract(provider.as_deref()) => result,
+                result = work.extract(provider.as_deref(), &commands.model_client) => result,
             };
             commands.finish_extraction(work, result);
         });
@@ -258,14 +262,17 @@ impl Work {
     async fn extract(
         &self,
         provider: Option<&dyn ExtractionProvider>,
+        model_client: &ModelClient,
     ) -> Result<Option<String>, Failure> {
-        // Provider adapters are installed by the outbound model integrations.
-        let Some(provider) = provider.filter(|_| self.can_continue()) else {
+        if !self.can_continue() {
             return Ok(None);
-        };
+        }
         let body = &self.original.body;
         match self.settings.model.as_ref() {
             ExtractionModel::BuiltIn => {
+                let Some(provider) = provider else {
+                    return Ok(None);
+                };
                 let infer = timeout(STAGE_LIMIT, provider.acquire())
                     .await
                     .map_err(|_| Failure::AcquisitionTimedOut)?
@@ -285,15 +292,21 @@ impl Work {
                 if !self.can_continue() {
                     return Ok(None);
                 }
-                infer_before_deadline(provider.infer_custom(model, key, body)).await
+                if let Some(provider) = provider {
+                    return infer_before_deadline(provider.infer_custom(model, key, body)).await;
+                }
+                infer_before_deadline(model_client.infer_custom(model, key, body)).await
             }
         }
     }
 }
 
-async fn infer_before_deadline(infer: Inference<'_>) -> Result<Option<String>, Failure> {
-    timeout(STAGE_LIMIT, infer)
-        .await
-        .map_err(|_| Failure::InferenceTimedOut)?
-        .map_err(|()| Failure::InferenceFailed)
+async fn infer_before_deadline(
+    infer: impl Future<Output = Result<Option<String>, ()>>,
+) -> Result<Option<String>, Failure> {
+    let deadline = Instant::now() + STAGE_LIMIT;
+    match timeout_at(deadline, infer).await {
+        Ok(result) if Instant::now() < deadline => result.map_err(|()| Failure::InferenceFailed),
+        _ => Err(Failure::InferenceTimedOut),
+    }
 }

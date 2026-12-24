@@ -91,6 +91,7 @@ pub struct Commands {
     wake: Box<dyn Fn() + Send + Sync>,
     pub(crate) settings: Arc<SettingsStore>,
     provider: Mutex<Option<Arc<dyn extraction::ExtractionProvider>>>,
+    model_client: crate::service::model::ModelClient,
 }
 
 impl Commands {
@@ -366,6 +367,7 @@ impl Core {
             wake: Box::new(wake),
             settings: settings.clone(),
             provider: Mutex::default(),
+            model_client: Default::default(),
         });
         registration.resume_cleanup();
         (commands.wake)();
