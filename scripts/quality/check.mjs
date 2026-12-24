@@ -71,8 +71,9 @@ export function dependencyIssues(metadata) {
       continue;
     }
     for (const dependency of pkg.dependencies) {
+      const isGenerated = generated.has(dependency.name);
       if (dependency.path) {
-        const client = generated.has(dependency.name) && ["receiver-core", "windows-app"].includes(pkg.name);
+        const client = isGenerated && pkg.name === "receiver-core";
         const core = pkg.name === "windows-app" && dependency.name === "receiver-core";
         if ((client || core) && resolve(dependency.path) === resolve(metadata.workspace_root, locations.get(dependency.name))) {
           continue;
@@ -80,7 +81,7 @@ export function dependencyIssues(metadata) {
       } else if (pkg.name === "receiver-core") {
         if (dependency.source?.startsWith("registry+") &&
             (coreDependencies.has(dependency.name) || (dependency.kind === "dev" && dependency.name === "quircs"))) continue;
-      } else if (dependency.source) {
+      } else if (dependency.source && !(pkg.name === "windows-app" && isGenerated)) {
         continue;
       }
       issues.push(`${pkg.name}: forbidden dependency ${dependency.name}`);
