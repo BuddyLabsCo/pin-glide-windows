@@ -14,8 +14,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Registration, RegistrationStore, registration_writer, remove_file_if_present, replace_json,
+    ProtectedPairing, ReceiverCredential, Registration, RegistrationStore, registration_writer,
+    remove_file_if_present, replace_json,
 };
+use crate::storage::stage_json;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -126,17 +128,121 @@ impl RegistrationStore {
     pub fn record_cleanup(&self, event: Cleanup) {
         let mut queues = pending();
         let queue = queues.entry(self.path.clone()).or_default();
-        if !queue.events.contains(&event) {
-            queue.events.push(event);
-            self.cleanup_changed();
-            self.changed();
-        }
+        self.enqueue_cleanup(queue, &[event]);
         if queue.owners == 0 {
             // Delivery can accept a final control frame while the host is joining it.
             drop(queues);
             self.flush_cleanup_on_shutdown();
         } else {
             self.wake_cleanup(queue);
+        }
+    }
+
+    fn enqueue_cleanup(&self, queue: &mut Queue, events: &[Cleanup]) {
+        if merge(&mut queue.events, events) {
+            self.cleanup_changed();
+            self.changed();
+        }
+    }
+
+    pub(crate) fn committed_authority(&self, credential: &ReceiverCredential) -> io::Result<bool> {
+        Ok(credential.authorizes(&self.read()?))
+    }
+
+    pub(crate) fn replay_cleanup(&self) -> io::Result<()> {
+        if self.known_cleanup()?.is_empty() {
+            return Ok(());
+        }
+        self.flush_cleanup()
+    }
+
+    pub(crate) fn reconcile_pairings(
+        &self,
+        credential: &ReceiverCredential,
+        revision: u64,
+        mut remote: BTreeMap<String, String>,
+    ) -> io::Result<Option<bool>> {
+        let writer = registration_writer()?;
+        let mut next = self.read()?;
+        if self.revision() != revision || !credential.authorizes(&next) {
+            return Ok(None);
+        }
+
+        let receiver = credential.receiver_id();
+        let removed: Vec<_> = next
+            .active_pairings
+            .iter()
+            .filter(|(id, pairing)| remote.get(*id) != Some(&pairing.sender_id))
+            .map(|(id, pairing)| Cleanup::PairingRemoved {
+                receiver_id: receiver.to_owned(),
+                pairing_id: id.clone(),
+                sender_id: pairing.sender_id.clone(),
+            })
+            .collect();
+        remote.retain(|id, sender| {
+            next.active_pairings
+                .get(id)
+                .is_none_or(|pairing| &pairing.sender_id != sender)
+                && next
+                    .provisional_pairing
+                    .as_ref()
+                    .is_none_or(|pairing| &pairing.pairing_id != id)
+        });
+        for event in &removed {
+            event.apply(&mut next);
+        }
+        let added = !remote.is_empty();
+        for (id, sender_id) in remote {
+            let name = next.first_available_name();
+            next.active_pairings.insert(
+                id,
+                ProtectedPairing {
+                    sender_id,
+                    protected_key: Vec::new(),
+                    name: Some(name),
+                },
+            );
+        }
+        let stage = added.then(|| stage_json(&self.path, &next)).transpose()?;
+        let mut queues = pending();
+        if self.revision() != revision {
+            return Ok(None);
+        }
+        if let Some(stage) = stage {
+            stage.persist(&self.path).map_err(|error| error.error)?;
+            self.changed();
+        }
+        if !removed.is_empty() {
+            let queue = queues.entry(self.path.clone()).or_default();
+            self.enqueue_cleanup(queue, &removed);
+            if queue.owners != 0 {
+                self.wake_cleanup(queue);
+            }
+        }
+        drop(queues);
+        if added || !removed.is_empty() {
+            self.refresh_pairing_watch(
+                &next,
+                receiver,
+                removed.iter().filter_map(|event| match event {
+                    Cleanup::PairingRemoved { pairing_id, .. } => Some(pairing_id.as_str()),
+                    _ => None,
+                }),
+            );
+        }
+        drop(writer);
+        if !removed.is_empty() {
+            self.flush_unowned_cleanup();
+        }
+        Ok(Some(added || !removed.is_empty()))
+    }
+
+    fn flush_unowned_cleanup(&self) {
+        if pending()
+            .get(&self.path)
+            .is_some_and(|queue| queue.owners == 0)
+        {
+            self.flush_cleanup_on_shutdown();
         }
     }
 

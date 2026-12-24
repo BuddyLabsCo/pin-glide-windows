@@ -24,6 +24,10 @@ impl DeliveryHost for Receiver<'_> {
         self.updates.delivery_status(status);
     }
 
+    fn registration_changed(&self) {
+        self.updates.refresh_delivery();
+    }
+
     fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus> {
         let updates = self.updates;
         if updates.authentication.apply_control(

@@ -120,7 +120,14 @@ fn registered_operation_publishes_connection_changes_without_ui_dispatch() {
 #[test]
 fn registered_login_receives_during_backend_failure() {
     in_test_process(|directory| {
-        register(directory, "Phone");
+        let path = register(directory, "Phone");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["active_pairings"]["pairing-2"] = json!({
+            "sender_id":"sender-2", "name":"Removed while closed",
+            "protected_key":(crate::platform_storage(directory.into()).protect)(&[b'L'; 32]).unwrap()
+        });
+        std::fs::write(path, saved.to_string()).unwrap();
         let instance = platform::Instance::claim(false).unwrap().unwrap();
         let (listener, service) = listen();
         let log = directory.join("diagnostics.log");
@@ -130,7 +137,23 @@ fn registered_login_receives_during_backend_failure() {
         let server = thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let core = attempts.recv_timeout(Duration::from_secs(5)).unwrap();
-                let mut socket = accept_delivery(accept(&acceptor(), &listener));
+                let tls = acceptor();
+                let snapshot = json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]});
+                let upgrade = respond_before_delivery(&tls, &listener, &snapshot);
+                wait_for(
+                    || core.registration().snapshot().unwrap().pairings.len() == 1,
+                    "tray startup did not reconcile while the Delivery upgrade was held",
+                );
+                let registration = core.registration().snapshot().unwrap();
+                assert_eq!(registration.pairings[0].name, "Phone");
+                assert!(!registration.pairings[0].needs_repair);
+                assert_ne!(core.snapshot().delivery, DeliveryStatus::Ready);
+                let mut socket = accept_delivery(upgrade);
+                write_response(
+                    &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
+                    "200 OK",
+                    &snapshot,
+                );
                 for sequence in 1..=81 {
                     let id = sequence.to_string();
                     let text = if sequence == 81 {
@@ -331,10 +354,16 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
             }),
         );
         let mut socket = accept_delivery(accept(&acceptor(), &listener));
-        upgraded.store(true, Ordering::Release);
         wait_for(
             || matches!(operation.current(), PairingProgress::Completed { .. }),
             "missing enrollment",
+        );
+        let mut snapshot = accept_pairing_snapshot(&acceptor(), &listener, RECEIVER_TOKEN);
+        upgraded.store(true, Ordering::Release);
+        write_response(
+            &mut snapshot,
+            "200 OK",
+            &json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]}),
         );
         let log = directory.join("diagnostics.log");
         let server = thread::spawn(move || {

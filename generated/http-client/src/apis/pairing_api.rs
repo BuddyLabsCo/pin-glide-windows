@@ -267,19 +267,7 @@ pub async fn delete_self_pairing(configuration: &configuration::Configuration, i
 
 /// Returns a complete snapshot for the Receiver identified by its current bearer credential R, even when it is offline. Pending replacements leave the current Pairing visible until they commit. Presenting R consumes any outstanding issuance grant for that credential. Only a successful response establishes which Pairings are absent. Responses use Cache-Control: no-store. An absent credential returns 401 credential_missing. An unusable or wrongly scoped credential returns 401 credential_invalid. Storage failures return 503 service_unavailable.
 pub async fn get_receiver_pairings(configuration: &configuration::Configuration, ) -> Result<ResponseContent<GetReceiverPairingsSuccess>, Error<GetReceiverPairingsError>> {
-
-    let uri_str = format!("{}/v2/receiver/pairings", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    };
-
-    let req = req_builder.build()?;
-    let resp = configuration.client.execute(req).await?;
+    let resp = get_receiver_pairings_response(configuration).await?;
 
     let status = resp.status();
 
@@ -292,6 +280,22 @@ pub async fn get_receiver_pairings(configuration: &configuration::Configuration,
         let entity: Option<GetReceiverPairingsError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
+}
+
+/// Send the generated request so callers can inspect status before reading the body.
+pub async fn get_receiver_pairings_response(configuration: &configuration::Configuration) -> Result<reqwest::Response, reqwest::Error> {
+    let uri_str = format!("{}/v2/receiver/pairings", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+
+    let req = req_builder.build()?;
+    configuration.client.execute(req).await
 }
 
 /// Returns every active association the authenticated Sender owns: the Receiver it forwards to, the Pairing ID both clients stored the Pairing key under, the Sender's own alias, and the Receiver's current presence with the time that state last changed. Only this Sender's own associations appear: another Sender sharing the same Receiver is invisible here, and a pending reservation appears only as its Pairing Session. Management authority is required, so an upload, Receiver or restricted pairing credential authorizes nothing here. Failures report 401 for an absent or unusable management credential, 409 device_registration_revoked for a permanently closed Sender registration, or 503 service_unavailable.

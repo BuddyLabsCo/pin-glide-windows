@@ -2,7 +2,7 @@ use std::io;
 
 use zeroize::Zeroizing;
 
-use super::{Cleanup, RegistrationStore};
+use super::{Cleanup, Registration, RegistrationStore};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct ModelAuthority(pub(super) Vec<u8>, pub(super) Vec<u8>);
@@ -86,6 +86,18 @@ impl ReceiverCredential {
 
     pub fn receiver_id(&self) -> &str {
         &self.receiver_id
+    }
+
+    pub(crate) fn store(&self) -> Option<&RegistrationStore> {
+        self.saved.as_ref().map(|saved| &saved.store)
+    }
+
+    pub(super) fn authorizes(&self, registration: &Registration) -> bool {
+        self.saved.as_ref().is_some_and(|saved| {
+            registration.receiver_id.as_ref() == Some(&self.receiver_id)
+                && registration.protected_receiver_token.as_ref() == Some(&saved.protected)
+                && registration.authorization_failure().is_none()
+        })
     }
 
     pub(crate) fn is_unavailable(&self) -> io::Result<bool> {

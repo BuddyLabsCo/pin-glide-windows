@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod processing;
+mod reconciliation;
 mod reconnect;
 #[cfg(test)]
 mod tests;
@@ -261,6 +262,7 @@ impl crate::Core {
 pub trait DeliveryHost {
     fn unlocked_epoch(&self) -> Option<u64>;
     fn delivery_status(&self, status: DeliveryStatus);
+    fn registration_changed(&self) {}
     fn control(&self, kind: &str, text: &str) -> Result<(), DeliveryStatus>;
     fn hold(&self, text: &str, sender_id: Option<&str>) -> bool;
 }
@@ -326,8 +328,19 @@ impl DeliveryConnection {
         power: &mut impl Power,
         queue: &DeliveryQueue,
     ) -> ConnectionLoss {
+        self.run_reconciling(host, power, queue, None).await
+    }
+
+    async fn run_reconciling(
+        self,
+        host: &impl DeliveryHost,
+        power: &mut impl Power,
+        queue: &DeliveryQueue,
+        reconciliation: Option<(&Service, &ReceiverCredential)>,
+    ) -> ConnectionLoss {
         let mut transport = Transport::new(self.socket, host, queue);
         transport.credential = self.credential;
+        transport.reconciliation = reconciliation;
         transport.run(power).await
     }
 }

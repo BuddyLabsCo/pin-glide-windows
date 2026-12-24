@@ -57,11 +57,11 @@ impl RegistrationStore {
         Ok(senders)
     }
 
-    pub(super) fn refresh_pairing_watch(
+    pub(super) fn refresh_pairing_watch<'a>(
         &self,
         registration: &Registration,
         receiver_id: &str,
-        retired: Option<&str>,
+        retired: impl IntoIterator<Item = &'a str> + Clone,
     ) {
         let watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
         for watch in watched
@@ -74,14 +74,20 @@ impl RegistrationStore {
                 *senders.0.lock().unwrap_or_else(PoisonError::into_inner) =
                     registration.pairing_senders(receiver_id);
             }
-            if let Some(pairing_id) = retired
-                && let Some(inbox) = watch.inbox.upgrade()
-            {
-                inbox
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove_pairing(pairing_id.to_owned());
+            for pairing_id in retired.clone() {
+                watch.retire(pairing_id);
             }
+        }
+    }
+}
+
+impl PairingWatch {
+    fn retire(&self, pairing_id: &str) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove_pairing(pairing_id.to_owned());
         }
     }
 }

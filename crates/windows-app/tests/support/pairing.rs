@@ -8,7 +8,7 @@ pub fn has_single_invalid_plaintext(log: &std::path::Path) -> bool {
 use std::{
     io::{BufReader, Write},
     net::{TcpListener, TcpStream},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
@@ -22,6 +22,9 @@ use tokio_tungstenite::tungstenite::{
 };
 use windows_app::service::Service;
 
+#[path = "../../../receiver-core/tests/support/request_stream.rs"]
+mod request_stream;
+use request_stream::RequestStream;
 #[path = "../../../receiver-core/tests/support/socket.rs"]
 pub(crate) mod socket;
 use socket::accept_socket;
@@ -35,7 +38,7 @@ pub use sender::{decode_pixels, decode_qr, sender_handshake};
 pub(crate) mod tls;
 pub use tls::acceptor;
 
-pub type Connection = TlsStream<TcpStream>;
+pub type Connection = RequestStream<TlsStream<TcpStream>>;
 pub type Socket = WebSocket<Connection>;
 
 #[cfg(debug_assertions)]
@@ -124,7 +127,86 @@ pub fn trusted_service(origin: &str) -> Service {
 }
 
 pub fn accept(acceptor: &TlsAcceptor, listener: &TcpListener) -> Connection {
-    acceptor.accept(tls::accept_loopback(listener)).unwrap()
+    accept_with_timeout(acceptor, listener, Duration::from_secs(5))
+}
+
+pub fn accept_with_timeout(
+    acceptor: &TlsAcceptor,
+    listener: &TcpListener,
+    timeout: Duration,
+) -> Connection {
+    loop {
+        let stream = accept_request(acceptor, listener, timeout);
+        if !stream.is_pairing_snapshot() {
+            return stream;
+        }
+        let mut stream = BufReader::new(stream);
+        read_request_parts(&mut stream);
+        write_response(stream.get_mut(), "503 Service Unavailable", &json!({}));
+    }
+}
+
+fn accept_request(acceptor: &TlsAcceptor, listener: &TcpListener, timeout: Duration) -> Connection {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("no complete Service request");
+        // A Delivery upgrade can supersede a snapshot while its TLS handshake is in flight.
+        let Ok(stream) = acceptor.accept(tls::accept_loopback_with_timeout(listener, remaining))
+        else {
+            continue;
+        };
+        match RequestStream::new(stream) {
+            Ok(request) => return request,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                ) => {}
+            Err(error) => panic!("could not read the Service request: {error}"),
+        }
+    }
+}
+
+pub fn accept_pairing_snapshot(
+    acceptor: &TlsAcceptor,
+    listener: &TcpListener,
+    credential: &str,
+) -> impl Write + use<> {
+    check_pairing_snapshot(
+        accept_request(acceptor, listener, Duration::from_secs(5)),
+        credential,
+    )
+}
+
+fn check_pairing_snapshot(connection: Connection, credential: &str) -> Connection {
+    let mut stream = BufReader::new(connection);
+    let (request, headers, body) = read_request_parts(&mut stream);
+    assert_eq!(request, "GET /v2/receiver/pairings HTTP/1.1\r\n");
+    assert_bearer(&headers, credential);
+    assert!(body.is_empty());
+    stream.into_inner()
+}
+
+pub fn respond_before_delivery(
+    tls: &TlsAcceptor,
+    listener: &TcpListener,
+    snapshot: &Value,
+) -> Connection {
+    let first = accept_request(tls, listener, Duration::from_secs(5));
+    if first.is_pairing_snapshot() {
+        let mut http = check_pairing_snapshot(first, RECEIVER_TOKEN);
+        write_response(&mut http, "200 OK", snapshot);
+        accept_request(tls, listener, Duration::from_secs(5))
+    } else {
+        let mut http = accept_pairing_snapshot(tls, listener, RECEIVER_TOKEN);
+        write_response(&mut http, "200 OK", snapshot);
+        first
+    }
 }
 
 pub fn assert_bearer(headers: &[String], credential: &str) {

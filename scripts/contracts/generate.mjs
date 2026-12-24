@@ -94,6 +94,21 @@ try {
     ].join(","),
   ], { stdio: "inherit" });
 
+  // Receiver credential rejection must take effect even if the HTTP body stalls.
+  const pairingApi = join(http, "src", "apis", "pairing_api.rs");
+  const pairingSource = readFileSync(pairingApi, "utf8");
+  const snapshotRequest = /(pub async fn get_receiver_pairings\([^\n]+\{)\n\n(    let uri_str = [^\n]+\/v2\/receiver\/pairings[^]*?    let req = req_builder.build\(\)\?;)\n    let resp = configuration.client.execute\(req\).await\?;([^]*?\n\})/;
+  assert.match(pairingSource, snapshotRequest);
+  writeFileSync(pairingApi, pairingSource.replace(snapshotRequest, (_, signature, request, body) =>
+    `${signature}
+    let resp = get_receiver_pairings_response(configuration).await?;${body}
+
+/// Send the generated request so callers can inspect status before reading the body.
+pub async fn get_receiver_pairings_response(configuration: &configuration::Configuration) -> Result<reqwest::Response, reqwest::Error> {
+${request}
+    configuration.client.execute(req).await
+}`));
+
   const { document, diagnostics } = await new Parser().parse(readFileSync(join(stage, "asyncapi.yaml"), "utf8"));
   assert.ok(document && !diagnostics.some(({ severity }) => severity === 0), JSON.stringify(diagnostics));
   const payloads = new InputMetaModel();

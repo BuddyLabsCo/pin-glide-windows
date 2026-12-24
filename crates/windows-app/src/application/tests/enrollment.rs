@@ -5,6 +5,56 @@ use receiver_core::{PairingStatus, pairing::PairingOutcome};
 use super::*;
 
 #[test]
+fn authoritative_empty_pairings_leave_main_registered_and_the_tray_not_ready() {
+    use slint::Model;
+
+    in_test_process(|directory| {
+        register(directory, "Former Sender");
+        let (listener, service) = listen();
+        let instance = platform::Instance::claim(true).unwrap().unwrap();
+        let (refreshed, refresh) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let tls = acceptor();
+            let snapshot = json!({"items":[]});
+            let mut delivery = accept_delivery(respond_before_delivery(&tls, &listener, &snapshot));
+            write_response(
+                &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
+                "200 OK",
+                &snapshot,
+            );
+            refreshed.send(()).unwrap();
+            assert_peer_left(&mut delivery);
+        });
+        run_with_connection(
+            instance,
+            true,
+            || {
+                let core = current_core().unwrap();
+                wait_for(
+                    || core.registration().snapshot().unwrap().pairings.is_empty(),
+                    "the authoritative empty snapshot never cleared the Sender",
+                );
+                refresh.recv_timeout(Duration::from_secs(5)).unwrap();
+                crate::startup_tests::select_test_backend()?;
+                slint::invoke_from_event_loop(|| {
+                    let main = ui::visible_main().unwrap();
+                    assert_eq!(main.get_sender_devices().row_count(), 0);
+                    assert!(!main.get_receiver_credential_missing());
+                    assert_ne!(platform::delivery_status(), DeliveryStatus::Ready);
+                    slint::quit_event_loop().unwrap();
+                })
+                .unwrap();
+                Ok(())
+            },
+            platform::Instance::listen,
+            move || Some(service),
+        )
+        .unwrap();
+        server.join().unwrap();
+    });
+}
+
+#[test]
 fn delayed_backend_attaches_the_rejected_receiver_to_main() {
     use slint::Model;
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};

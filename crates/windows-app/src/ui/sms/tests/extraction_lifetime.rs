@@ -31,10 +31,11 @@ fn with_desktop_delivery(verify: impl FnOnce(&Path, Service, mpsc::Sender<&'stat
             let (listener, service) = fixture::listen();
             let (send, bodies) = mpsc::channel();
             let peer = std::thread::spawn(move || {
-                let stream =
-                    fixture::tls::accept_loopback_with_timeout(&listener, Duration::from_secs(10));
-                let mut socket =
-                    fixture::accept_delivery(fixture::acceptor().accept(stream).unwrap());
+                let mut socket = fixture::accept_delivery(fixture::accept_with_timeout(
+                    &fixture::acceptor(),
+                    &listener,
+                    Duration::from_secs(10),
+                ));
                 for number in 1.. {
                     let body = match bodies.recv_timeout(Duration::from_secs(5)) {
                         Ok(body) => body,

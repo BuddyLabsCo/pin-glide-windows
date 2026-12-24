@@ -323,9 +323,9 @@ impl RegistrationStore {
                 if let Some(receiver_id) = &committed.receiver_id {
                     self.refresh_pairing_watch(committed, receiver_id, Some(pairing_id));
                 }
+                self.changed();
             },
         )?;
-        self.changed();
         Ok(())
     }
 
