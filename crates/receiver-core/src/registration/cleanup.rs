@@ -53,16 +53,21 @@ impl Cleanup {
         matches!(self, Self::Revoked { receiver_id: revoked } if revoked == receiver_id)
     }
 
-    pub(super) fn rejects(&self, receiver_id: &str, protected: &[u8]) -> bool {
+    fn rejects(&self, receiver_id: &str, protected: &[u8]) -> bool {
         matches!(self, Self::CredentialRejected { receiver_id: id, protected_token }
             if id == receiver_id && protected_token == protected)
     }
 
+    pub(super) fn rejects_enrollment(&self, entry: &super::Enrollment) -> bool {
+        matches!(&entry.phase, crate::pairing::EnrollmentPhase::Issued(blob)
+            if self.rejects(&entry.receiver_id, blob))
+    }
+
     pub(super) fn apply(&self, registration: &mut Registration) -> bool {
-        let discard_enrollment = registration.enrollment.as_ref().is_some_and(|entry| {
-            matches!(&entry.phase, crate::pairing::EnrollmentPhase::Issued(blob)
-                if self.rejects(&entry.receiver_id, blob))
-        });
+        let discard_enrollment = registration
+            .enrollment
+            .as_ref()
+            .is_some_and(|entry| self.rejects_enrollment(entry));
         if discard_enrollment {
             registration.enrollment = None;
             registration.provisional_pairing = None;
@@ -254,12 +259,28 @@ impl RegistrationStore {
     }
 
     fn flush_cleanup(&self) -> io::Result<()> {
+        self.flush_cleanup_with(remove_file_if_present)
+    }
+
+    pub(crate) fn flush_cleanup_with(
+        &self,
+        remove_journal: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let _writer = registration_writer()?;
         let snapshot = self.accepted_cleanup();
         let durable = self.persist_cleanup_intent(&snapshot)?;
         let mut registration = Self::read_file(&self.path)?;
         let mut changed = false;
         for event in &durable {
+            if let Some(entry) = &registration.enrollment
+                && event.rejects_enrollment(entry)
+                && registration
+                    .provisional_pairing
+                    .as_ref()
+                    .is_some_and(|pairing| entry.matches(pairing))
+            {
+                let _ = super::enrollment::remember_rejection(&self.path, &entry.operation_id);
+            }
             changed |= event.apply(&mut registration);
         }
         if changed {
@@ -269,8 +290,9 @@ impl RegistrationStore {
         if Self::read_file(&self.enrollment_path())?.enrollment_invalidated_by(&durable) {
             remove_file_if_present(&self.enrollment_path())?;
         }
+        // Newly accepted events stay visible while the committed journal is retired.
+        remove_journal(&self.cleanup_path())?;
         let mut queues = pending();
-        remove_file_if_present(&self.cleanup_path())?;
         if let Some(queue) = queues.get_mut(&self.path) {
             queue.events.retain(|event| !snapshot.contains(event));
         }

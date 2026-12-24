@@ -122,6 +122,7 @@ fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
         let saved = fs::read(&path).unwrap();
         let (listener, origin) = tls::listen("localhost");
         let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+        let (release, body_stalled) = mpsc::channel();
         let server = thread::spawn(move || {
             let stream = tls::acceptor()
                 .accept(tls::accept_loopback(&listener))
@@ -133,8 +134,13 @@ fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
                 header.eq_ignore_ascii_case(&format!("Authorization: Bearer {FIXTURE_TOKEN}\r\n"))
             }));
             assert!(body.is_empty());
-            let problem = r#"{"code":"credential_invalid"}"#;
-            write!(stream.get_mut(), "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{problem}", problem.len()).unwrap();
+            write!(stream.get_mut(), "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{").unwrap();
+            stream.get_mut().flush().unwrap();
+            body_stalled.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
         });
         let credential = core.registration().receiver_credential().unwrap();
         let _power = ConnectivitySource::default();
@@ -157,12 +163,13 @@ fn a_denied_delivery_upgrade_stops_retries_and_preserves_registration() {
                 matches!(result, Err(SubscriptionError::Rejected { status, .. }) if status == code)
             );
         });
-        server.join().unwrap();
         assert_eq!(core.snapshot().delivery, DeliveryStatus::Credential);
         assert!(
             std::iter::from_fn(|| core.next_event()).all(|event| matches!(event, Event::State(_)))
         );
         assert_rejected_after_restart(&directory, core, &saved, &credential, &service);
+        release.send(()).unwrap();
+        server.join().unwrap();
     }
 }
 

@@ -95,6 +95,15 @@ fn rejected_reports_discard_the_staged_key_in_both_transport_orders() {
 
 #[test]
 fn a_removed_add_sender_releases_held_deliveries_before_session_delete_finishes() {
+    verify_add_sender_release(true);
+}
+
+#[test]
+fn a_canceled_add_sender_releases_held_deliveries_before_session_delete_finishes() {
+    verify_add_sender_release(false);
+}
+
+fn verify_add_sender_release(remote_removal: bool) {
     use receiver_core::service::delivery::{DeliveryWorker, hold_pending_delivery};
 
     let directory = tempfile::tempdir().unwrap();
@@ -127,16 +136,20 @@ fn a_removed_add_sender_releases_held_deliveries_before_session_delete_finishes(
         sender::sender_handshake(&mut events, &qr);
         let _report = accept_report(&peer);
         assert!(held());
-        let inbox = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-        let senders = core
-            .registration()
-            .watch_pairing_senders("receiver-1", &inbox)
-            .unwrap();
-        assert_eq!(DeliveryWorker::default().apply_control(
-            core.registration(), "receiver-1", Some(&senders), &inbox, "pairing_removed",
-            r#"{"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}"#,
-        ), Ok(true));
-        assert!(!held());
+        if remote_removal {
+            let inbox = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+            let senders = core
+                .registration()
+                .watch_pairing_senders("receiver-1", &inbox)
+                .unwrap();
+            assert_eq!(DeliveryWorker::default().apply_control(
+                core.registration(), "receiver-1", Some(&senders), &inbox, "pairing_removed",
+                r#"{"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}"#,
+            ), Ok(true));
+            assert!(!held());
+        } else {
+            core.commands.submit(Command::CancelPairing).unwrap();
+        }
         let mut deletion = peer.delete("old", "restricted-old");
         assert!(
             !held(),

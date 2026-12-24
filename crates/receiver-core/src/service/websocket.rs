@@ -8,7 +8,7 @@ use tokio_tungstenite::{
     },
 };
 
-use super::{Service, StatusCode};
+use super::{Service, StatusCode, rejects_receiver_credential};
 
 const PROTOCOL: &str = "pin-glide.v2";
 pub(super) type Socket = WebSocketStream<reqwest::Upgraded>;
@@ -27,13 +27,15 @@ pub enum SubscriptionError {
 
 impl Service {
     pub(super) async fn delivery_events(&self, token: &str) -> Result<Socket, SubscriptionError> {
-        self.websocket("/v2/receiver/events", token).await
+        self.websocket("/v2/receiver/events", token, rejects_receiver_credential)
+            .await
     }
 
     pub(super) async fn websocket(
         &self,
         route: &str,
         token: &str,
+        reject_without_body: impl FnOnce(StatusCode) -> bool,
     ) -> Result<Socket, SubscriptionError> {
         let key = generate_key();
         let response = self
@@ -50,7 +52,14 @@ impl Service {
             .send()
             .await
             .map_err(|_| SubscriptionError::Transport)?;
-        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        let status = response.status();
+        if reject_without_body(status) {
+            return Err(SubscriptionError::Rejected {
+                status: status.as_u16(),
+                code: None,
+            });
+        }
+        if status != StatusCode::SWITCHING_PROTOCOLS {
             return Err(subscription_error(response).await);
         }
         verify_upgrade(&response, &key)?;

@@ -62,7 +62,7 @@ fn cross_account_add_sender_denial_preserves_registration() {
 }
 
 #[test]
-fn add_sender_unauthorized_blocks_the_saved_credential_while_delivery_still_answers() {
+fn truncated_add_sender_denial_blocks_r_while_delivery_still_answers() {
     use receiver_core::{pairing::PairingOutcome, service::PairingTarget};
 
     let (directory, core) = registered_core();
@@ -85,9 +85,11 @@ fn add_sender_unauthorized_blocks_the_saved_credential_while_delivery_still_answ
         write!(
             request.get_mut(),
             "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{problem}",
-            problem.len()
+            problem.len() + 32
         )
         .unwrap();
+        request.get_mut().flush().unwrap();
+        drop(request);
         pinging.recv_timeout(Duration::from_secs(5)).unwrap();
         delivery.send(Message::Ping(vec![33].into())).unwrap();
         assert_eq!(delivery.read().unwrap(), Message::Pong(vec![33].into()));

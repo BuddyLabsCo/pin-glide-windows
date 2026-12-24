@@ -16,6 +16,7 @@ use super::{
 
 pub(super) struct Transport<'a, Socket> {
     socket: Socket,
+    pub(super) credential: Option<crate::registration::CredentialRejection>,
     updates: &'a dyn DeliveryHost,
     queue: &'a DeliveryQueue,
     outbound: VecDeque<(Message, Option<IncomingDelivery>)>,
@@ -42,6 +43,7 @@ where
     ) -> Self {
         Self {
             socket,
+            credential: None,
             updates,
             queue,
             outbound: VecDeque::new(),
@@ -235,13 +237,18 @@ where
                 }
             }
             Some(Ok(Message::Close(frame))) => {
+                let status = if frame.is_some_and(|frame| frame.code == CloseCode::Policy) {
+                    if let Some(credential) = self.credential.take() {
+                        credential.reject();
+                    }
+                    DeliveryStatus::Credential
+                } else {
+                    DeliveryStatus::Disconnected
+                };
                 if self.probe.is_none() {
                     let _ = timeout(WRITE_LIMIT, self.socket.flush()).await;
                 }
-                return Err(match frame {
-                    Some(frame) if frame.code == CloseCode::Policy => DeliveryStatus::Credential,
-                    _ => DeliveryStatus::Disconnected,
-                });
+                return Err(status);
             }
             Some(Err(SocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
                 return Err(DeliveryStatus::Disconnected);

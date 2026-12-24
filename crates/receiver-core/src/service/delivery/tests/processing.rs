@@ -121,6 +121,7 @@ async fn removing_a_pending_sender_releases_its_queue_while_confirmation_is_held
                 assert_receipt(peer.next().await.unwrap().unwrap(), "after");
                 assert_eq!(observed.recv().await.unwrap(), "pair");
                 assert!(observed.try_recv().is_err());
+                assert_eq!(queue.hold_capacity.available_permits(), super::super::MAX_HELD_DELIVERIES);
                 let replacement = pending("next-session", "next-pairing", "next-sender");
                 let _next_confirmation = pending_add::AddSenderGuard::new(&store, replacement.session_id);
                 store.commit_provisional(&replacement, &[2; 32], true).unwrap();
@@ -192,6 +193,82 @@ struct ControlHost<'a> {
     worker: &'a DeliveryWorker,
     senders: Arc<crate::registration::PairingSenders>,
     inbox: Arc<Mutex<crate::delivery::Inbox>>,
+}
+
+#[test]
+fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
+    use crate::registration::Cleanup;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = RegistrationStore::from_storage(crate::Storage {
+        directory: directory.path().into(),
+        protect: |_| unreachable!(),
+        unprotect: |bytes| Ok(zeroize::Zeroizing::new(bytes.to_vec())),
+    });
+    std::fs::write(store.path(), r#"{"version":4,"receiver_id":"receiver","active_pairings":{"first":{"sender_id":"one","protected_key":[1]},"second":{"sender_id":"two","protected_key":[2]}}}"#).unwrap();
+    let core = crate::Core::start_with_registration(store.clone(), true, || {}).unwrap();
+    std::fs::write(
+        store.path().with_extension("cleanup.json"),
+        serde_json::to_vec(&[Cleanup::PairingRemoved {
+            receiver_id: "receiver".into(),
+            pairing_id: "first".into(),
+            sender_id: "one".into(),
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let (deleting, delete_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let cleanup = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            store
+                .flush_cleanup_with(|path| {
+                    deleting.send(()).unwrap();
+                    let _ = released.recv_timeout(WRITE_LIMIT);
+                    std::fs::remove_file(path)
+                })
+                .unwrap()
+        }
+    });
+    delete_started.recv_timeout(WRITE_LIMIT).unwrap();
+
+    let worker = DeliveryWorker::default();
+    let inbox = Arc::new(Mutex::new(Default::default()));
+    let senders = store.watch_pairing_senders("receiver", &inbox).unwrap();
+    core.run(async {
+        let (queue, _deliveries) = DeliveryQueue::channel();
+        let host = ControlHost { core: &core, worker: &worker, senders, inbox: inbox.clone() };
+        let (client, peer) = tokio::io::duplex(4096);
+        let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+        let mut transport = Transport::new(socket, &host, &queue);
+        let mut power = TestHost;
+        timeout(WRITE_LIMIT / 2, async {
+            tokio::select! {
+                loss = transport.run(&mut power) => panic!("connection ended: {loss:?}"),
+                () = async {
+                    peer.send(Message::text(r#"{"type":"pairing_removed","version":2,"pairingId":"second","senderId":"two"}"#)).await.unwrap();
+                    peer.send(Message::Ping(vec![27].into())).await.unwrap();
+                    assert_eq!(peer.next().await.unwrap().unwrap(), Message::Pong(vec![27].into()));
+                    assert!(!inbox.lock().unwrap().accepts("second"));
+                    assert!(store.snapshot().unwrap().pairings.is_empty());
+                    release.send(()).unwrap();
+                } => {}
+            }
+        }).await.unwrap();
+    });
+    cleanup.join().unwrap();
+    drop(core);
+    let reopened = crate::Core::start_with_registration(store, true, || {}).unwrap();
+    assert!(
+        reopened
+            .registration()
+            .snapshot()
+            .unwrap()
+            .pairings
+            .is_empty()
+    );
 }
 
 impl DeliveryHost for ControlHost<'_> {

@@ -84,7 +84,7 @@ impl Enrollment {
             .await
     }
 
-    fn matches(&self, pairing: &ProvisionalPairing) -> bool {
+    pub(super) fn matches(&self, pairing: &ProvisionalPairing) -> bool {
         pairing.session_id == self.session_id && pairing.receiver_id == self.receiver_id
     }
 }
@@ -222,17 +222,24 @@ impl RegistrationStore {
             let _ = remove_file_if_present(&path);
             return Ok(Some(pairing_id));
         }
-        let mut active = self.read()?;
-        let (enrollment, pairing) = active.take_enrollment(operation_id)?;
         if !completed {
+            // The credential cleanup overlay can hide the issued legacy attempt.
+            Self::read_file(&self.path)?.take_enrollment(operation_id)?;
             let recorded = remember_rejection(&self.path, operation_id);
-            let cleaned = replace_json(&self.path, &active);
+            let cleaned = self.read().and_then(|mut active| {
+                if active.enrollment.is_some() {
+                    active.take_enrollment(operation_id)?;
+                }
+                replace_json(&self.path, &active)
+            });
             if cleaned.is_ok() {
                 self.changed();
             }
             cleaned.or(recorded)?;
             return Ok(None);
         }
+        let mut active = self.read()?;
+        let (enrollment, pairing) = active.take_enrollment(operation_id)?;
         if rejected(&self.path, operation_id)? {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -243,7 +250,7 @@ impl RegistrationStore {
     }
 }
 
-fn remember_rejection(path: &Path, operation_id: &str) -> io::Result<()> {
+pub(super) fn remember_rejection(path: &Path, operation_id: &str) -> io::Result<()> {
     if !rejected(path, operation_id)? {
         replace_json(&path.with_extension("rejected.json"), &operation_id)?;
     }
@@ -261,10 +268,13 @@ fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
 impl Registration {
     pub(super) fn enrollment_invalidated_by(&self, cleanup: &[Cleanup]) -> bool {
         cleanup.iter().any(|event| {
-            self.provisional_pairing.as_ref().is_some_and(|pairing| event.revokes(&pairing.receiver_id))
-                || self.enrollment.as_ref().is_some_and(|entry| {
-                    matches!(&entry.phase, EnrollmentPhase::Issued(blob) if event.rejects(&entry.receiver_id, blob))
-                })
+            self.provisional_pairing
+                .as_ref()
+                .is_some_and(|pairing| event.revokes(&pairing.receiver_id))
+                || self
+                    .enrollment
+                    .as_ref()
+                    .is_some_and(|entry| event.rejects_enrollment(entry))
         })
     }
 

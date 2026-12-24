@@ -81,20 +81,7 @@ impl Core {
                     if credential.is_unavailable().unwrap_or(true) {
                         return Err(PairingOutcome::CreateFailed);
                     }
-                    let result = service
-                        .add_sender(credential.receiver_id().into(), &credential.token)
-                        .await;
-                    if matches!(
-                        result,
-                        Err(super::CreateError::Http { status: 401 | 403 }
-                            | super::CreateError::Business {
-                                status: 401 | 403,
-                                ..
-                            })
-                    ) {
-                        credential.reject();
-                    }
-                    result
+                    service.add_sender(credential).await
                 }
             };
             result

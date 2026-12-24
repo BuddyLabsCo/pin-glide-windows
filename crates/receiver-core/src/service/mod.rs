@@ -1,24 +1,16 @@
 use std::time::Duration;
 
 use pin_glide_http::{
-    apis::{
-        Error,
-        configuration::Configuration,
-        pairing_api::{
-            PostPairingSessionsError, PostPairingSessionsSuccess, delete_pairing_session,
-            post_pairing_sessions,
-        },
-        urlencode,
-    },
+    apis::{configuration::Configuration, pairing_api::delete_pairing_session, urlencode},
     models::{
-        CompleteRequest, CreateRequest, PairingSessionView, Problem, complete_request,
-        create_request, pairing_session_view,
+        CompleteRequest, CreateRequest, CreatedSession, PairingSessionView, Problem,
+        complete_request, create_request, pairing_session_view,
     },
 };
 use reqwest::{Certificate, Client, ClientBuilder, StatusCode, Url};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::pairing::SessionState;
+use crate::{pairing::SessionState, registration::ReceiverCredential};
 
 mod confirmation;
 pub mod delivery;
@@ -141,44 +133,63 @@ impl Service {
 
     async fn new_receiver(&self) -> Result<PairingSession, CreateError> {
         self.create_session(
-            &self.config,
             CreateRequest::new(create_request::Mode::NewReceiver),
             pairing_session_view::Mode::NewReceiver,
+            None,
         )
         .await
     }
 
     async fn add_sender(
         &self,
-        receiver_id: String,
-        token: &str,
+        credential: &ReceiverCredential,
     ) -> Result<PairingSession, CreateError> {
-        let mut config = self.config.clone();
-        config.bearer_access_token = Some(token.to_owned());
         let mut request = CreateRequest::new(create_request::Mode::AddSender);
-        request.receiver_id = Some(receiver_id);
-        self.create_session(&config, request, pairing_session_view::Mode::AddSender)
-            .await
+        request.receiver_id = Some(credential.receiver_id().into());
+        self.create_session(
+            request,
+            pairing_session_view::Mode::AddSender,
+            Some(credential),
+        )
+        .await
     }
 
     async fn create_session(
         &self,
-        config: &Configuration,
         request: CreateRequest,
         mode: pairing_session_view::Mode,
+        credential: Option<&ReceiverCredential>,
     ) -> Result<PairingSession, CreateError> {
         let receiver_id = request.receiver_id.clone();
-        let response = post_pairing_sessions(config, request)
-            .await
-            .map_err(create_error)?;
-        if response.status != StatusCode::CREATED {
+        let config = &self.config;
+        let mut post = config
+            .client
+            .post(format!("{}/v2/pairing-sessions", config.base_path));
+        if let Some(credential) = credential {
+            post = post.bearer_auth(credential.token.as_str());
+        }
+        let response = post.json(&request).send().await.map_err(transport_error)?;
+        let status = response.status();
+        // The denial is authoritative even if the peer never finishes its error body.
+        if let Some(credential) = credential
+            && rejects_receiver_credential(status)
+        {
+            credential.reject();
             return Err(CreateError::Http {
-                status: response.status.as_u16(),
+                status: status.as_u16(),
             });
         }
-        let Some(PostPairingSessionsSuccess::Status201(created)) = response.entity else {
-            return Err(CreateError::InvalidResponse);
-        };
+        if status != StatusCode::CREATED {
+            let problem = if status.is_client_error() || status.is_server_error() {
+                response.json::<Problem>().await.ok()
+            } else {
+                None
+            };
+            return Err(create_error(status.as_u16(), problem));
+        }
+        let body = response.bytes().await.map_err(transport_error)?;
+        let created: CreatedSession =
+            serde_json::from_slice(&body).map_err(|_| CreateError::InvalidResponse)?;
         let session = *created.session;
         if session.mode != mode {
             return Err(CreateError::InvalidResponse);
@@ -302,25 +313,16 @@ fn session_state(state: pairing_session_view::State) -> SessionState {
     }
 }
 
-fn create_error(error: Error<PostPairingSessionsError>) -> CreateError {
-    use PostPairingSessionsError::{Status401, Status404, Status422, Status500, Status503};
+fn rejects_receiver_credential(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+}
 
-    let response = match error {
-        Error::Reqwest(error) => return transport_error(error),
-        Error::ResponseError(response) => response,
-        _ => return CreateError::InvalidResponse,
-    };
-    let Some(
-        Status401(problem) | Status404(problem) | Status422(problem) | Status500(problem)
-        | Status503(problem),
-    ) = response.entity
-    else {
-        return CreateError::Http {
-            status: response.status.as_u16(),
-        };
+fn create_error(status: u16, problem: Option<Problem>) -> CreateError {
+    let Some(problem) = problem else {
+        return CreateError::Http { status };
     };
     CreateError::Business {
-        status: response.status.as_u16(),
+        status,
         code: problem.code,
         request_id: problem.request_id,
         detail: problem.detail,

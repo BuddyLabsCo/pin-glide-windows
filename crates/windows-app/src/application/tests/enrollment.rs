@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn delayed_backend_attaches_the_rejected_receiver_to_main() {
-    use slint::ComponentHandle;
+    use slint::Model;
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
     in_test_process(|directory| {
@@ -42,8 +42,8 @@ fn delayed_backend_attaches_the_rejected_receiver_to_main() {
                 slint::invoke_from_event_loop(|| {
                     assert!(ui::visible_pairing().is_none());
                     let main = ui::visible_main().unwrap();
-                    assert!(main.window().is_visible());
                     assert!(main.get_receiver_credential_missing());
+                    assert_eq!(main.get_sender_devices().row_count(), 0);
                     slint::quit_event_loop().unwrap();
                 })
                 .unwrap();
@@ -113,6 +113,80 @@ fn application_exit_resumes_redemption_and_then_the_saved_receiver_credential() 
 #[test]
 fn rejected_redemption_is_never_retried_after_blocked_cleanup_and_exit() {
     reject_with_locked_file(true);
+}
+
+#[test]
+fn denied_legacy_first_upgrade_records_rejection_with_the_journal_blocked() {
+    in_test_process(|directory| {
+        let (listener, service) = listen();
+        let path = crate::registration_fixture::issued(directory, &listener);
+        let pending = path.with_extension("pending.json");
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(&pending).unwrap()).unwrap();
+        legacy["version"] = json!(3);
+        let saved = legacy.to_string();
+        fs::write(&path, &saved).unwrap();
+        fs::remove_file(pending).unwrap();
+        let journal = path.with_extension("cleanup.json");
+        fs::write(&journal, b"[]").unwrap();
+        let lock = |path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(path)
+                .unwrap()
+        };
+        let registration_locked = lock(&path);
+        let journal_locked = lock(&journal);
+
+        let process = Process::start(Some(service.clone())).unwrap();
+        assert!(ui::start_receiver());
+        let mut upgrade = BufReader::new(accept(&acceptor(), &listener));
+        let (request, headers, _) = read_request_parts(&mut upgrade);
+        assert_eq!(request, "GET /v2/receiver/events HTTP/1.1\r\n");
+        assert_bearer(&headers, RECEIVER_TOKEN);
+        write_response(
+            upgrade.get_mut(),
+            "401 Unauthorized",
+            &json!({"code":"credential_invalid"}),
+        );
+        wait_for(
+            || {
+                current_core().unwrap().snapshot().pairing
+                    == Some(PairingStatus::Finished(PairingOutcome::Failed))
+            },
+            "legacy upgrade did not fail",
+        );
+        assert_eq!(
+            fs::read_to_string(path.with_extension("rejected.json")).unwrap(),
+            "\"issued\""
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        drop(process);
+        assert_eq!(fs::read(&journal).unwrap(), b"[]");
+        drop((registration_locked, journal_locked));
+
+        // Reopen only what survived on disk, without the old process's cleanup queue.
+        let reopened = tempfile::tempdir().unwrap();
+        for name in ["registration.json", "registration.rejected.json"] {
+            fs::copy(directory.join(name), reopened.path().join(name)).unwrap();
+        }
+        let storage = crate::platform_storage(reopened.path().to_owned());
+        let core = Core::start(storage, true, || {}).unwrap();
+        assert!(core.registration().enrollment().unwrap().is_none());
+        let operation = PairingOperation::start_with_registration(
+            move || Some(service),
+            || {},
+            reopened.path().join("registration.json"),
+            PairingStart::Registered,
+        );
+        wait_for(
+            || operation.delivery_status() == DeliveryStatus::MissingCredential,
+            "the restored sidecar did not reject legacy enrollment",
+        );
+        assert_no_request(&listener);
+        operation.shutdown();
+    });
 }
 
 #[test]

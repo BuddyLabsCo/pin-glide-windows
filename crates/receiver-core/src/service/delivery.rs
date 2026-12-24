@@ -320,13 +320,9 @@ impl DeliveryConnection {
         power: &mut impl Power,
         queue: &DeliveryQueue,
     ) -> ConnectionLoss {
-        let loss = Transport::new(self.socket, host, queue).run(power).await;
-        if loss.status == DeliveryStatus::Credential
-            && let Some(credential) = self.credential
-        {
-            credential.reject();
-        }
-        loss
+        let mut transport = Transport::new(self.socket, host, queue);
+        transport.credential = self.credential;
+        transport.run(power).await
     }
 }
 

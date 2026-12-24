@@ -13,6 +13,7 @@ use tokio_tungstenite::{
 
 use super::*;
 mod fixtures;
+mod policy_close;
 mod processing;
 mod readiness;
 

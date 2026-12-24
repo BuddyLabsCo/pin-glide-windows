@@ -107,8 +107,10 @@ within 500 lines.
   without delaying socket control frames. Cancellation and connectivity use
   portable Core operations.
   HTTP 401 or 403 on Delivery upgrade or add-Sender creation, and Delivery
-  Close 1008, reject the R that authorized the request. Journal the rejection
-  against its protected credential, preserve registration and Pairings, and
+  Close 1008, reject the R that authorized the request. Accept the rejection
+  when the status or close frame arrives, before reading an HTTP error body
+  or writing a close reply. Journal it against the protected credential,
+  preserve registration and Pairings, and
   require explicit replacement. An already admitted Delivery connection can
   still drain work. A temporary registration read failure affects readiness
   and can recover on that connection. A verified `device_revoked` for the
