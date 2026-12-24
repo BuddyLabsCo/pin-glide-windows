@@ -15,6 +15,8 @@ pub(super) type Socket = WebSocketStream<reqwest::Upgraded>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SubscriptionError {
+    #[error("Receiver credential is unavailable")]
+    CredentialUnavailable,
     #[error("Service event transport failed")]
     Transport,
     #[error("invalid Service event protocol")]

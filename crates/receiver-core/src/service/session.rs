@@ -78,9 +78,23 @@ impl Core {
             let result = match target {
                 PairingTarget::NewReceiver => service.new_receiver().await,
                 PairingTarget::AddSender(credential) => {
-                    service
+                    if credential.is_unavailable().unwrap_or(true) {
+                        return Err(PairingOutcome::CreateFailed);
+                    }
+                    let result = service
                         .add_sender(credential.receiver_id().into(), &credential.token)
-                        .await
+                        .await;
+                    if matches!(
+                        result,
+                        Err(super::CreateError::Http { status: 401 | 403 }
+                            | super::CreateError::Business {
+                                status: 401 | 403,
+                                ..
+                            })
+                    ) {
+                        credential.reject();
+                    }
+                    result
                 }
             };
             result

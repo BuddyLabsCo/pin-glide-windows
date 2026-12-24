@@ -106,10 +106,13 @@ within 500 lines.
   changes and successful authentication following an unavailable key check,
   without delaying socket control frames. Cancellation and connectivity use
   portable Core operations.
-  A Delivery upgrade denied with HTTP 401 or 403, or a Delivery Close 1008,
-  stops retries with that credential. Preserve registration and Pairings and
-  show the existing unavailable-credential view. A verified `device_revoked`
-  for the authenticated Receiver applies permanent revocation.
+  HTTP 401 or 403 on Delivery upgrade or add-Sender creation, and Delivery
+  Close 1008, reject the R that authorized the request. Journal the rejection
+  against its protected credential, preserve registration and Pairings, and
+  require explicit replacement. An already admitted Delivery connection can
+  still drain work. A temporary registration read failure affects readiness
+  and can recover on that connection. A verified `device_revoked` for the
+  authenticated Receiver applies permanent revocation.
   Core `delivery/` authenticates ordinary and Test messages using the same
   Pairing key. A `verification_message` requires string `smsText`. Ignore any
   Sender-supplied `otp`. Each arrival has a process-wide sequence number, an
@@ -181,7 +184,9 @@ within 500 lines.
   authenticated delivery upgrade. Version 4 adds the local Sender name to
   each active Pairing. Commit the first available default name on promotion
   so reception and crash recovery do not depend on the naming window. Read
-  versions 1 through 3 and migrate them on the next successful write.
+  versions 1 through 4 and migrate them on the next successful write.
+  Version 5 records whether the saved Receiver credential was rejected.
+  A replacement clears that flag when it promotes its own credential.
 - Stage new-Receiver enrollment in `registration.pending.json`. A successful
   authenticated delivery upgrade promotes that record atomically. An explicit
   replacement can recover malformed registration data. A failed replacement

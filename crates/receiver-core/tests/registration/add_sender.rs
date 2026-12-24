@@ -10,7 +10,10 @@ fn deleting_a_pairing_with_an_unreadable_key_retires_its_original_and_latest_cod
     let store = RegistrationStore::from_storage(storage(&directory));
     fs::write(
         store.path(),
-        r#"{"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{"lost":{"sender_id":"sender","name":"Home","protected_key":[1]},"spare":{"sender_id":"other","name":"Spare","protected_key":[2]}}}"#,
+        json!({"version":4,"receiver_id":"receiver","protected_receiver_token":[1],"active_pairings":{
+            "lost":{"sender_id":"sender","name":"Home","protected_key":[1]},
+            "spare":{"sender_id":"other","name":"Spare","protected_key":(store.storage().protect)(&[9; 32]).unwrap()}
+        }}).to_string(),
     )
     .unwrap();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
@@ -32,15 +35,34 @@ fn deleting_a_pairing_with_an_unreadable_key_retires_its_original_and_latest_cod
     store.delete_unreadable_pairing("lost").unwrap();
 
     assert!(!removed.is_active());
+    let nonce = [4; 12];
+    let ciphertext = Aes256Gcm::new((&[9; 32]).into())
+        .encrypt(&Nonce::from(nonce), br#"{"type":"verification_message","smsText":"Still receiving","receivedAt":"1970-01-01T00:00:00Z"}"#.as_slice()).unwrap();
+    let (fresh, sender) = store
+        .receive(
+            "receiver",
+            "other",
+            Arrival::capture(Some(0)),
+            Envelope {
+                pairing_id: "spare",
+                crypto_version: 1,
+                nonce: &STANDARD.encode(nonce),
+                ciphertext: &STANDARD.encode(ciphertext),
+            },
+            &inbox,
+        )
+        .ok()
+        .expect("the surviving Pairing authenticates the message");
+    assert_eq!(fresh.body, "Still receiving");
+    assert_eq!(sender, "Spare");
     let mut codes = inbox.lock().unwrap();
     assert!(codes.latest().is_none());
     codes.record_code(&spare, "913482");
     assert!(codes.latest().is_none());
-    let fresh = original("spare");
     codes.record_code(&fresh, "246810");
     assert_eq!(codes.latest(), Some("246810"));
     drop(codes);
-    assert!(fresh.from_sender("Spare".into(), &inbox).source.is_active());
+    assert!(fresh.from_sender(sender, &inbox).source.is_active());
 }
 
 #[test]

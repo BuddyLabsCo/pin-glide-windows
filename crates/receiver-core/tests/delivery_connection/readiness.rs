@@ -56,6 +56,80 @@ fn fixture_frame() -> Message {
     }).to_string())
 }
 
+#[test]
+fn a_failed_resume_read_recovers_on_the_same_socket() {
+    let (_directory, core) = registered_core();
+    let path = core.registration().path();
+    let saved = fs::read(path).unwrap();
+    let (listener, origin) = tls::listen("localhost");
+    let service = Service::with_trusted_root(&origin, tls::TEST_CA).unwrap();
+    let (send, sending) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let tls = tls::acceptor();
+        let stream = tls.accept(tls::accept_loopback(&listener)).unwrap();
+        let mut socket = socket::accept_socket(stream, "/v2/receiver/events", FIXTURE_TOKEN);
+        assert!(socket.read().unwrap().is_ping());
+        socket.flush().unwrap();
+        sending.recv_timeout(Duration::from_secs(5)).unwrap();
+        socket.send(fixture_frame()).unwrap();
+        assert!(socket.read().unwrap().is_text());
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    let credential = core.registration().receiver_credential().unwrap();
+    core.run(async {
+        let power = ConnectivitySource::default();
+        let mut state = power.subscribe();
+        let (statuses, mut observed) = async_mpsc::unbounded_channel();
+        let host = ObservedDisplay {
+            core: &core,
+            statuses,
+        };
+        let socket = credential.connect(&service).await.unwrap();
+        let mut worker = DeliveryWorker::default();
+        let queue = worker.start_authenticated(
+            core.registration(),
+            "fixture-receiver",
+            Default::default(),
+            OriginalTarget::Events(core.commands.clone()),
+            || None,
+        );
+        timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                loss = socket.run(&host, &mut state, queue) => panic!("socket ended: {loss:?}"),
+                () = async {
+                    expect_readiness(&mut observed, DeliveryStatus::Ready).await;
+                    fs::write(path, "{").unwrap();
+                    power.set_suspended(true);
+                    while observed.recv().await.unwrap() != DeliveryStatus::Suspended {}
+                    power.set_suspended(false);
+                    loop {
+                        let status = observed.recv().await.unwrap();
+                        assert_ne!(status, DeliveryStatus::Credential);
+                        if status == DeliveryStatus::RegistrationUnavailable { break; }
+                    }
+                    fs::write(path, &saved).unwrap();
+                    assert!(core.registration().receiver_credential().is_ok());
+                    expect_readiness(&mut observed, DeliveryStatus::Ready).await;
+                    send.send(()).unwrap();
+                    loop {
+                        if let Some(Event::Original(message)) = core.next_event() {
+                            assert_eq!(message.original.body, "Synthetic status fixture");
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => {}
+            }
+        })
+        .await
+        .unwrap();
+        worker.finish(std::future::pending()).await;
+    });
+    stop.send(()).unwrap();
+    server.join().unwrap();
+}
+
 fn replace_socket(
     listener: &TcpListener,
     replacing: mpsc::Receiver<()>,

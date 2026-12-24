@@ -23,6 +23,9 @@ pub use diagnostics::DeliveryRejection;
 mod changes;
 mod cleanup;
 pub use cleanup::Cleanup;
+mod credential;
+pub(crate) use credential::CredentialRejection;
+pub use credential::ReceiverCredential;
 mod enrollment;
 pub use enrollment::Enrollment;
 mod pairing_senders;
@@ -31,14 +34,14 @@ pub mod pending_add;
 mod sender_names;
 pub use sender_names::SenderNameError;
 
-const CURRENT_VERSION: u32 = 4;
+const CURRENT_VERSION: u32 = 5;
 static WRITER: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 pub struct RegistrationStore {
     path: PathBuf,
     storage: Storage,
-    changes: changes::RegistrationChanges,
+    changes: std::sync::Arc<changes::RegistrationChanges>,
     #[cfg(test)]
     pub(crate) before_parse: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
@@ -48,33 +51,6 @@ pub struct PairingReference<'a> {
     pub receiver_id: &'a str,
     pub pairing_id: &'a str,
     pub sender_id: &'a str,
-}
-
-pub struct ReceiverCredential {
-    receiver_id: String,
-    pub(crate) token: Zeroizing<String>,
-}
-
-impl ReceiverCredential {
-    fn recover(storage: &Storage, receiver_id: &str, protected: &[u8]) -> io::Result<Self> {
-        let bytes = (storage.unprotect)(protected)?;
-        let token = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-        Self::new(receiver_id, token)
-    }
-
-    pub fn new(receiver_id: &str, token: &str) -> io::Result<Self> {
-        if receiver_id.is_empty() || token.is_empty() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(Self {
-            receiver_id: receiver_id.into(),
-            token: Zeroizing::new(token.into()),
-        })
-    }
-
-    pub fn receiver_id(&self) -> &str {
-        &self.receiver_id
-    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -146,6 +122,8 @@ struct Registration {
     protected_receiver_token: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     receiver_revoked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    receiver_credential_rejected: bool,
     active_pairings: BTreeMap<String, ProtectedPairing>,
     provisional_pairing: Option<ProvisionalPairing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,7 +178,7 @@ impl RegistrationStore {
         if !adding_sender {
             return self.stage_enrollment_key(pairing);
         }
-        self.stage_add_sender(pairing)
+        self.stage_add_sender(reference, pairing)
     }
 
     pub fn receive(
@@ -260,7 +238,7 @@ impl RegistrationStore {
     }
 
     pub fn receiver_credential(&self) -> io::Result<ReceiverCredential> {
-        self.read()?.credential(&self.storage)
+        self.read()?.credential(self)
     }
 
     pub fn metadata(&self) -> io::Result<RegistrationMetadata> {
@@ -281,7 +259,7 @@ impl RegistrationStore {
             RegistrationStatus::Revoked
         } else if !stored.has_registration() {
             RegistrationStatus::Unregistered
-        } else if stored.credential(&self.storage).is_ok() {
+        } else if stored.credential(self).is_ok() {
             RegistrationStatus::Registered
         } else {
             RegistrationStatus::MissingCredential
@@ -322,7 +300,11 @@ impl RegistrationStore {
     }
 
     pub fn receiver_revoked(&self) -> bool {
-        self.read().is_ok_and(|stored| stored.receiver_revoked)
+        self.receiver_authorization_failure() == Some(crate::DeliveryStatus::Revoked)
+    }
+
+    pub fn receiver_authorization_failure(&self) -> Option<crate::DeliveryStatus> {
+        self.read().ok()?.authorization_failure()
     }
 
     fn update<Value, Error>(
@@ -347,12 +329,28 @@ impl RegistrationStore {
     }
 
     fn read(&self) -> io::Result<Registration> {
-        let cleanup = self.known_cleanup()?;
-        let mut registration = Self::read_file(&self.path)?;
-        for event in cleanup {
-            event.apply(&mut registration);
+        self.read_with_cleanup(&self.path, |registration, cleanup| {
+            for event in cleanup {
+                event.apply(registration);
+            }
+        })
+    }
+
+    fn read_with_cleanup(
+        &self,
+        path: &Path,
+        apply: impl FnOnce(&mut Registration, Vec<Cleanup>),
+    ) -> io::Result<Registration> {
+        // Retry if accepting or retiring a journal entry overlapped the file reads.
+        loop {
+            let before = self.cleanup_revision();
+            let cleanup = self.known_cleanup()?;
+            let mut registration = Self::read_file(path)?;
+            if before == self.cleanup_revision() {
+                apply(&mut registration, cleanup);
+                return Ok(registration);
+            }
         }
-        Ok(registration)
     }
 
     fn read_file(path: &Path) -> io::Result<Registration> {
@@ -412,6 +410,16 @@ fn remove_file_if_present(path: &Path) -> io::Result<()> {
 }
 
 impl Registration {
+    fn authorization_failure(&self) -> Option<crate::DeliveryStatus> {
+        if self.receiver_revoked {
+            Some(crate::DeliveryStatus::Revoked)
+        } else if self.receiver_credential_rejected {
+            Some(crate::DeliveryStatus::Credential)
+        } else {
+            None
+        }
+    }
+
     fn has_registration(&self) -> bool {
         self.receiver_revoked
             || self.receiver_id.is_some()
@@ -419,15 +427,15 @@ impl Registration {
             || !self.active_pairings.is_empty()
     }
 
-    fn credential(&self, storage: &Storage) -> io::Result<ReceiverCredential> {
-        if self.receiver_revoked {
+    fn credential(&self, store: &RegistrationStore) -> io::Result<ReceiverCredential> {
+        if self.receiver_revoked || self.receiver_credential_rejected {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let (Some(id), Some(protected)) = (&self.receiver_id, &self.protected_receiver_token)
         else {
             return Err(io::ErrorKind::NotFound.into());
         };
-        ReceiverCredential::recover(storage, id, protected)
+        ReceiverCredential::recover(store, id, protected, false)
     }
 }
 
@@ -438,6 +446,7 @@ impl Default for Registration {
             receiver_id: None,
             protected_receiver_token: None,
             receiver_revoked: false,
+            receiver_credential_rejected: false,
             active_pairings: BTreeMap::new(),
             provisional_pairing: None,
             enrollment: None,

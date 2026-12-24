@@ -192,7 +192,8 @@ fn upgrade_failure(error: &SubscriptionError, enrolling: bool) -> (DeliveryStatu
         {
             (DeliveryStatus::Occupied, false)
         }
-        SubscriptionError::Rejected {
+        SubscriptionError::CredentialUnavailable
+        | SubscriptionError::Rejected {
             status: 401 | 403, ..
         } => (DeliveryStatus::Credential, true),
         SubscriptionError::Rejected { status, .. } => (

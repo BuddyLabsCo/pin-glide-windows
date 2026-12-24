@@ -8,8 +8,8 @@ use crate::{
 };
 
 use super::{
-    ProtectedPairing, ProvisionalPairing, ReceiverCredential, Registration, RegistrationStore,
-    registration_writer, remove_file_if_present, replace_json,
+    Cleanup, ProtectedPairing, ProvisionalPairing, ReceiverCredential, Registration,
+    RegistrationStore, registration_writer, remove_file_if_present, replace_json,
 };
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -46,7 +46,7 @@ impl Enrollment {
         let EnrollmentPhase::Issued(blob) = &self.phase else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        ReceiverCredential::recover(&store.storage, &self.receiver_id, blob)
+        ReceiverCredential::recover(store, &self.receiver_id, blob, true)
     }
 
     pub async fn redeem(
@@ -128,16 +128,11 @@ impl RegistrationStore {
     }
 
     fn staged_enrollment(&self) -> io::Result<Registration> {
-        let cleanup = self.known_cleanup()?;
-        let mut staged = Self::read_file(&self.enrollment_path())?;
-        if staged.provisional_pairing.as_ref().is_some_and(|pairing| {
-            cleanup
-                .iter()
-                .any(|event| event.revokes(&pairing.receiver_id))
-        }) {
-            staged = Registration::default();
-        }
-        Ok(staged)
+        self.read_with_cleanup(&self.enrollment_path(), |staged, cleanup| {
+            if staged.enrollment_invalidated_by(&cleanup) {
+                *staged = Registration::default();
+            }
+        })
     }
 
     pub fn has_pending_enrollment(&self) -> bool {
@@ -193,10 +188,14 @@ impl RegistrationStore {
         completed: bool,
     ) -> io::Result<Option<String>> {
         let _writer = registration_writer()?;
-        let mut staged = self.staged_enrollment()?;
+        let path = self.enrollment_path();
+        let mut staged = if completed {
+            self.staged_enrollment()?
+        } else {
+            RegistrationStore::read_file(&path)?
+        };
         if staged.enrollment.is_some() {
             let (enrollment, pairing) = staged.take_enrollment(operation_id)?;
-            let path = self.enrollment_path();
             if !completed {
                 let recorded = remember_rejection(&path, operation_id);
                 remove_file_if_present(&path).or(recorded)?;
@@ -260,6 +259,15 @@ fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
 }
 
 impl Registration {
+    pub(super) fn enrollment_invalidated_by(&self, cleanup: &[Cleanup]) -> bool {
+        cleanup.iter().any(|event| {
+            self.provisional_pairing.as_ref().is_some_and(|pairing| event.revokes(&pairing.receiver_id))
+                || self.enrollment.as_ref().is_some_and(|entry| {
+                    matches!(&entry.phase, EnrollmentPhase::Issued(blob) if event.rejects(&entry.receiver_id, blob))
+                })
+        })
+    }
+
     pub(super) fn checked_enrollment(&self, path: &Path) -> io::Result<Option<Enrollment>> {
         let Some(enrollment) = &self.enrollment else {
             return Ok(None);
@@ -337,6 +345,7 @@ impl Registration {
         self.receiver_id = Some(enrollment.receiver_id);
         self.protected_receiver_token = Some(token);
         self.receiver_revoked = false;
+        self.receiver_credential_rejected = false;
         self.provisional_pairing = None;
         self.enrollment = None;
         let name = self

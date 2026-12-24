@@ -16,6 +16,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, PlatformError, Rgb8Pixel, SharedPixelBuffer,
 };
 
+mod retirement;
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +37,9 @@ pub(super) fn open(chinese: bool) -> Result<(), PlatformError> {
 }
 
 pub(crate) fn resume_pairing() -> Result<(), PlatformError> {
-    create_view(platform::chinese(), Rc::new(start_operation), false, false).map(drop)
+    create_view(platform::chinese(), Rc::new(start_operation), false, false)?;
+    refresh_progress();
+    Ok(())
 }
 
 pub fn open_pairing(
@@ -244,7 +247,7 @@ pub(super) fn latest_otp() -> Option<zeroize::Zeroizing<String>> {
 }
 
 pub(crate) fn refresh_progress() {
-    retire_unavailable();
+    retirement::retire_unavailable();
     PAIRING.with_borrow_mut(|pairing| {
         if let Some(view) = pairing {
             view.render();
@@ -256,38 +259,6 @@ pub(crate) fn refresh_progress() {
         }
     });
     super::refresh_delivery_ui();
-}
-
-fn retire_unavailable() {
-    let view = PAIRING.with_borrow_mut(|pairing| {
-        let view = pairing.as_ref()?;
-        let progress = view.operation.current();
-        let unavailable = match view.operation.delivery_status() {
-            DeliveryStatus::Revoked => true,
-            DeliveryStatus::Credential => matches!(progress, PairingProgress::Completed { .. }),
-            _ => view.window.get_adding_device() && super::retire_add_sender(&progress),
-        };
-        let removed = !view.named
-            && matches!(
-                progress,
-                PairingProgress::Completed { pairing_id }
-                    if view.operation.sender_label(&pairing_id).is_ok_and(|name| name.is_none())
-            );
-        (unavailable || removed).then(|| pairing.take()).flatten()
-    });
-    if let Some(view) = view {
-        let visible = view.window.window().is_visible();
-        let receiver = view.receiver();
-        let _ = view.window.hide();
-        if !view.window.get_adding_device() {
-            super::replace_registered(Some(view.operation));
-        } else {
-            view.operation.shutdown();
-        }
-        if visible && let Some(receiver) = receiver {
-            let _ = super::show_registered(&receiver, view.window.get_chinese());
-        }
-    }
 }
 
 fn back() {
@@ -302,7 +273,7 @@ fn back() {
 }
 
 fn refresh() {
-    retire_unavailable();
+    retirement::retire_unavailable();
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if matches!(view.operation.current(), PairingProgress::Finished(_)) {

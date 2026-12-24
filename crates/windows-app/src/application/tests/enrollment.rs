@@ -5,6 +5,60 @@ use receiver_core::{PairingStatus, pairing::PairingOutcome};
 use super::*;
 
 #[test]
+fn delayed_backend_attaches_the_rejected_receiver_to_main() {
+    use slint::ComponentHandle;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
+    in_test_process(|directory| {
+        let (listener, service) = listen();
+        let _path = crate::registration_fixture::issued(directory, &listener);
+        let instance = platform::Instance::claim(true).unwrap().unwrap();
+        let (finished, closed) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut socket = accept_delivery(accept(&acceptor(), &listener));
+            socket
+                .close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "policy_violation".into(),
+                }))
+                .unwrap();
+            assert_peer_left(&mut socket);
+            closed.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        });
+        run_with_connection(
+            instance,
+            true,
+            || {
+                let core = current_core().unwrap();
+                wait_for(
+                    || core.snapshot().delivery == DeliveryStatus::Credential,
+                    "Close 1008 before backend readiness",
+                );
+                crate::startup_tests::select_test_backend()?;
+                slint::invoke_from_event_loop(|| {
+                    assert!(ui::visible_pairing().is_none());
+                    let main = ui::visible_main().unwrap();
+                    assert!(main.window().is_visible());
+                    assert!(main.get_receiver_credential_missing());
+                    slint::quit_event_loop().unwrap();
+                })
+                .unwrap();
+                Ok(())
+            },
+            platform::Instance::listen,
+            move || Some(service),
+        )
+        .unwrap();
+        finished.send(()).unwrap();
+        server.join().unwrap();
+    });
+}
+
+#[test]
 fn application_exit_resumes_redemption_and_then_the_saved_receiver_credential() {
     in_test_process(|_| {
         let (listener, service) = listen();

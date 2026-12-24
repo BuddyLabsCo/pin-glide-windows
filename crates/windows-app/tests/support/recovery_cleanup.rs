@@ -316,9 +316,15 @@ fn rejected_reconnect_drains_acknowledged_originals_in_order() {
             "acknowledged SMS lost after denied reconnect",
         );
         assert_eq!(bodies, ["first", "second"]);
-        assert_eq!(KEY_READS.load(Ordering::SeqCst), 3);
-        assert_eq!(fs::read_to_string(path).unwrap(), initial);
         operation.shutdown();
+        drop(core);
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let initial: serde_json::Value = serde_json::from_str(&initial).unwrap();
+        assert_eq!(stored["active_pairings"], initial["active_pairings"]);
+        assert_eq!(
+            stored["protected_receiver_token"],
+            initial["protected_receiver_token"]
+        );
     }
 }
 

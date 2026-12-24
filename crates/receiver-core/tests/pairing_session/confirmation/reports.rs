@@ -94,8 +94,8 @@ fn rejected_reports_discard_the_staged_key_in_both_transport_orders() {
 }
 
 #[test]
-fn a_canceled_add_sender_releases_held_deliveries_before_session_delete_finishes() {
-    use receiver_core::service::delivery::hold_pending_delivery;
+fn a_removed_add_sender_releases_held_deliveries_before_session_delete_finishes() {
+    use receiver_core::service::delivery::{DeliveryWorker, hold_pending_delivery};
 
     let directory = tempfile::tempdir().unwrap();
     let core = registered_core(&directory);
@@ -127,16 +127,25 @@ fn a_canceled_add_sender_releases_held_deliveries_before_session_delete_finishes
         sender::sender_handshake(&mut events, &qr);
         let _report = accept_report(&peer);
         assert!(held());
-        core.commands.submit(Command::CancelPairing).unwrap();
+        let inbox = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let senders = core
+            .registration()
+            .watch_pairing_senders("receiver-1", &inbox)
+            .unwrap();
+        assert_eq!(DeliveryWorker::default().apply_control(
+            core.registration(), "receiver-1", Some(&senders), &inbox, "pairing_removed",
+            r#"{"type":"pairing_removed","version":2,"pairingId":"pairing-1","senderId":"sender-1"}"#,
+        ), Ok(true));
+        assert!(!held());
         let mut deletion = peer.delete("old", "restricted-old");
         assert!(
             !held(),
             "a canceled association must release deliveries before DELETE completes"
         );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&std::fs::read(core.registration().path()).unwrap())
-                .unwrap()["provisional_pairing"],
-            Value::Null
+        assert!(
+            core.registration()
+                .finish_add_sender("old", "receiver-1", true)
+                .is_err()
         );
         deletion.write_all(NO_CONTENT).unwrap();
         worker.join().unwrap();

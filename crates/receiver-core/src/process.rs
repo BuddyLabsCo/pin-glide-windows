@@ -16,7 +16,7 @@ use crate::{
 };
 
 mod delivery_status;
-pub use delivery_status::DeliveryObserver;
+pub use delivery_status::{DeliveryObserver, DeliveryStatus};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingStatus {
@@ -25,22 +25,6 @@ pub enum PairingStatus {
     Confirming,
     Registering,
     Finished(PairingOutcome),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryStatus {
-    Unregistered,
-    Connecting,
-    Ready,
-    Disconnected,
-    Occupied,
-    Protocol,
-    Heartbeat,
-    Suspended,
-    Credential,
-    MissingCredential,
-    Revoked,
-    Unconfigured,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

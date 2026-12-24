@@ -129,7 +129,7 @@ async fn connect_and_promote(
     };
     let connection = match opened {
         Ok(connection) => connection,
-        Err(SubscriptionError::Rejected { .. }) => {
+        Err(SubscriptionError::Rejected { .. } | SubscriptionError::CredentialUnavailable) => {
             return reject(store, attempt, &pending.operation_id);
         }
         Err(_) => return Err(PairingOutcome::Failed),

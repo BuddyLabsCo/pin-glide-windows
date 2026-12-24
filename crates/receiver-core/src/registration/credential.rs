@@ -1,0 +1,112 @@
+use std::io;
+
+use zeroize::Zeroizing;
+
+use super::{Cleanup, RegistrationStore};
+
+pub struct ReceiverCredential {
+    receiver_id: String,
+    pub(crate) token: Zeroizing<String>,
+    saved: Option<SavedCredential>,
+}
+
+struct SavedCredential {
+    store: RegistrationStore,
+    protected: Vec<u8>,
+    issued: bool,
+}
+
+pub(crate) struct CredentialRejection {
+    store: RegistrationStore,
+    event: Cleanup,
+}
+
+impl CredentialRejection {
+    pub(crate) fn reject(self) {
+        self.store.record_cleanup(self.event);
+    }
+}
+
+impl ReceiverCredential {
+    pub(super) fn recover(
+        store: &RegistrationStore,
+        receiver_id: &str,
+        protected: &[u8],
+        issued: bool,
+    ) -> io::Result<Self> {
+        let bytes = (store.storage.unprotect)(protected)?;
+        let token = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
+        let mut credential = Self::new(receiver_id, token)?;
+        credential.saved = Some(SavedCredential {
+            store: store.clone(),
+            protected: protected.to_vec(),
+            issued,
+        });
+        Ok(credential)
+    }
+
+    pub fn new(receiver_id: &str, token: &str) -> io::Result<Self> {
+        if receiver_id.is_empty() || token.is_empty() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self {
+            receiver_id: receiver_id.into(),
+            token: Zeroizing::new(token.into()),
+            saved: None,
+        })
+    }
+
+    pub fn receiver_id(&self) -> &str {
+        &self.receiver_id
+    }
+
+    pub(crate) fn is_unavailable(&self) -> io::Result<bool> {
+        let Some(SavedCredential {
+            store,
+            protected,
+            issued,
+        }) = &self.saved
+        else {
+            return Ok(false);
+        };
+        match store.read() {
+            Ok(registration)
+                if registration.receiver_id.as_ref() == Some(&self.receiver_id)
+                    && registration.protected_receiver_token.as_ref() == Some(protected) =>
+            {
+                return Ok(registration.receiver_credential_rejected);
+            }
+            Err(error)
+                if !issued
+                    || !matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                    ) =>
+            {
+                return Err(error);
+            }
+            _ => {}
+        }
+        Ok(!issued || !store.enrollment()?.is_some_and(|entry| {
+            entry.receiver_id == self.receiver_id
+                && matches!(entry.phase, crate::pairing::EnrollmentPhase::Issued(blob) if blob == *protected)
+        }))
+    }
+
+    pub(crate) fn reject(&self) {
+        if let Some(rejection) = self.rejection() {
+            rejection.reject();
+        }
+    }
+
+    pub(crate) fn rejection(&self) -> Option<CredentialRejection> {
+        let saved = self.saved.as_ref()?;
+        Some(CredentialRejection {
+            store: saved.store.clone(),
+            event: Cleanup::CredentialRejected {
+                receiver_id: self.receiver_id.clone(),
+                protected_token: saved.protected.clone(),
+            },
+        })
+    }
+}

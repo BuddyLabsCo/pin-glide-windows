@@ -271,6 +271,10 @@ fn set_tooltip(data: &mut NOTIFYICONDATAW, chinese: bool) {
             "Not Ready: Receiver credential unavailable",
             "未就绪：本地接收凭据不可用",
         ),
+        RegistrationUnavailable => (
+            "Not Ready: Registration unavailable",
+            "未就绪：暂时无法读取注册信息",
+        ),
         Revoked => ("Not Ready: Receiver removed", "未就绪：此接收端已被移除"),
         Unconfigured => ("Not Ready: Service unavailable", "未就绪：暂时无法连接服务"),
     };

@@ -28,6 +28,10 @@ pub enum Cleanup {
     Revoked {
         receiver_id: String,
     },
+    CredentialRejected {
+        receiver_id: String,
+        protected_token: Vec<u8>,
+    },
 }
 
 #[derive(Default)]
@@ -49,9 +53,22 @@ impl Cleanup {
         matches!(self, Self::Revoked { receiver_id: revoked } if revoked == receiver_id)
     }
 
+    pub(super) fn rejects(&self, receiver_id: &str, protected: &[u8]) -> bool {
+        matches!(self, Self::CredentialRejected { receiver_id: id, protected_token }
+            if id == receiver_id && protected_token == protected)
+    }
+
     pub(super) fn apply(&self, registration: &mut Registration) -> bool {
+        let discard_enrollment = registration.enrollment.as_ref().is_some_and(|entry| {
+            matches!(&entry.phase, crate::pairing::EnrollmentPhase::Issued(blob)
+                if self.rejects(&entry.receiver_id, blob))
+        });
+        if discard_enrollment {
+            registration.enrollment = None;
+            registration.provisional_pairing = None;
+        }
         let Some(active_receiver) = registration.receiver_id.as_deref() else {
-            return false;
+            return discard_enrollment;
         };
         if self.revokes(active_receiver) {
             *registration = Registration {
@@ -60,13 +77,19 @@ impl Cleanup {
             };
             return true;
         }
+        if let Some(protected) = &registration.protected_receiver_token
+            && self.rejects(active_receiver, protected)
+        {
+            return !std::mem::replace(&mut registration.receiver_credential_rejected, true)
+                || discard_enrollment;
+        }
         let Self::PairingRemoved {
             receiver_id,
             pairing_id,
             sender_id,
         } = self
         else {
-            return false;
+            return discard_enrollment;
         };
         if receiver_id != active_receiver {
             return false;
@@ -100,6 +123,7 @@ impl RegistrationStore {
         let queue = queues.entry(self.path.clone()).or_default();
         if !queue.events.contains(&event) {
             queue.events.push(event);
+            self.cleanup_changed();
             self.changed();
         }
         if queue.owners == 0 {
@@ -242,18 +266,15 @@ impl RegistrationStore {
             registration.version = super::CURRENT_VERSION;
             replace_json(&self.path, &registration)?;
         }
-        let staged = Self::read_file(&self.enrollment_path())?;
-        if staged.provisional_pairing.is_some_and(|pairing| {
-            durable
-                .iter()
-                .any(|event| event.revokes(&pairing.receiver_id))
-        }) {
+        if Self::read_file(&self.enrollment_path())?.enrollment_invalidated_by(&durable) {
             remove_file_if_present(&self.enrollment_path())?;
         }
+        let mut queues = pending();
         remove_file_if_present(&self.cleanup_path())?;
-        if let Some(queue) = pending().get_mut(&self.path) {
+        if let Some(queue) = queues.get_mut(&self.path) {
             queue.events.retain(|event| !snapshot.contains(event));
         }
+        self.cleanup_changed();
         Ok(())
     }
 
