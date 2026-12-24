@@ -18,6 +18,9 @@ use crate::{
     fixture::*, registration_fixture::register, service::DeliveryStatus, startup_tests::wait_for,
 };
 
+#[path = "tests/enrollment.rs"]
+mod enrollment;
+
 #[test]
 fn isolated_fixture_has_no_default_service_connection() {
     const ORIGIN: &str = "https://127.0.0.1:12345";
@@ -318,30 +321,8 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
             move || Some(service),
             PairingStart::Fresh,
         );
-        let tls = acceptor();
-        let waiting = snapshot("fresh", "awaiting_authorization", 30);
-        accept_creation(accept(&tls, &listener), &waiting);
-        let mut events = accept_events(accept(&tls, &listener), "fresh");
-        send_state(&mut events, &waiting);
-        wait_for(
-            || matches!(operation.current(), PairingProgress::Waiting { .. }),
-            "missing QR",
-        );
-        let PairingProgress::Waiting { code, .. } = operation.current() else {
-            panic!("QR expired")
-        };
-        let claimed = claim(waiting);
-        send_state(&mut events, &claimed);
-        let key = sender_handshake(&mut events, &decode_qr(&code));
-        let mut complete = accept_completion(accept(&tls, &listener), "fresh");
-        credential_ready(&mut events, complete.get_mut(), claimed);
-        let mut redeem = std::io::BufReader::new(accept(&tls, &listener));
-        let (request, headers, _) = read_request_parts(&mut redeem);
-        assert_eq!(
-            request,
-            "POST /v2/pairing-sessions/fresh/receiver-token HTTP/1.1\r\n"
-        );
-        assert_bearer(&headers);
+        let (mut redeem, key) = first_redemption(&listener, &operation, "fresh");
+        assert_redeem(&mut redeem, "fresh", 0);
         write_response(
             redeem.get_mut(),
             "200 OK",
@@ -349,7 +330,7 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
                 "receiverId":"receiver-1","receiverToken":RECEIVER_TOKEN
             }),
         );
-        let mut socket = accept_delivery(accept(&tls, &listener));
+        let mut socket = accept_delivery(accept(&acceptor(), &listener));
         upgraded.store(true, Ordering::Release);
         wait_for(
             || matches!(operation.current(), PairingProgress::Completed { .. }),
@@ -399,4 +380,31 @@ fn fresh_pairing_forwards_one_original_through_the_slint_loop_without_extraction
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );
     });
+}
+
+fn first_redemption(
+    listener: &std::net::TcpListener,
+    operation: &PairingOperation,
+    session: &str,
+) -> (std::io::BufReader<Connection>, [u8; 32]) {
+    use crate::service::PairingProgress;
+
+    let tls = acceptor();
+    let waiting = snapshot(session, "awaiting_authorization", 30);
+    accept_creation(accept(&tls, listener), &waiting);
+    let mut events = accept_events(accept(&tls, listener), session);
+    send_state(&mut events, &waiting);
+    wait_for(
+        || matches!(operation.current(), PairingProgress::Waiting { .. }),
+        "missing QR",
+    );
+    let PairingProgress::Waiting { code, .. } = operation.current() else {
+        panic!("QR expired")
+    };
+    let claimed = claim(waiting);
+    send_state(&mut events, &claimed);
+    let key = sender_handshake(&mut events, &decode_qr(&code));
+    let mut complete = accept_completion(accept(&tls, listener), session);
+    credential_ready(&mut events, complete.get_mut(), claimed);
+    (std::io::BufReader::new(accept(&tls, listener)), key)
 }

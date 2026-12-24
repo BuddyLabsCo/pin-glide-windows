@@ -1,4 +1,4 @@
-use std::{io, time::SystemTime};
+use std::{fs, io, path::Path, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use super::{
     registration_writer, remove_file_if_present, replace_json,
 };
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Enrollment {
     pub origin: String,
@@ -147,7 +147,7 @@ impl RegistrationStore {
     pub fn enrollment(&self) -> io::Result<Option<Enrollment>> {
         let staged = self.staged_enrollment()?;
         let active = self.read();
-        if let Some(pending) = staged.checked_enrollment()? {
+        if let Some(pending) = staged.checked_enrollment(&self.enrollment_path())? {
             if let Ok(active) = active
                 && active.receiver_id.as_ref() == Some(&pending.receiver_id)
                 && matches!(&pending.phase, EnrollmentPhase::Issued(token)
@@ -158,21 +158,33 @@ impl RegistrationStore {
             return Ok(Some(pending));
         }
         match active {
-            Ok(active) if staged.provisional_pairing.is_none() => active.checked_enrollment(),
+            Ok(active) if staged.provisional_pairing.is_none() => {
+                active.checked_enrollment(&self.path)
+            }
             _ => Ok(None),
         }
     }
 
-    pub fn save_enrollment(&self, enrollment: &Enrollment) -> io::Result<()> {
+    /// Save an initial attempt or a transition from the supplied enrollment snapshot.
+    pub fn save_enrollment(
+        &self,
+        expected: &Enrollment,
+        phase: &EnrollmentPhase<Vec<u8>>,
+    ) -> io::Result<()> {
         let _writer = registration_writer()?;
-        let mut staged = self.staged_enrollment()?;
-        if staged.provisional_pairing.is_some() {
-            staged.save_enrollment(enrollment)?;
-            return replace_json(&self.enrollment_path(), &staged);
+        let staged = self.staged_enrollment()?;
+        let (mut registration, path) = if staged.provisional_pairing.is_some() {
+            (staged, self.enrollment_path())
+        } else {
+            (self.read()?, self.path.clone())
+        };
+        if rejected(&path, &expected.operation_id)? {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut active = self.read()?;
-        active.save_enrollment(enrollment)?;
-        replace_json(&self.path, &active)
+        if registration.save_enrollment(expected, phase)? {
+            replace_json(&path, &registration)?;
+        }
+        Ok(())
     }
 
     pub fn finish_enrollment(
@@ -186,8 +198,12 @@ impl RegistrationStore {
             let (enrollment, pairing) = staged.take_enrollment(operation_id)?;
             let path = self.enrollment_path();
             if !completed {
-                remove_file_if_present(&path)?;
+                let recorded = remember_rejection(&path, operation_id);
+                remove_file_if_present(&path).or(recorded)?;
                 return Ok(None);
+            }
+            if rejected(&path, operation_id)? {
+                return Err(io::ErrorKind::InvalidData.into());
             }
             let mut active = match self.read() {
                 Ok(active) => active,
@@ -209,43 +225,84 @@ impl RegistrationStore {
         }
         let mut active = self.read()?;
         let (enrollment, pairing) = active.take_enrollment(operation_id)?;
-        let pairing_id = completed
-            .then(|| active.promote(enrollment, pairing))
-            .transpose()?;
+        if !completed {
+            let recorded = remember_rejection(&self.path, operation_id);
+            let cleaned = replace_json(&self.path, &active);
+            if cleaned.is_ok() {
+                self.changed();
+            }
+            cleaned.or(recorded)?;
+            return Ok(None);
+        }
+        if rejected(&self.path, operation_id)? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let pairing_id = active.promote(enrollment, pairing)?;
         replace_json(&self.path, &active)?;
         self.changed();
-        Ok(pairing_id)
+        Ok(Some(pairing_id))
+    }
+}
+
+fn remember_rejection(path: &Path, operation_id: &str) -> io::Result<()> {
+    if !rejected(path, operation_id)? {
+        replace_json(&path.with_extension("rejected.json"), &operation_id)?;
+    }
+    Ok(())
+}
+
+fn rejected(path: &Path, operation_id: &str) -> io::Result<bool> {
+    match fs::read(path.with_extension("rejected.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice::<String>(&bytes)? == operation_id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
 impl Registration {
-    fn checked_enrollment(&self) -> io::Result<Option<Enrollment>> {
-        if let Some(enrollment) = &self.enrollment
-            && !self
-                .provisional_pairing
-                .as_ref()
-                .is_some_and(|pairing| enrollment.matches(pairing))
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(self.enrollment.clone())
-    }
-
-    fn save_enrollment(&mut self, enrollment: &Enrollment) -> io::Result<()> {
+    pub(super) fn checked_enrollment(&self, path: &Path) -> io::Result<Option<Enrollment>> {
+        let Some(enrollment) = &self.enrollment else {
+            return Ok(None);
+        };
         if !self
             .provisional_pairing
             .as_ref()
             .is_some_and(|pairing| enrollment.matches(pairing))
-            || self
-                .enrollment
-                .as_ref()
-                .is_some_and(|stored| stored.operation_id != enrollment.operation_id)
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        Ok((!rejected(path, &enrollment.operation_id)?).then(|| enrollment.clone()))
+    }
+
+    fn save_enrollment(
+        &mut self,
+        expected: &Enrollment,
+        phase: &EnrollmentPhase<Vec<u8>>,
+    ) -> io::Result<bool> {
+        if !self
+            .provisional_pairing
+            .as_ref()
+            .is_some_and(|pairing| expected.matches(pairing))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let next = Enrollment {
+            phase: phase.clone(),
+            ..expected.clone()
+        };
+        let permitted = match &self.enrollment {
+            Some(stored) if stored == &next => return Ok(false),
+            Some(stored) => {
+                stored == expected && phase.can_save_after(Some(&stored.phase), stored.expires_at)
+            }
+            None => &expected.phase == phase && phase.can_save_after(None, expected.expires_at),
+        };
+        if !permitted {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         self.version = super::CURRENT_VERSION;
-        self.enrollment = Some(enrollment.clone());
-        Ok(())
+        self.enrollment = Some(next);
+        Ok(true)
     }
 
     fn take_enrollment(

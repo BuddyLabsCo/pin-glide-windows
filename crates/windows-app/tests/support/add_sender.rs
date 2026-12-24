@@ -301,12 +301,7 @@ fn accept_add_creation(connection: Connection, lifetime: u64) -> Value {
     let mut stream = BufReader::new(connection);
     let (request, headers, body) = read_request_parts(&mut stream);
     assert_eq!(request, "POST /v2/pairing-sessions HTTP/1.1\r\n");
-    assert!(headers.iter().any(
-        |header| header.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization")
-                && value.trim() == format!("Bearer {RECEIVER_TOKEN}")
-        })
-    ));
+    assert_bearer(&headers, RECEIVER_TOKEN);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
         json!({

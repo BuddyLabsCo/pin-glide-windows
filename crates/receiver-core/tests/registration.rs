@@ -8,15 +8,17 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::{
     Core,
     delivery::{Arrival, Envelope},
-    registration::{
-        Enrollment, PairingReference, RegistrationStatus, RegistrationStore, SenderNameError,
-    },
+    pairing::EnrollmentPhase,
+    registration::{PairingReference, RegistrationStatus, RegistrationStore, SenderNameError},
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+#[path = "support/enrollment.rs"]
+mod enrollment;
 #[path = "support/storage.rs"]
 mod platform;
+use enrollment::stage_enrollment;
 use platform::storage;
 
 const UNKNOWN_JOURNAL: &str = r#"[{"Revoked":{"receiver_id":"other","generation":2}}]"#;
@@ -237,7 +239,7 @@ fn unknown_pending_and_cleanup_formats_survive_registration_edits() {
 }
 
 #[test]
-fn failed_staging_keeps_the_committed_name_and_the_pending_enrollment() {
+fn failed_staging_keeps_the_committed_name_and_the_provisional_key() {
     let directory = tempdir().unwrap();
     let platform = storage(&directory);
     let path = directory.path().join("registration.json");
@@ -252,19 +254,7 @@ fn failed_staging_keeps_the_committed_name_and_the_pending_enrollment() {
     });
     fs::write(&path, saved.to_string()).unwrap();
     let store = RegistrationStore::from_storage(platform.clone());
-    let pairing = reference("first");
-    store
-        .commit_provisional(&pairing, &[42; 32], false)
-        .unwrap();
-    let mut enrollment = Enrollment::new(
-        "https://fixture.invalid".into(),
-        pairing.session_id.into(),
-        pairing.receiver_id.into(),
-        "operation".into(),
-        SystemTime::now(),
-        (platform.protect)(b"restricted").unwrap(),
-    );
-    store.save_enrollment(&enrollment).unwrap();
+    let enrollment = stage_enrollment(&store, &reference("first"), SystemTime::now());
     let before = fs::read(&staged).unwrap();
     store
         .rename_sender("working", &"Office".encode_utf16().collect::<Vec<_>>())
@@ -272,16 +262,61 @@ fn failed_staging_keeps_the_committed_name_and_the_pending_enrollment() {
     let committed = fs::read(&path).unwrap();
 
     // A pre-epoch SystemTime fails serialization midway through the staged file.
-    enrollment.expires_at = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
-    assert!(store.save_enrollment(&enrollment).is_err());
+    let mut invalid = enrollment.clone();
+    invalid.expires_at = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+    assert!(store.save_enrollment(&invalid, &invalid.phase).is_err());
     assert_eq!(fs::read(&staged).unwrap(), before);
     assert_eq!(fs::read(&path).unwrap(), committed);
     let reopened = RegistrationStore::from_storage(platform);
     assert_eq!(reopened.snapshot().unwrap().pairings[0].name, "Office");
+    assert!(!reopened.has_pending_enrollment());
+    reopened
+        .save_enrollment(&enrollment, &enrollment.phase)
+        .unwrap();
     assert_eq!(
         reopened.enrollment().unwrap().unwrap().operation_id,
         "operation"
     );
+}
+
+#[test]
+fn a_stale_redemption_cannot_replace_the_saved_retry_or_issued_credential() {
+    let directory = tempdir().unwrap();
+    let platform = storage(&directory);
+    let store = RegistrationStore::from_storage(platform.clone());
+    let restricted = (platform.protect)(b"restricted").unwrap();
+    let original = stage_enrollment(
+        &store,
+        &reference("first"),
+        SystemTime::now() + Duration::from_secs(30),
+    );
+    store.save_enrollment(&original, &original.phase).unwrap();
+    let wrong_token = EnrollmentPhase::Attempt1((platform.protect)(b"another grant").unwrap());
+    assert!(store.save_enrollment(&original, &wrong_token).is_err());
+    let retry = EnrollmentPhase::Attempt1(restricted);
+    store.save_enrollment(&original, &retry).unwrap();
+    let mut competing = original.clone();
+    competing.operation_id = "competing".into();
+    assert!(store.save_enrollment(&competing, &retry).is_err());
+    assert!(store.finish_enrollment("competing", false).is_err());
+    assert!(store.save_enrollment(&original, &original.phase).is_err());
+    let stale = EnrollmentPhase::Issued((platform.protect)(b"superseded-token").unwrap());
+    assert!(store.save_enrollment(&original, &stale).is_err());
+
+    let reopened = RegistrationStore::from_storage(platform.clone());
+    let saved = reopened.enrollment().unwrap().unwrap();
+    assert_eq!(saved.operation_id, "operation");
+    assert_eq!(saved.phase, retry);
+
+    let issued = EnrollmentPhase::Issued((platform.protect)(b"receiver-token").unwrap());
+    reopened.save_enrollment(&saved, &issued).unwrap();
+    reopened.save_enrollment(&saved, &issued).unwrap();
+    assert!(reopened.save_enrollment(&saved, &retry).is_err());
+    assert!(reopened.save_enrollment(&saved, &stale).is_err());
+    let reopened = RegistrationStore::from_storage(platform);
+    let saved = reopened.enrollment().unwrap().unwrap();
+    assert_eq!(saved.operation_id, "operation");
+    assert_eq!(saved.phase, issued);
 }
 
 #[test]

@@ -460,7 +460,6 @@ impl Core {
         None
     }
 
-    // The Service adapter drives each operation on its worker until cancellation finishes.
     pub fn run(&self, operation: impl Future<Output = ()>) {
         if !*self.commands.stopping.borrow() {
             self.runtime.block_on(operation);
