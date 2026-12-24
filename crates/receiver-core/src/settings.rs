@@ -56,7 +56,7 @@ impl CustomModel {
         }
     }
 
-    fn endpoint(value: &str) -> Option<reqwest::Url> {
+    pub(crate) fn endpoint(value: &str) -> Option<reqwest::Url> {
         let value = value.trim();
         let (scheme, _) = value.split_once("://")?;
         if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {

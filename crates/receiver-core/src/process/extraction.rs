@@ -18,7 +18,7 @@ use crate::{
         ExtractionState, Inbox, Original, PopupClose, PopupSource, PopupUpdate, ReceivedSms,
     },
     registration::{ExtractionFailure as Failure, ModelAuthority, RegistrationStore},
-    service::{built_in::BuiltInAccess, delivery::DeliveryCancellation},
+    service::{built_in::BuiltInAccess, delivery::DeliveryCancellation, model::ModelClient},
     settings::{ExtractionModel, ExtractionSettings},
 };
 
@@ -181,7 +181,9 @@ impl Commands {
                 _ = closed.wait_for(|reason| reason.is_some_and(PopupClose::cancels_extraction)) => return,
                 () = work.authority_lost(registration_changes, inbox_changes) => (Ok(None), false),
                 resolved = async {
-                    let result = work.extract(provider.as_deref(), &mut credential_revision).await;
+                    let result = work
+                        .extract(provider.as_deref(), &commands.model_client, &mut credential_revision)
+                        .await;
                     let authorized = !matches!(result, Ok(Some(_))) || work.has_registration().await;
                     (result, authorized)
                 } => resolved,
@@ -309,6 +311,7 @@ impl Work {
     async fn extract(
         &self,
         provider: Option<&dyn ExtractionProvider>,
+        model_client: &ModelClient,
         credential_revision: &mut Option<u64>,
     ) -> Result<Option<String>, Failure> {
         let body = &self.original.body;
@@ -327,7 +330,7 @@ impl Work {
                 }
                 infer_before_deadline(infer(body)).await
             }
-            (ExtractionModel::Custom(model, protected_key), _, Some(provider))
+            (ExtractionModel::Custom(model, protected_key), _, provider)
                 if self.can_continue().await =>
             {
                 let key = (self.store.storage().unprotect)(protected_key)
@@ -339,7 +342,10 @@ impl Work {
                 if !self.can_continue().await {
                     return Ok(None);
                 }
-                infer_before_deadline(provider.infer_custom(model, key, body)).await
+                if let Some(provider) = provider {
+                    return infer_before_deadline(provider.infer_custom(model, key, body)).await;
+                }
+                infer_before_deadline(model_client.infer_custom(model, key, body)).await
             }
             _ => Ok(None),
         }
@@ -420,9 +426,12 @@ impl Work {
     }
 }
 
-async fn infer_before_deadline(infer: Inference<'_>) -> Result<Option<String>, Failure> {
-    timeout(STAGE_LIMIT, infer)
-        .await
-        .map_err(|_| Failure::InferenceTimedOut)?
-        .map_err(|()| Failure::InferenceFailed)
+async fn infer_before_deadline(
+    infer: impl Future<Output = Result<Option<String>, ()>>,
+) -> Result<Option<String>, Failure> {
+    let deadline = Instant::now() + STAGE_LIMIT;
+    match timeout_at(deadline, infer).await {
+        Ok(result) if Instant::now() < deadline => result.map_err(|()| Failure::InferenceFailed),
+        _ => Err(Failure::InferenceTimedOut),
+    }
 }

@@ -13,6 +13,7 @@ use provider::Call;
 use tokio::sync::{mpsc, oneshot};
 
 mod built_in;
+mod custom_http;
 mod races;
 
 type Peer = WebSocketStream<DuplexStream>;

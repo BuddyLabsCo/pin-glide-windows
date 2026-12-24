@@ -15,6 +15,7 @@ use crate::{pairing::SessionState, registration::ReceiverCredential};
 pub(crate) mod built_in;
 mod confirmation;
 pub mod delivery;
+pub(crate) mod model;
 mod origin;
 mod pairing_events;
 mod pairing_snapshot;
