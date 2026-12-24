@@ -38,6 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 thread_local! {
     static ANIMATION_PREFERENCE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
     static LANGUAGE: Cell<Language> = const { Cell::new(Language::System) };
+    #[cfg(test)]
+    pub(crate) static NATIVE_WORK_AREA_READS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub fn set_animation_preference_override(enabled: Option<bool>) {

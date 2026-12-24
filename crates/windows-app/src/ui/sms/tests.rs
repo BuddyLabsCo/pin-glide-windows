@@ -1,4 +1,4 @@
-use std::{cell::Cell, fs, path::PathBuf, process::Command};
+use std::{cell::Cell, process::Command};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED,
@@ -9,6 +9,8 @@ use super::*;
 use gallery::{Sample, samples};
 
 #[cfg(debug_assertions)]
+mod concurrent;
+#[cfg(debug_assertions)]
 mod extraction;
 #[cfg(debug_assertions)]
 mod extraction_lifetime;
@@ -16,7 +18,9 @@ mod extraction_lifetime;
 mod gallery;
 #[cfg(debug_assertions)]
 mod original;
+mod screenshots;
 mod timeout;
+use screenshots::capture;
 
 thread_local! {
     pub(super) static TIME: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -66,6 +70,7 @@ fn sms_stack_matches_the_reference_timeline() {
         let probe = show(&samples[0]).await;
         let area = STACK.with_borrow(|stack| stack.area.unwrap());
         probe.invoke_dismiss();
+        check_native_work_area_notification(&samples[0], handle).await;
         TIME.set(Some(Instant::now()));
         platform::set_animation_preference_override(Some(true));
         check_arrival(&samples, area).await;
@@ -201,6 +206,57 @@ async fn check_arrival_layout_failure(sample: &Sample, area: WorkArea) {
     WORK_AREA.set(None);
 }
 
+async fn check_native_work_area_notification(sample: &Sample, tray: HWND) {
+    let lower = show(sample).await;
+    let upper = show(sample).await;
+    let hwnd = handle(&lower);
+    let native = gallery::monitor_work_area(hwnd);
+    let edges = |rect: RECT| [rect.left, rect.top, rect.right, rect.bottom];
+    let scale = lower.window().scale_factor();
+    let original = WorkArea {
+        edges: edges(native),
+        scale,
+    };
+    assert_anchored(&lower, &upper, original);
+
+    let simulated = WorkArea {
+        edges: [
+            native.left,
+            native.top,
+            native.right - 45,
+            native.bottom - 32,
+        ],
+        scale,
+    };
+    let notify = || {
+        // SAFETY: the fixture owns this live tray HWND.
+        unsafe { SendMessageW(tray, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0) };
+    };
+    WORK_AREA.set(Some(simulated));
+    notify();
+    until(Duration::from_secs(2), || {
+        is_anchored(&lower, &upper, simulated)
+    })
+    .await;
+    let restored = WorkArea {
+        edges: edges(gallery::monitor_work_area(hwnd)),
+        scale,
+    };
+    assert_eq!(restored.edges, original.edges);
+    WORK_AREA.set(None);
+    let reads = platform::NATIVE_WORK_AREA_READS.get();
+    notify();
+    until(Duration::from_secs(2), || {
+        is_anchored(&lower, &upper, restored)
+    })
+    .await;
+    assert!(
+        platform::NATIVE_WORK_AREA_READS.get() > reads,
+        "work-area notification must requery GetMonitorInfoW"
+    );
+    close_all();
+}
+
 async fn check_work_area_change(samples: &[Sample], original: WorkArea, tray: HWND, animate: bool) {
     platform::set_animation_preference_override(Some(animate));
     WORK_AREA.set(Some(original));
@@ -209,6 +265,14 @@ async fn check_work_area_change(samples: &[Sample], original: WorkArea, tray: HW
     let middle = show(&samples[2]).await;
     let newest = show(&samples[3]).await;
     advance(220);
+    assert_eq!(
+        bounds(&leaving).right,
+        original.edges[2] - original.margin()
+    );
+    assert_eq!(
+        bounds(&leaving).bottom,
+        original.edges[3] - original.margin()
+    );
     leaving.invoke_dismiss();
     advance(SAMPLE_TIME);
     let was_leaving = bounds(&leaving);
@@ -236,6 +300,7 @@ async fn check_work_area_change(samples: &[Sample], original: WorkArea, tray: HW
         assert_exit(&oldest, oldest_before, area.margin());
         advance(115);
         assert!(!oldest.window().is_visible() && !leaving.window().is_visible());
+        assert!(oldest.get_sms().is_empty() && oldest.get_otp().is_empty());
         capture("work-area-change", 180);
     } else {
         assert!(!leaving.window().is_visible());
@@ -396,43 +461,4 @@ async fn pause(millis: u64) {
         let _ = send.send(());
     });
     receive.await.unwrap();
-}
-
-fn capture(name: &str, elapsed: u64) {
-    let Some(directory) = std::env::var_os("PINGLIDE_SMS_EVIDENCE_DIR").map(PathBuf::from) else {
-        return;
-    };
-    STACK.with_borrow(|stack| {
-        let area = stack.area.unwrap();
-        let [_, top, right, bottom] = area.edges;
-        let width = (404.0 * area.scale).round() as i32;
-        let height = bottom - top;
-        let mut canvas = vec![[232_u8, 240, 237]; (width * height) as usize];
-        for popup in stack.visible.values().rev().chain(&stack.leaving) {
-            let rect = bounds(&popup.window);
-            let image = popup.window.window().take_snapshot().unwrap();
-            let alpha = u32::from(alpha(&popup.window));
-            for (index, pixel) in image.as_slice().iter().enumerate() {
-                let x = rect.left - (right - width) + index as i32 % image.width() as i32;
-                let y = rect.top - top + index as i32 / image.width() as i32;
-                if (0..width).contains(&x) && (0..height).contains(&y) {
-                    let dest = &mut canvas[(y * width + x) as usize];
-                    for (channel, source) in dest.iter_mut().zip([pixel.r, pixel.g, pixel.b]) {
-                        *channel = ((u32::from(source) * alpha
-                            + u32::from(*channel) * (255 - alpha)
-                            + 127)
-                            / 255) as u8;
-                    }
-                }
-            }
-        }
-        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
-        ppm.extend(canvas.into_iter().flatten());
-        fs::write(directory.join(format!("stack-{name}.ppm")), ppm).unwrap();
-        fs::write(
-            directory.join(format!("stack-{name}.txt")),
-            format!("{width} {height} {} {elapsed}", area.scale),
-        )
-        .unwrap();
-    });
 }

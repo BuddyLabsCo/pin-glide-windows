@@ -47,9 +47,12 @@ fn original_popups_follow_their_core_arrivals() {
                 check_eviction(&inbox).await;
                 check_original_layout(&inbox).await;
                 super::extraction::check_live_extraction(&inbox, &settings).await;
+                super::concurrent::check_growth_eviction(&inbox, handle).await;
                 // SAFETY: this only queries the clipboard sequence.
                 assert_eq!(unsafe { GetClipboardSequenceNumber() }, clipboard);
-                super::extraction::check_live_copy(&inbox, handle).await;
+                for newest_first in [false, true] {
+                    super::concurrent::check_live_copy(&inbox, newest_first).await;
+                }
                 slint::quit_event_loop().unwrap();
             })
             .unwrap();

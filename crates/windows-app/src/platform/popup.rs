@@ -166,6 +166,8 @@ pub(crate) fn popup_work_area(hwnd: HWND) -> io::Result<RECT> {
     unsafe {
         let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         super::win32_result(GetMonitorInfoW(display, &raw mut monitor))?;
+        #[cfg(test)]
+        super::NATIVE_WORK_AREA_READS.set(super::NATIVE_WORK_AREA_READS.get() + 1);
     }
     Ok(monitor.rcWork)
 }

@@ -1,10 +1,28 @@
-use std::{fs::File, io::Write, ops::Range, path::Path};
+use std::{fs::File, io::Write, mem::size_of, ops::Range, path::Path, sync::mpsc, thread};
 
 use serde::Deserialize;
 use slint::{
     LogicalPosition, Rgba8Pixel, SharedPixelBuffer, Window,
     platform::{PointerEventButton, WindowEvent},
 };
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
+    System::DataExchange::{CloseClipboard, GetClipboardSequenceNumber, OpenClipboard},
+};
+
+pub fn monitor_work_area(hwnd: HWND) -> RECT {
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: tests pass a live popup HWND and the monitor buffer is writable.
+    unsafe {
+        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        assert_ne!(GetMonitorInfoW(display, &raw mut monitor), 0);
+    }
+    monitor.rcWork
+}
 
 #[derive(Deserialize)]
 pub struct Sample {
@@ -45,6 +63,31 @@ pub fn click(window: &Window, position: LogicalPosition) {
     window.dispatch_event(WindowEvent::PointerReleased {
         position,
         button: PointerEventButton::Left,
+    });
+}
+
+pub fn dismiss_with_clipboard_busy(window: &Window) {
+    let (ready, locked) = mpsc::channel();
+    // SAFETY: this only queries the current clipboard sequence.
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    thread::scope(|scope| {
+        let (release, finished) = mpsc::channel();
+        scope.spawn(move || {
+            // SAFETY: this thread opens and closes the clipboard without changing its contents.
+            unsafe {
+                let opened = OpenClipboard(std::ptr::null_mut()) != 0;
+                ready.send(opened).unwrap();
+                if opened {
+                    let _ = finished.recv();
+                    CloseClipboard();
+                }
+            }
+        });
+        assert!(locked.recv().unwrap());
+        click(window, LogicalPosition::new(318.0, 60.0));
+        // SAFETY: this only queries the sequence while the other thread holds the clipboard.
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, sequence);
+        release.send(()).unwrap();
     });
 }
 

@@ -1,11 +1,6 @@
 #![cfg(windows)]
 
-use std::{
-    ptr,
-    sync::{Mutex, mpsc},
-    thread,
-    time::Duration,
-};
+use std::{ptr, sync::Mutex, thread, time::Duration};
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,7 +13,6 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
     System::{
         DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
         Memory::{GlobalLock, GlobalSize, GlobalUnlock},
@@ -35,7 +29,10 @@ use windows_app::{SmsWindow, select_backend, set_animation_preference_override, 
 
 #[path = "support/sms.rs"]
 mod sms;
-use sms::{Sample, capture, check_body_only_scroll, check_popup, click, samples};
+use sms::{
+    Sample, capture, check_body_only_scroll, check_popup, click, dismiss_with_clipboard_busy,
+    samples,
+};
 
 const SENDER_NAME: &str = "我的设备";
 static CLIPBOARD: Mutex<()> = Mutex::new(());
@@ -145,17 +142,9 @@ async fn native_handle(window: &Window) -> HWND {
 async fn native_bounds(window: &Window) -> (RECT, RECT) {
     let hwnd = native_handle(window).await;
     let mut bounds = RECT::default();
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the window keeps its handle live and both output buffers are writable.
-    unsafe {
-        assert_ne!(GetWindowRect(hwnd, &raw mut bounds), 0);
-        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        assert_ne!(GetMonitorInfoW(display, &raw mut monitor), 0);
-    }
-    (bounds, monitor.rcWork)
+    // SAFETY: the window keeps its handle live and bounds is writable.
+    unsafe { assert_ne!(GetWindowRect(hwnd, &raw mut bounds), 0) };
+    (bounds, sms::monitor_work_area(hwnd))
 }
 
 async fn check_sample(sample: &Sample) {
@@ -279,26 +268,6 @@ async fn check_shell_behavior(window: &slint::Window) {
     let required = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
     assert_eq!(style & required, required);
     assert_ne!(hwnd, foreground);
-}
-
-fn dismiss_with_clipboard_busy(window: &slint::Window) {
-    let (ready, locked) = mpsc::channel();
-    let (release, finished) = mpsc::channel();
-    let owner = thread::spawn(move || {
-        // SAFETY: this thread opens and closes the clipboard without changing its contents.
-        unsafe {
-            let opened = OpenClipboard(ptr::null_mut()) != 0;
-            ready.send(opened).unwrap();
-            if opened {
-                let _ = finished.recv();
-                CloseClipboard();
-            }
-        }
-    });
-    assert!(locked.recv().unwrap());
-    click(window, LogicalPosition::new(318.0, 60.0));
-    release.send(()).unwrap();
-    owner.join().unwrap();
 }
 
 async fn check_copy(inbox: &mut Inbox, sms: &str, long_code: &str) {

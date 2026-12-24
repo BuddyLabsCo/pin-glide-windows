@@ -8,7 +8,9 @@ use serde_json::json;
 use slint::ComponentHandle;
 use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
 
-use super::{Duration, STACK, SmsWindow, platform, popup_count, until};
+use super::{
+    Duration, Instant, STACK, SmsWindow, WORK_AREA, fixture_area, platform, popup_count, until,
+};
 use crate::{
     application, fixture, registration_fixture,
     service::{PairingOperation, PairingStart, Service},
@@ -109,6 +111,10 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
             assert_eq!(popup_count(), 2);
             completed.invoke_dismiss();
             disabled.invoke_dismiss();
+            core.set_model_source(receiver_core::ModelSource::BuiltIn)
+                .unwrap();
+            core.set_extraction_enabled(true).unwrap();
+            check_growth_cancellation(&send, &mut calls).await;
             drop(send);
             slint::quit_event_loop().unwrap();
         })
@@ -116,6 +122,39 @@ fn authenticated_extraction_follows_the_live_popup_lifetime() {
         slint::run_event_loop_until_quit().unwrap();
         operation.shutdown();
     });
+}
+
+async fn check_growth_cancellation(
+    send: &mpsc::Sender<&'static str>,
+    calls: &mut UnboundedReceiver<Call>,
+) {
+    let began = Instant::now();
+    let (oldest, oldest_reply) = pending(send, calls, "Oldest AB07").await;
+    WORK_AREA.set(Some(fixture_area(400.0, oldest.window().scale_factor())));
+    let (middle, middle_reply) = pending(send, calls, "Middle 0192").await;
+    let (newest, newest_reply) = pending(send, calls, "Newest 038271").await;
+    assert_eq!(popup_count(), 3);
+    assert!(oldest.window().is_visible() && !oldest_reply.is_closed());
+
+    middle_reply.send(Ok(Some("0192".into()))).unwrap();
+    until(Duration::from_secs(1), || {
+        !oldest.window().is_visible() && oldest_reply.is_closed()
+    })
+    .await;
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "eviction must cancel before inference times out"
+    );
+    assert!(oldest_reply.send(Ok(Some("AB07".into()))).is_err());
+    assert!(oldest.get_sms().is_empty());
+    assert_eq!(popup_count(), 2);
+    assert_eq!(middle.get_otp(), "0192");
+    assert!(newest.window().is_visible() && newest.get_extracting());
+    newest_reply.send(Ok(Some("038271".into()))).unwrap();
+    until(Duration::from_secs(1), || newest.get_otp() == "038271").await;
+    middle.invoke_dismiss();
+    newest.invoke_dismiss();
+    WORK_AREA.set(None);
 }
 
 #[test]
