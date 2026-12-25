@@ -397,7 +397,11 @@ async fn check_overlapping_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::S
     let entrance = super::bounds(&upper);
     let draws = super::DRAWS.get();
     super::advance(super::SAMPLE_TIME);
-    assert_eq!(super::DRAWS.get() - draws, 2, "one draw per visible popup");
+    assert_eq!(
+        super::DRAWS.get() - draws,
+        1,
+        "only the entering popup moves"
+    );
     until(Duration::from_secs(2), || {
         super::bounds(&lower).top < lower_top
             && super::bounds(&upper).bottom == super::bounds(&lower).top - gap

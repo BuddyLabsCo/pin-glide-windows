@@ -1,8 +1,8 @@
 use std::{cell::Cell, process::Command};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_SETTINGCHANGE,
+    GWL_STYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, SPI_SETWORKAREA, SendMessageW,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_SIZE, WS_CAPTION,
 };
 
 use super::*;
@@ -70,6 +70,7 @@ fn sms_stack_matches_the_reference_timeline() {
         platform::set_animation_preference_override(Some(false));
         let probe = show(&samples[0]).await;
         let area = STACK.with_borrow(|stack| stack.area.unwrap());
+        check_native_reveal(&probe).await;
         probe.invoke_dismiss();
         check_native_work_area_notification(&samples[0], handle).await;
         TIME.set(Some(Instant::now()));
@@ -91,6 +92,44 @@ fn sms_stack_matches_the_reference_timeline() {
     })
     .unwrap();
     slint::run_event_loop_until_quit().unwrap();
+}
+
+async fn check_native_reveal(popup: &SmsWindow) {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+
+    thread_local! {
+        static RESIZED_BOTTOM: Cell<Option<i32>> = const { Cell::new(None) };
+    }
+    unsafe extern "system" fn observe(
+        hwnd: HWND,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        _: usize,
+        _: usize,
+    ) -> isize {
+        if message == WM_SIZE
+            && let Ok(rect) = platform::window_bounds(hwnd)
+        {
+            RESIZED_BOTTOM.set(Some(rect.bottom));
+        }
+        // SAFETY: forward the unmodified message on the owning thread.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    let full = bounds(popup);
+    popup.set_row_progress(0.0);
+    until(Duration::from_secs(2), || bounds(popup).top > full.top).await;
+    let hwnd = handle(popup);
+    // SAFETY: the fixture keeps this HWND and the observer alive throughout the resize.
+    unsafe { assert_ne!(SetWindowSubclass(hwnd, Some(observe), 1, 0), 0) };
+    for progress in [0.25, 0.5, 1.0] {
+        popup.set_row_progress(progress);
+        until(Duration::from_secs(2), || RESIZED_BOTTOM.get().is_some()).await;
+        assert_eq!(RESIZED_BOTTOM.take(), Some(full.bottom));
+    }
+    // SAFETY: the observer is installed on this live HWND on the current thread.
+    unsafe { assert_ne!(RemoveWindowSubclass(hwnd, Some(observe), 1), 0) };
 }
 
 async fn check_arrival(samples: &[Sample], area: WorkArea) {
@@ -128,7 +167,10 @@ async fn check_middle(samples: &[Sample]) {
     let area = STACK.with_borrow(|stack| stack.area.unwrap());
     let gap = (8.0 * area.scale).round() as i32;
     let distance = middle_before.bottom - middle_before.top + gap;
-    middle.invoke_dismiss();
+    gallery::click(middle.window(), slint::LogicalPosition::new(30.0, 65.0));
+    // SAFETY: the popup stays alive during the exit animation.
+    let style = unsafe { GetWindowLongPtrW(handle(&middle), GWL_STYLE) } as u32;
+    assert_eq!(style & WS_CAPTION, 0);
     advance(SAMPLE_TIME);
     assert_eq!(bounds(&bottom).top, bottom_before.top);
     assert_eq!(
