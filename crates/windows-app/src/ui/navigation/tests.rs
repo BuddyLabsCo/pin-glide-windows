@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use slint::{ComponentHandle, PhysicalPosition, winit_030::WinitWindowAccessor};
 use windows_sys::Win32::{
@@ -6,7 +9,9 @@ use windows_sys::Win32::{
     Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
 };
 
-use super::{ReceiverPage, ReceiverWindow, platform, rect_coordinates, show_page};
+use super::{
+    FADE, ReceiverPage, ReceiverWindow, TIMER, TRANSITION, platform, rect_coordinates, show_page,
+};
 use crate::{
     registration_fixture::register,
     storage::settings::Language,
@@ -15,6 +20,7 @@ use crate::{
 use platform::window_geometry::{window_bounds, with_hwnd, work_area};
 
 mod displays;
+mod resize;
 
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
@@ -87,6 +93,7 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
 
         platform::set_animation_preference_override(Some(true));
         check_ai_departure(&window).await;
+        check_disable_motion(&window, hwnd, origin).await;
         displays::check_secondary(&window, hwnd).await;
         ui::close();
         slint::quit_event_loop().unwrap();
@@ -138,8 +145,16 @@ async fn check_ai_departure(window: &ReceiverWindow) {
     ui::open_settings();
     wait_until_settled(window, || {}).await;
     check_general_heading(window);
+    assert!(
+        !ai_disclosure_is_visible(window),
+        "General Settings leaves the AI disclosure region empty"
+    );
     window.invoke_open_ai();
     assert!(heading_ink(window, 170, 225));
+    assert!(
+        ai_disclosure_is_visible(window),
+        "AI Settings draws its disclosure in the body"
+    );
     window.set_ai_api_key("fixture draft".into());
     window.set_ai_key_revealed(true);
 
@@ -147,33 +162,71 @@ async fn check_ai_departure(window: &ReceiverWindow) {
     assert_eq!(window.get_page(), ReceiverPage::Devices);
     assert!(window.get_ai_api_key().is_empty());
     assert!(!window.get_ai_key_revealed());
-    let check_outgoing = || {
-        assert!(
-            heading_ink(window, 170, 225),
-            "the outgoing header must still show AI code extraction"
-        );
-    };
-    check_outgoing();
-    wait_until_settled(window, || {
-        if window.get_show_outgoing() && window.get_content_opacity() >= 0.25 {
-            check_outgoing();
-        }
-    })
-    .await;
+    check_outgoing_ai(window);
+    sample_half_fade(window);
+    check_outgoing_ai(window);
+    wait_until_settled(window, || {}).await;
     ui::open_settings();
     wait_until_settled(window, || {}).await;
     check_general_heading(window);
+    assert!(!ai_disclosure_is_visible(window));
+}
 
+async fn check_disable_motion(window: &ReceiverWindow, hwnd: HWND, origin: (i32, i32)) {
+    move_to(window, origin);
     window.invoke_open_ai();
     ui::open();
     show_page(window, ReceiverPage::Pairing).unwrap();
-    check_outgoing();
-    platform::set_animation_preference_override(Some(false));
-    ui::update_motion();
-    assert!(!window.get_show_outgoing());
+    sample_half_fade(window);
+    check_outgoing_ai(window);
+    assert_eq!(client_size(window), (420, 392));
+    resize::disable_motion(window, hwnd);
+    let resized = window_bounds(hwnd).unwrap();
+    assert_eq!((resized.left, resized.top), origin);
+    assert_eq!(client_size(window), (440, 560));
+    assert_eq!(window.get_page(), ReceiverPage::Pairing);
+    assert!(window.window().is_visible());
+    assert_eq!(window.get_content_opacity(), 1.);
+    assert!(
+        heading_ink(window, 24, 140),
+        "Pairing must be visible after the resize"
+    );
+    assert!(!window.get_hold_size() && !window.get_show_outgoing());
+    assert!(TRANSITION.with_borrow(Option::is_none) && !TIMER.with(slint::Timer::running));
+    pause(20).await;
+    assert_eq!(
+        rect_coordinates(window_bounds(hwnd).unwrap()),
+        rect_coordinates(resized)
+    );
     ui::open_settings();
     check_general_heading(window);
     platform::set_animation_preference_override(Some(true));
+}
+
+fn check_outgoing_ai(window: &ReceiverWindow) {
+    assert!(
+        heading_ink(window, 170, 225),
+        "the outgoing header must still show AI code extraction"
+    );
+    assert!(
+        ai_disclosure_is_visible(window),
+        "the outgoing body must still show the AI disclosure"
+    );
+}
+
+fn ai_disclosure_is_visible(window: &ReceiverWindow) -> bool {
+    has_ink(window, 165..235, 94..115)
+}
+
+fn sample_half_fade(window: &ReceiverWindow) {
+    TRANSITION.with_borrow_mut(|transition| {
+        let transition = transition.as_mut().expect("navigation must animate");
+        let now = Instant::now();
+        transition.started = now - FADE / 2;
+        assert!(transition.tick(window, now));
+    });
+    assert!(window.get_show_outgoing());
+    assert_eq!(window.get_content_opacity(), 0.5);
 }
 
 fn check_general_heading(window: &ReceiverWindow) {
@@ -184,16 +237,20 @@ fn check_general_heading(window: &ReceiverWindow) {
 }
 
 fn heading_ink(window: &ReceiverWindow, left: i32, right: i32) -> bool {
+    has_ink(window, left..right, 23..52)
+}
+
+fn has_ink(window: &ReceiverWindow, x: Range<i32>, y: Range<i32>) -> bool {
     let frame = window.window().take_snapshot().unwrap();
     let scale = window.window().scale_factor();
     let pixels = |coordinate| (coordinate as f32 * scale).round() as usize;
     frame
         .as_slice()
         .chunks_exact(frame.width() as usize)
-        .take(pixels(52))
-        .skip(pixels(23))
+        .take(pixels(y.end))
+        .skip(pixels(y.start))
         .any(|row| {
-            row[pixels(left)..pixels(right)]
+            row[pixels(x.start)..pixels(x.end)]
                 .iter()
                 .any(|pixel| pixel.r < 210)
         })

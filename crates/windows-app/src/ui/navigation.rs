@@ -117,7 +117,7 @@ fn start(window: &ReceiverWindow, from: RECT, to: RECT, phase: Phase) {
             let Some(mut motion) = TRANSITION.take() else {
                 return;
             };
-            if motion.tick(&window) {
+            if motion.tick(&window, Instant::now()) {
                 TRANSITION.replace(Some(motion));
             } else {
                 settle(&window);
@@ -146,8 +146,7 @@ fn settle(window: &ReceiverWindow) {
 }
 
 impl Transition {
-    fn tick(&mut self, window: &ReceiverWindow) -> bool {
-        let now = Instant::now();
+    fn tick(&mut self, window: &ReceiverWindow, now: Instant) -> bool {
         let duration = match self.phase {
             Phase::Resize => RESIZE,
             Phase::Out(_) | Phase::In => FADE,
