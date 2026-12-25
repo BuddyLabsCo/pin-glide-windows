@@ -62,7 +62,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_status(settings, "已关闭");
     move_pointer(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-ai-entry");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, SWITCH);
     assert!(!main_capture::accessible_name(handle, SOURCE).unwrap());
     capture_client(settings, 420, 392, "settings-ai-off");
@@ -77,7 +77,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_status(settings, "内置 · 百炼");
     move_pointer(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-ai-builtin-entry");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, SOURCE);
     click(settings, 325, 170);
     key(settings, VK_DOWN);
@@ -91,7 +91,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_status(settings, "自定义待配置");
     move_pointer(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-ai-custom-awaiting");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, "Base URL");
 
     let locked = OpenOptions::new()
@@ -140,7 +140,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     let mut restarted = AppProcess(fixture.command().spawn().unwrap());
     let (_, settings) = open_settings(&restarted);
     assert_status(settings, "已关闭");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, SWITCH);
     assert!(!main_capture::accessible_name(settings as usize, SOURCE).unwrap());
     assert_eq!(fs::read(&path).unwrap(), committed);
@@ -174,7 +174,7 @@ fn check_custom_configuration(
     let mut incomplete_app = AppProcess(fixture.command().spawn().unwrap());
     let (_, settings) = open_settings(&incomplete_app);
     assert_status(settings, "自定义待配置");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, "Base URL");
     assert_eq!(
         main_capture::edit_value(settings as usize, "Model name", None),
@@ -200,7 +200,7 @@ fn check_custom_configuration(
     assert_status(settings, "自定义");
     move_pointer(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-ai-enabled");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, SWITCH);
     let handle = settings as usize;
     assert_label(settings, "Base URL");
@@ -231,7 +231,7 @@ fn check_custom_configuration(
     key(settings, VK_DOWN);
     key(settings, VK_RETURN);
     assert_label(settings, "Interface language");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, "Use AI to extract codes");
     assert_label(settings, "Model source");
     main_capture::toggle(handle, "Use AI to extract codes");
@@ -257,6 +257,10 @@ fn open_settings(child: &AppProcess) -> (HWND, HWND) {
         visible(window) && window_size::client_size(window, 420, 392).is_some()
     });
     (main, settings)
+}
+
+fn open_ai_settings(settings: HWND) {
+    click(settings, 210, 350);
 }
 
 fn assert_status(settings: HWND, expected: &str) {
@@ -337,7 +341,7 @@ fn desktop_exit_waits_for_accepted_save_and_restores_it() {
             .unwrap(),
     );
     let (_, settings) = open_settings(&child);
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, SWITCH);
     click(settings, 105, 76);
     wait_for(
@@ -357,7 +361,7 @@ fn desktop_exit_waits_for_accepted_save_and_restores_it() {
     let mut restarted = AppProcess(fixture.command().spawn().unwrap());
     let (_, settings) = open_settings(&restarted);
     assert_status(settings, "内置 · 百炼");
-    click(settings, 210, 350);
+    open_ai_settings(settings);
     assert_label(settings, SOURCE);
     assert_eq!(fs::read(&path).unwrap(), committed);
     exit_from_tray(&mut restarted);

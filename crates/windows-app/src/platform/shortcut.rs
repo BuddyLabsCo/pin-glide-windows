@@ -24,6 +24,12 @@ mod common;
 
 pub(super) const CAPTURE_UPDATED: u32 = WM_APP + 3;
 const MODIFIERS: u32 = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+const MODIFIER_LABELS: [(u32, &str); 4] = [
+    (MOD_CONTROL, "Ctrl"),
+    (MOD_ALT, "Alt"),
+    (MOD_SHIFT, "Shift"),
+    (MOD_WIN, "Win"),
+];
 
 #[derive(Clone, Copy)]
 pub(crate) enum ShortcutError {
@@ -45,12 +51,8 @@ impl Shortcut {
 
     pub(crate) fn label(self) -> String {
         let mut label = String::new();
-        for (modifier, name) in [
-            (MOD_CONTROL, "Ctrl"),
-            (MOD_ALT, "Alt"),
-            (MOD_SHIFT, "Shift"),
-        ] {
-            if self.modifiers & modifier != 0 {
+        for (modifier, name) in MODIFIER_LABELS {
+            if self.modifiers & MODIFIERS & modifier != 0 {
                 label.push_str(name);
                 label.push_str(" + ");
             }
@@ -220,29 +222,26 @@ pub(crate) fn capture_update() -> Option<CaptureUpdate> {
 pub(crate) fn capture_draft() -> Option<(String, bool)> {
     CAPTURE.with_borrow(|capture| {
         let draft = capture.as_ref()?;
-        let mut modifiers = 0;
-        let mut has_key = false;
+        let (chord, key_count) = draft.combination();
         let labels: Vec<_> = draft
             .keys
             .iter()
             .map(|&key| {
                 let modifier = modifier_for(key);
-                modifiers |= modifier;
-                has_key |= modifier == 0;
-                match modifier {
-                    MOD_CONTROL => "Ctrl".into(),
-                    MOD_ALT => "Alt".into(),
-                    MOD_SHIFT => "Shift".into(),
-                    MOD_WIN => "Win".into(),
-                    _ => Shortcut {
+                if let Some((_, label)) =
+                    MODIFIER_LABELS.iter().find(|&&(mask, _)| mask == modifier)
+                {
+                    (*label).into()
+                } else {
+                    Shortcut {
                         modifiers: 0,
                         key: key.into(),
                     }
-                    .label(),
+                    .label()
                 }
             })
             .collect();
-        Some((labels.join(" + "), modifiers != 0 && has_key))
+        Some((labels.join(" + "), chord.modifiers != 0 && key_count != 0))
     })
 }
 
@@ -343,25 +342,31 @@ impl Capture {
         }
     }
 
-    fn chord(&self) -> Result<Shortcut, ShortcutError> {
-        let mut keys = self
-            .keys
-            .iter()
-            .copied()
-            .filter(|&key| modifier_for(key) == 0);
-        let key = keys.next().ok_or(ShortcutError::Invalid)?;
-        if keys.next().is_some() {
-            return Err(ShortcutError::MultipleKeys);
-        }
-        let modifiers = self
-            .keys
-            .iter()
-            .fold(0, |mask, &key| mask | modifier_for(key));
-        let chord = Shortcut {
-            modifiers,
-            key: key.into(),
+    fn combination(&self) -> (Shortcut, usize) {
+        let mut chord = Shortcut {
+            modifiers: 0,
+            key: 0,
         };
-        chord.valid().then_some(chord).ok_or(ShortcutError::Invalid)
+        let mut key_count = 0;
+        for &key in &self.keys {
+            let modifier = modifier_for(key);
+            if modifier == 0 {
+                chord.key = key.into();
+                key_count += 1;
+            } else {
+                chord.modifiers |= modifier;
+            }
+        }
+        (chord, key_count)
+    }
+
+    fn chord(&self) -> Result<Shortcut, ShortcutError> {
+        let (chord, key_count) = self.combination();
+        match key_count {
+            0 => Err(ShortcutError::Invalid),
+            1 => chord.valid().then_some(chord).ok_or(ShortcutError::Invalid),
+            _ => Err(ShortcutError::MultipleKeys),
+        }
     }
 
     fn notify(&mut self, update: CaptureUpdate) {

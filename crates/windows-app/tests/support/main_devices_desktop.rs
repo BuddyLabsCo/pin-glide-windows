@@ -48,6 +48,8 @@ const NAMES: [&str; 7] = [
 ];
 const TIMEOUT: Duration = Duration::from_secs(5);
 const RENAMED: &str = "办公室手机";
+const EDITOR_BUTTON_Y: f32 = 403.0;
+const EDITOR_ERROR_HEIGHT: f32 = 24.0;
 
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
@@ -187,7 +189,7 @@ fn check_rows(main: &ReceiverWindow, state: &str, count: usize, first_healthy: u
         scroll(window, 500.0);
     }
 
-    let offset = first_healthy as f32 * 49.0;
+    let button_y = EDITOR_BUTTON_Y + first_healthy as f32 * 49.0;
     for (scenario, draft) in [
         ("empty", String::new()),
         ("too-long", "长".repeat(41)),
@@ -209,17 +211,17 @@ fn check_rows(main: &ReceiverWindow, state: &str, count: usize, first_healthy: u
             });
             with_modifier(window, Key::Control, || send_key(window, "v"));
         }
-        click(window, 330.0, 403.0 + offset);
+        click(window, 330.0, button_y);
         evidence(window, &format!("main-{state}-edit-error-{scenario}"));
         let row = main.get_sender_devices().row_data(first_healthy).unwrap();
         assert_eq!(row.name, NAMES[first_healthy]);
-        assert!(shows_error(window, offset), "{state}: {scenario}");
+        assert!(shows_error(window, button_y), "{state}: {scenario}");
         if scenario == "invalid-character" {
             assert_editor(window, &draft, "名称包含无效字符，请重新输入。");
         }
         send_key(window, "可");
-        assert!(!shows_error(window, offset), "editing clears the error");
-        click(window, 268.0, 403.0 + offset);
+        assert!(!shows_error(window, button_y), "editing clears the error");
+        click(window, 268.0, button_y);
     }
 }
 
@@ -243,11 +245,11 @@ fn save_rename(main: &ReceiverWindow, path: &Path) {
         .share_mode(1)
         .open(path)
         .unwrap();
-    click(window, 330.0, 403.0);
+    click(window, 330.0, EDITOR_BUTTON_Y);
     assert_editor(window, RENAMED, "无法保存设备名称，请重试。");
     assert_eq!(current_name(), NAMES[0]);
     drop(locked);
-    click(window, 330.0, 427.0);
+    click(window, 330.0, EDITOR_BUTTON_Y + EDITOR_ERROR_HEIGHT);
     assert_eq!(current_name(), RENAMED);
     evidence(window, "main-two-phones-name-saved");
     let saved: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
@@ -473,11 +475,11 @@ async fn wait_for_pong(ready: &mpsc::Receiver<()>) {
     }
 }
 
-fn shows_error(window: &Window, offset: f32) -> bool {
+fn shows_error(window: &Window, button_y: f32) -> bool {
     let pixels = window.take_snapshot().unwrap();
     let scale = pixels.width() as f32 / 400.0;
     let left = (40.0 * scale).round() as usize;
-    let top = ((387.0 + offset) * scale).round() as usize;
+    let top = ((button_y - 16.0) * scale).round() as usize;
     let width = pixels.width() as usize;
     (top..top + (20.0 * scale).round() as usize).any(|row| {
         pixels.as_slice()[row * width + left..row * width + left + (280.0 * scale) as usize]

@@ -71,7 +71,9 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
     capture_client(settings, 420, 392, "settings-shortcut-first-conflict");
     drop(occupied);
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_MENU, b'V'.into(), VK_RETURN]);
+    send_keys(settings, &[VK_MENU, VK_CONTROL, VK_CONTROL, b'V'.into()]);
+    assert_label(settings, "Alt + Ctrl + V，按Enter提交，按Esc取消。");
+    send_keys(settings, &[VK_RETURN]);
     assert_label(settings, CONFIRMATION);
     assert!(read_settings(&path).get("shortcut").is_none());
     send_keys(settings, &[VK_RETURN]);

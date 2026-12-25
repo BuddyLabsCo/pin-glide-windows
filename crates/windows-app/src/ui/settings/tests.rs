@@ -16,6 +16,7 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     use std::{io::Write, process::Command};
 
     const CHILD: &str = "PINGLIDE_AI_ENTRY_HOVER_TEST_CHILD";
+    const AI_ENTRY_Y: f32 = 350.0;
     if std::env::var_os(CHILD).is_none() {
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -48,13 +49,13 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     }
     settings.show().unwrap();
     let pixel = |frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
-        let point = LogicalPosition::new(25., 350.).to_physical(window.scale_factor());
+        let point = LogicalPosition::new(25., AI_ENTRY_Y).to_physical(window.scale_factor());
         let pixel = frame.as_slice()[(point.y as u32 * frame.width() + point.x as u32) as usize];
         [pixel.r, pixel.g, pixel.b]
     };
     assert_eq!(pixel(&window.take_snapshot().unwrap()), [255, 255, 255]);
     window.dispatch_event(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(200., 350.),
+        position: LogicalPosition::new(200., AI_ENTRY_Y),
     });
     let hovered = window.take_snapshot().unwrap();
     assert_eq!(pixel(&hovered), [249, 252, 251]);
