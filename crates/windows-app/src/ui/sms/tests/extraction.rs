@@ -29,7 +29,7 @@ pub(super) fn update(source: &PopupSource, state: ExtractionState) -> std::io::R
 
 pub(super) async fn check_live_extraction(
     inbox: &Arc<Mutex<Inbox>>,
-    settings: &crate::SettingsWindow,
+    settings: &crate::ReceiverWindow,
 ) {
     let samples = gallery::samples();
     let sample = &samples[0];
@@ -155,7 +155,7 @@ async fn check_owned_cancellation(inbox: &Arc<Mutex<Inbox>>) {
 
 async fn check_live_scroll(
     inbox: &Arc<Mutex<Inbox>>,
-    settings: &crate::SettingsWindow,
+    settings: &crate::ReceiverWindow,
     long: &gallery::Sample,
     short: &gallery::Sample,
 ) {

@@ -75,7 +75,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     );
     let process = child.0.id();
     let main = wait_for_window(process, |window| {
-        window_size::client_size(window, 400, 576).is_some()
+        visible(window) && window_size::client_size(window, 400, 576).is_some()
     });
     let settings_path = fixture.path().join("settings.json");
     assert_language(&settings_path, "system");
@@ -83,14 +83,13 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     let system_chinese = unsafe { GetUserDefaultUILanguage() & 0x03ff == 4 };
     assert_label(main, if system_chinese { "设置" } else { "Settings" });
     capture_client(main, 400, 576, "main-ready");
+    let moved = keyboard::drag_caption(main);
     click(main, 360, 40);
     let settings = wait_for_window(process, |window| {
-        window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 392).is_some()
     });
-    wait_for(
-        || !visible(main),
-        "Main must be hidden while Settings is open",
-    );
+    assert_eq!(settings, main);
+    assert_eq!(main_capture::window_origin(settings), moved);
     assert!(fixture.startup().is_some());
     assert_label(
         settings,
@@ -119,12 +118,19 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-en");
     click(settings, 35, 36);
-    wait_for(|| visible(main), "Back must show Main");
+    let returned = wait_for_window(process, |window| {
+        visible(window) && window_size::client_size(window, 400, 576).is_some()
+    });
+    assert_eq!(returned, main);
+    assert_eq!(main_capture::window_origin(returned), moved);
     assert_label(main, "我的设备");
     assert_label(main, "Paired devices");
 
     click(main, 360, 40);
-    wait_for(|| visible(settings), "Main must reopen Settings");
+    wait_for(
+        || visible(settings) && window_size::client_size(settings, 420, 392).is_some(),
+        "Main must reopen Settings",
+    );
     click(settings, 350, 90);
     click(settings, 300, if system_chinese { 94 } else { 134 });
     assert_language(
@@ -164,7 +170,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     seed_registration(&registration, true);
     click(settings, 35, 36);
     wait_for(
-        || visible(main),
+        || visible(main) && window_size::client_size(main, 400, 576).is_some(),
         "Back must show Main after a new Sender arrives",
     );
     assert_label(main, "备用设备");
@@ -186,9 +192,10 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         key(menu, code);
     }
     wait_for(
-        || visible(settings) && !visible(main),
+        || visible(settings) && window_size::client_size(settings, 420, 392).is_some(),
         "paired tray action must show Settings",
     );
+    assert_eq!(main_capture::window_origin(settings), moved);
     drop(child);
     fixture.verify_system_settings();
 }
@@ -225,11 +232,11 @@ fn assert_off_transition(reduced: bool) {
     let child = AppProcess(command.spawn().unwrap());
     let process = child.0.id();
     let main = wait_for_window(process, |window| {
-        window_size::client_size(window, 400, 576).is_some()
+        visible(window) && window_size::client_size(window, 400, 576).is_some()
     });
     click(main, 360, 40);
     let settings = wait_for_window(process, |window| {
-        window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 392).is_some()
     });
     assert_label(settings, "开机启动");
     click(settings, 210, 35);

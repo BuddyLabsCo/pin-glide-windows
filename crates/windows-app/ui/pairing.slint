@@ -1,4 +1,4 @@
-import { Button, Palette } from "std-widgets.slint";
+import { Button } from "std-widgets.slint";
 import { BackButton } from "back_button.slint";
 import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
 import { PairingStage } from "pairing_stage.slint";
@@ -281,7 +281,7 @@ component QrLoading inherits Rectangle {
     }
 }
 
-export component PairingWindow inherits Window {
+export component PairingPage inherits Rectangle {
     in property <bool> chinese;
     in property <bool> adding-device;
     in property <bool> motion-enabled;
@@ -324,17 +324,6 @@ export component PairingWindow inherits Window {
         : stage == PairingStage.expired ? (chinese ? "二维码已过期。" : "The QR code has expired.")
         : stage == PairingStage.canceled ? (chinese ? "配对已取消。" : "Pairing was canceled.")
         : (chinese ? "配对失败，请重试。" : "Pairing failed. Please try again.");
-
-    title: chinese ? "鹊信" : "Pin Glide";
-    icon: @image-url("assets/app-icon.png");
-    min-width: 440px;
-    max-width: 440px;
-    min-height: 560px;
-    max-height: 560px;
-    background: #fafcfb;
-    default-font-family: "Microsoft YaHei UI";
-    default-font-size: 14px;
-    init => { Palette.color-scheme = ColorScheme.light; }
 
     VerticalLayout {
         padding: 24px;

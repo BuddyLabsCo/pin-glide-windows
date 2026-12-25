@@ -61,7 +61,7 @@ fn original_popups_follow_their_core_arrivals() {
     );
 }
 
-async fn check_independent_deadlines(inbox: &Arc<Mutex<Inbox>>, settings: &crate::SettingsWindow) {
+async fn check_independent_deadlines(inbox: &Arc<Mutex<Inbox>>, settings: &crate::ReceiverWindow) {
     // SAFETY: GetForegroundWindow has no preconditions.
     let foreground = unsafe { GetForegroundWindow() };
     settings.invoke_apply_popup_duration("1".into());

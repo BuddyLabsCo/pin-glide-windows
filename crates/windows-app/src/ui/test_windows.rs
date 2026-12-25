@@ -1,10 +1,10 @@
 use slint::ComponentHandle;
 
-use super::{MAIN, MainWindow};
+use super::{HOST, ReceiverPage, ReceiverWindow, page_visible};
 
-pub(crate) fn visible_main() -> Option<MainWindow> {
-    MAIN.with_borrow(|main| {
-        let window = &main.as_ref()?.0;
-        window.window().is_visible().then(|| window.clone_strong())
+pub(crate) fn visible_main() -> Option<ReceiverWindow> {
+    HOST.with_borrow(|host| {
+        let window = host.as_ref()?;
+        page_visible(window, ReceiverPage::Devices).then(|| window.clone_strong())
     })
 }

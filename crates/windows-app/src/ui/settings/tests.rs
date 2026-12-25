@@ -3,6 +3,12 @@ use std::{fs, os::windows::fs::OpenOptionsExt};
 use super::{LaunchAtLogin, Preferences, SettingsStore, StartupError};
 use crate::storage::settings::Language;
 
+fn settings_window() -> crate::ReceiverWindow {
+    let window = crate::ReceiverWindow::new().unwrap();
+    window.set_page(crate::ReceiverPage::Settings);
+    window
+}
+
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
@@ -28,7 +34,7 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     }
 
     crate::startup_tests::select_test_backend().unwrap();
-    let settings = crate::SettingsWindow::new().unwrap();
+    let settings = settings_window();
     settings.set_chinese(true);
     settings.set_startup(true);
     settings.set_popup_duration("30".into());
@@ -80,7 +86,7 @@ fn shortcut_tooltip_shows_the_full_value_and_dismisses_on_pointer_exit() {
     use std::{ops::ControlFlow, time::Duration};
 
     crate::startup_tests::select_test_backend().unwrap();
-    let settings = crate::SettingsWindow::new().unwrap();
+    let settings = settings_window();
     settings.set_chinese(true);
     let chord = "Ctrl + Alt + Shift + Page Down";
     settings.set_shortcut(chord.into());
@@ -126,7 +132,7 @@ fn settings_keyboard_navigation_skips_the_page_focus_target() {
     };
 
     crate::startup_tests::select_test_backend().unwrap();
-    let settings = crate::SettingsWindow::new().unwrap();
+    let settings = settings_window();
     settings.show().unwrap();
     let window = settings.window();
     settings.invoke_focus_page();

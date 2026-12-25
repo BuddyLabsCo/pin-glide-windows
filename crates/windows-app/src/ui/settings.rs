@@ -4,10 +4,10 @@ use std::{
 };
 
 use i_slint_core::{MotionPreference, window::WindowInner};
-use slint::{CloseRequestResponse, ComponentHandle, PlatformError, SharedString};
+use slint::{ComponentHandle, PlatformError, SharedString};
 
 use crate::{
-    MainWindow, PopupDurationError, SettingsWindow,
+    PopupDurationError, ReceiverPage, ReceiverWindow,
     platform::{self, launch_at_login::LaunchAtLogin},
     storage::settings::{Language, PopupDuration, Settings, SettingsStore},
 };
@@ -20,7 +20,6 @@ pub(crate) use shortcut::{finish_shortcut_capture, restore_shortcut};
 
 thread_local! {
     static PREFERENCES: RefCell<Option<Preferences>> = const { RefCell::new(None) };
-    static WINDOW: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     static LANGUAGE_FAILED: Cell<bool> = const { Cell::new(false) };
     static STARTUP_FAILED: RefCell<Option<StartupError>> = const { RefCell::new(None) };
     static STARTUP_ENABLED: Cell<bool> = const { Cell::new(false) };
@@ -154,107 +153,63 @@ pub(super) fn popup_duration_seconds() -> Option<u64> {
 }
 
 #[cfg(test)]
-pub(super) fn test_window(path: &std::path::Path) -> SettingsWindow {
+pub(super) fn test_window(path: &std::path::Path) -> ReceiverWindow {
     install(Preferences::load(
         SettingsStore::new(path.to_owned()),
         Err(io::ErrorKind::NotFound.into()),
     ));
-    new_window().unwrap()
+    let window = ReceiverWindow::new().unwrap();
+    window.set_page(ReceiverPage::Settings);
+    connect(&window);
+    window
 }
 
-fn new_window() -> Result<SettingsWindow, PlatformError> {
-    let window = SettingsWindow::new()?;
+pub(super) fn connect(window: &ReceiverWindow) {
     window.set_popup_duration(popup_duration().to_string().into());
-    let weak = window.as_weak();
-    window.window().on_close_requested(move || {
-        if let Some(window) = weak.upgrade() {
-            shortcut::cancel(&window);
-            window.invoke_leave_ai();
-            window.invoke_focus_page();
-            window.set_ai_page(false);
-        }
-        CloseRequestResponse::HideWindow
-    });
     window.on_choose_language(choose_language);
     window.on_toggle_startup(toggle_startup);
-    shortcut::connect(&window);
-    ai::connect(&window);
+    shortcut::connect(window);
+    ai::connect(window);
     let weak = window.as_weak();
     window.on_apply_popup_duration(move |draft| {
         if let Some(window) = weak.upgrade() {
             apply_popup_duration(&window, draft);
         }
     });
-    Ok(window)
-}
-
-pub(super) fn show(
-    main: &MainWindow,
-    store: &receiver_core::ReceiverRegistration,
-) -> Result<(), PlatformError> {
-    let window = WINDOW.with_borrow_mut(|current| {
-        if let Some(window) = current {
-            return Ok(window.clone_strong());
-        }
-        let window = new_window()?;
-        *current = Some(window.clone_strong());
-        Ok::<_, PlatformError>(window)
-    })?;
-    let weak = main.as_weak();
-    let store = store.clone();
-    window.on_back(move || {
-        let Some(main) = weak.upgrade() else { return };
-        super::refresh_main(&main, store.snapshot());
-        if let Err(error) = super::show_main(&main).and_then(|()| hide()) {
-            eprintln!("Could not return to Main: {error}");
+    let weak = window.as_weak();
+    window.on_settings_back(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Some(receiver) = super::REGISTERED_RECEIVER.with_borrow(Clone::clone) {
+            super::refresh_main(&window, receiver.store.snapshot());
+            if let Err(error) = super::show_page(&window, ReceiverPage::Devices) {
+                eprintln!("Could not return to Main: {error}");
+            }
         }
     });
+}
+
+pub(super) fn show(window: &ReceiverWindow) -> Result<(), PlatformError> {
     refresh(platform::chinese());
+    super::show_page(window, ReceiverPage::Settings)?;
     window.invoke_focus_page();
-    window.show()?;
-    main.hide()?;
-    super::focus(window.window());
     Ok(())
 }
 
-pub(super) fn hide() -> Result<(), PlatformError> {
-    WINDOW.with_borrow(|window| {
-        if let Some(window) = window {
-            shortcut::cancel(window);
-            window.invoke_leave_ai();
-            window.invoke_focus_page();
-            window.set_ai_page(false);
-            window.hide()?;
-        }
-        Ok(())
-    })
+pub(super) fn leave(window: &ReceiverWindow) {
+    shortcut::cancel(window);
+    window.invoke_leave_ai();
+    window.set_ai_page(false);
 }
 
 #[doc(hidden)]
 pub fn settings_visible() -> bool {
-    WINDOW.with_borrow(|window| {
-        window
-            .as_ref()
-            .is_some_and(|window| window.window().is_visible())
+    super::HOST.with_borrow(|host| {
+        host.as_ref()
+            .is_some_and(|window| super::page_visible(window, ReceiverPage::Settings))
     })
 }
 
-pub(super) fn close() {
-    if let Some(window) = WINDOW.take() {
-        shortcut::cancel(&window);
-        window.invoke_leave_ai();
-    }
-}
-
-pub(super) fn update_motion() {
-    WINDOW.with_borrow(|window| {
-        if let Some(window) = window {
-            apply_motion(window);
-        }
-    });
-}
-
-fn apply_motion(window: &SettingsWindow) {
+pub(super) fn apply_motion(window: &ReceiverWindow) {
     let preference = if platform::animations_enabled() {
         MotionPreference::NoPreference
     } else {
@@ -265,7 +220,7 @@ fn apply_motion(window: &SettingsWindow) {
         .set_motion_preference(preference);
 }
 
-fn apply_popup_duration(window: &SettingsWindow, draft: SharedString) {
+fn apply_popup_duration(window: &ReceiverWindow, draft: SharedString) {
     let text = draft.trim();
     let Ok(seconds) = PopupDuration::parse(text) else {
         window.set_popup_duration_error(PopupDurationError::Invalid);
@@ -319,7 +274,7 @@ fn toggle_startup(enabled: bool) {
 }
 
 pub(super) fn refresh(chinese: bool) {
-    WINDOW.with_borrow(|window| {
+    super::HOST.with_borrow(|window| {
         let Some(window) = window else { return };
         let language = PREFERENCES.with_borrow(|preferences| {
             preferences

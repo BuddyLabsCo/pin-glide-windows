@@ -1,9 +1,9 @@
-import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { Button, ScrollView } from "std-widgets.slint";
 import { NamePaste } from "pairing.slint";
 import { SenderRow, SenderRowData } from "sender_row.slint";
 import { SenderScrollbar } from "sender_scrollbar.slint";
 
-export component MainWindow inherits Window {
+export component MainPage inherits Rectangle {
     in property <bool> chinese;
     in property <bool> receiver-revoked;
     in property <bool> receiver-credential-missing;
@@ -45,17 +45,6 @@ export component MainWindow inherits Window {
         sender-scroll.content-y = -clamp(target, 0px, max(0px, list.height - sender-scroll.visible-height));
     }
 
-    title: root.chinese ? "鹊信" : "Pin Glide";
-    icon: @image-url("assets/app-icon.png");
-    min-width: 400px;
-    max-width: 400px;
-    min-height: 576px;
-    max-height: 576px;
-    background: #f1f8f5;
-    default-font-family: "Microsoft YaHei UI";
-    default-font-size: 14px;
-    init => { Palette.color-scheme = ColorScheme.light; }
-
     VerticalLayout {
         padding: 24px;
         padding-bottom: 16px;
@@ -72,7 +61,7 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: root.title;
+                text: root.chinese ? "鹊信" : "Pin Glide";
                 font-size: 18px;
                 font-weight: 600;
                 color: #22312f;

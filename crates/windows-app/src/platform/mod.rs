@@ -89,9 +89,13 @@ pub fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 
-pub(crate) fn configure_main_chrome(window: &Window) {
+pub(crate) fn configure_host_chrome(window: &Window, minimize: bool) {
     window.with_winit_window(|native| {
-        native.set_enabled_buttons(WindowButtons::MINIMIZE | WindowButtons::CLOSE);
+        let mut buttons = WindowButtons::CLOSE;
+        buttons.set(WindowButtons::MINIMIZE, minimize);
+        if native.enabled_buttons() != buttons {
+            native.set_enabled_buttons(buttons);
+        }
     });
 }
 

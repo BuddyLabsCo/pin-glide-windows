@@ -19,21 +19,27 @@ use slint::{
         winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
     },
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, WM_APP, WM_CLOSE, WM_LBUTTONDBLCLK,
+};
 
-use super::{PAIRING, PairingStage, PairingWindow};
+use super::{PAIRING, PairingStage, ReceiverWindow};
 use crate::{
     fixture::{
         accept, accept_creation, accept_events, acceptor, assert_delete, listen,
         read_request_parts, send_state, snapshot,
     },
     startup_tests::select_test_backend,
-    ui::{self, WELCOME},
+    ui::{self, HOST, page_visible},
 };
 
 enum Step {
     FirstQr,
     Hidden {
+        pixels: Vec<Rgb8Pixel>,
+        countdown: String,
+    },
+    Reopened {
         pixels: Vec<Rgb8Pixel>,
         countdown: String,
     },
@@ -67,23 +73,39 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
         return;
     }
     select_test_backend().unwrap();
+    let instance = crate::platform::Instance::claim(true).unwrap().unwrap();
+    let tray = crate::platform::Tray::new(instance.window_name()).unwrap();
     let (listener, service) = listen();
     let process = crate::application::Process::start(Some(service)).unwrap();
     let created = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = mpsc::channel();
     let fixture = desktop_sessions(listener, Arc::clone(&created), stopped);
     ui::open();
-    WELCOME.with_borrow(|welcome| welcome.as_ref().unwrap().invoke_start_pairing());
-    let window = PAIRING.with_borrow(|pairing| pairing.as_ref().unwrap().window.clone_strong());
+    let window = HOST.with_borrow(|host| host.as_ref().unwrap().clone_strong());
+    let mut moved = None;
     let timer = Timer::default();
     let started = Instant::now();
     let mut step = Some(Step::FirstQr);
+    let tray_window = tray.window();
     timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
         assert!(
             started.elapsed() < Duration::from_secs(12),
             "pairing view did not finish the flow"
         );
-        step = advance(step.take().unwrap(), &window, &created);
+        let Some((hwnd, position)) = moved else {
+            assert!(page_visible(&window, crate::ReceiverPage::Welcome));
+            let origin = window.window().position();
+            let position = slint::PhysicalPosition::new(origin.x + 31, origin.y - 23);
+            window.window().set_position(position);
+            assert_eq!(window.window().position(), position);
+            moved = Some((window_handle(&window), position));
+            window.invoke_start_pairing();
+            assert!(ui::visible_pairing().is_some());
+            return;
+        };
+        step = advance(step.take().unwrap(), &window, &created, tray_window);
+        assert_eq!(window_handle(&window), hwnd);
+        assert_eq!(window.window().position(), position);
         if step.is_none() {
             slint::quit_event_loop().unwrap();
         }
@@ -95,7 +117,12 @@ fn closes_reopens_and_refreshes_the_pairing_view() {
     fixture.join().unwrap();
 }
 
-fn advance(step: Step, window: &PairingWindow, created: &AtomicUsize) -> Option<Step> {
+fn advance(
+    step: Step,
+    window: &ReceiverWindow,
+    created: &AtomicUsize,
+    tray: windows_sys::Win32::Foundation::HWND,
+) -> Option<Step> {
     let stage = window.get_stage();
     Some(match step {
         Step::FirstQr if stage == PairingStage::Waiting => {
@@ -111,11 +138,16 @@ fn advance(step: Step, window: &PairingWindow, created: &AtomicUsize) -> Option<
                 && window.get_remaining().as_str() < countdown.as_str() =>
         {
             assert_eq!(stage, PairingStage::Waiting);
-            let current_countdown = window.get_remaining();
-            ui::open();
-            assert!(window.window().is_visible());
+            let countdown = window.get_remaining().to_string();
+            // SAFETY: deliver the Explorer notification to this fixture's tray window.
+            let posted = unsafe { PostMessageW(tray, WM_APP + 1, 1, WM_LBUTTONDBLCLK as _) };
+            assert_ne!(posted, 0);
+            Step::Reopened { pixels, countdown }
+        }
+        Step::Reopened { pixels, countdown } if window.window().is_visible() => {
+            assert_eq!(window.get_page(), crate::ReceiverPage::Pairing);
             assert_eq!(qr_pixels(window), pixels);
-            assert!(window.get_remaining() <= current_countdown);
+            assert!(window.get_remaining().as_str() <= countdown.as_str());
             assert_eq!(created.load(Ordering::SeqCst), 1);
             Step::Expiry(pixels)
         }
@@ -147,21 +179,25 @@ fn advance(step: Step, window: &PairingWindow, created: &AtomicUsize) -> Option<
     })
 }
 
-fn close_window(window: &PairingWindow) {
+fn window_handle(window: &ReceiverWindow) -> isize {
     window
         .window()
         .with_winit_window(|native| {
             let RawWindowHandle::Win32(handle) = native.window_handle().unwrap().as_raw() else {
-                panic!("expected a Windows pairing window");
+                panic!("expected a Windows Receiver window");
             };
-            // SAFETY: the HWND is live for the duration of the native window callback.
-            let posted = unsafe { PostMessageW(handle.hwnd.get() as _, WM_CLOSE, 0, 0) };
-            assert_ne!(posted, 0);
+            handle.hwnd.get()
         })
-        .unwrap();
+        .unwrap()
 }
 
-fn qr_pixels(window: &PairingWindow) -> Vec<Rgb8Pixel> {
+fn close_window(window: &ReceiverWindow) {
+    // SAFETY: the fixture owns the live HWND returned above.
+    let posted = unsafe { PostMessageW(window_handle(window) as _, WM_CLOSE, 0, 0) };
+    assert_ne!(posted, 0);
+}
+
+fn qr_pixels(window: &ReceiverWindow) -> Vec<Rgb8Pixel> {
     window.get_qr().to_rgb8().unwrap().as_slice().to_vec()
 }
 
@@ -294,7 +330,7 @@ fn retry_unreadable_pending_enrollment(explicit_start: Option<crate::service::Pa
         );
         window.hide().unwrap();
         ui::open();
-        assert!(window.window().is_visible());
+        assert!(ui::visible_pairing().is_some());
         assert!(
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );
@@ -325,7 +361,7 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
         application::Process, fixture::*, registration_fixture::register,
         service::PairingOperation, startup_tests::wait_for, storage::registration_at,
     };
-    use slint::{ComponentHandle, Model};
+    use slint::Model;
     use std::fs;
     in_test_process(|directory| {
         select_test_backend().unwrap();
@@ -364,7 +400,7 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
         pairing.set_sender_name("Phone A".into());
         pairing.invoke_finish_naming();
         ui::open();
-        let main = ui::MAIN.with_borrow(|main| main.as_ref().unwrap().0.clone_strong());
+        let main = ui::visible_main().unwrap();
         assert_eq!(
             main.get_sender_devices().row_data(0).unwrap().name,
             "Phone A"

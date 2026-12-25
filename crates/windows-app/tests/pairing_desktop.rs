@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_app::{
-    PairingStage, PairingWindow,
+    PairingStage, ReceiverPage, ReceiverWindow,
     service::{PairingOperation, PairingStart},
     ui,
 };
@@ -38,9 +38,7 @@ mod name_clipboard;
 #[path = "support/window_size.rs"]
 mod window_size;
 
-use completion_frames::capture;
-use fixture::*;
-use name_clipboard::saved_name;
+use {completion_frames::capture, fixture::*, name_clipboard::saved_name};
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -164,9 +162,10 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
     let timer = Timer::default();
     let started = Instant::now();
     let mut frame = None;
+    let mut host = None;
     let mut completed_at = None;
-    let mut main_expected_at: Option<Instant> = None;
-    let mut main_label: Option<mpsc::Receiver<bool>> = None;
+    let mut main_expected_at = None;
+    let mut main_label = None;
     let expected = if hidden {
         "未命名设备-3"
     } else {
@@ -180,6 +179,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
                 &mut main_label,
                 expected,
                 evidence.as_deref().map(Path::new),
+                host.unwrap(),
             );
             return;
         }
@@ -200,7 +200,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
                 }
                 assert!(main_capture::main_window().is_none());
                 ui::open();
-                assert!(!window.window().is_visible());
+                assert_eq!(window.get_page(), ReceiverPage::Devices);
                 assert_eq!(saved_name(&stored), "未命名设备-3");
                 main_expected_at = Some(Instant::now());
                 return;
@@ -215,6 +215,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
             }
         }
         assert!(window.window().is_visible());
+        host = host.or_else(main_capture::move_pairing_window);
         if matches!(step, Step::Scan) {
             let image = window.get_qr().to_rgb8().unwrap();
             let pixels: Vec<_> = image.as_slice().iter().map(|pixel| pixel.r).collect();
@@ -296,7 +297,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
 }
 
 fn verify_naming(
-    window: &PairingWindow,
+    window: &ReceiverWindow,
     store: &Path,
     duplicate: bool,
     final_name: &str,
@@ -358,7 +359,7 @@ fn verify_naming(
         assert_eq!(window.get_name_error(), "");
         window.set_sender_name(format!("　{final_name}\t").into());
         window.invoke_finish_naming();
-        assert!(!window.window().is_visible());
+        assert_eq!(window.get_page(), ReceiverPage::Devices);
         assert_eq!(saved_name(store), final_name);
     }
 }

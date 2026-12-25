@@ -211,7 +211,13 @@ fn startup_resumes_an_issued_replacement_with_unusable_old_credentials() {
     ).unwrap();
     let server = thread::spawn(move || {
         let verify = std::panic::catch_unwind(|| {
-            let mut socket = accept_delivery(accept(&acceptor(), &listener));
+            let tls = acceptor();
+            let mut socket = accept_delivery(accept(&tls, &listener));
+            write_response(
+                &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
+                "200 OK",
+                &json!({"items":[{"pairingId":"new-pairing", "senderId":"new-sender"}]}),
+            );
             socket.send(Message::Ping(vec![13].into())).unwrap();
             assert_eq!(socket.read().unwrap(), Message::Pong(vec![13].into()));
             let active: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -369,6 +375,12 @@ async fn exercise() {
     advance.send(()).unwrap();
     wait_for(|| sms_windows().len() == 2, "both synthetic SMS popups").await;
     let before = sms_windows();
+    main.invoke_open_settings();
+    assert!(ui::settings_visible());
+    assert_eq!(sms_windows(), before);
+    main.invoke_settings_back();
+    assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
+    assert_eq!(sms_windows(), before);
     let bottom = before
         .iter()
         .map(|&handle| window_bounds(handle).bottom)
@@ -433,7 +445,11 @@ async fn exercise() {
     evidence(add.window(), "revocation-before");
     advance.send(()).unwrap();
     wait_for(
-        || main.get_receiver_revoked() && main.window().is_visible(),
+        || {
+            main.get_receiver_revoked()
+                && main.get_page() == windows_app::ReceiverPage::Devices
+                && main.window().is_visible()
+        },
         "revocation closes Add a device and shows the reason on Main",
     )
     .await;

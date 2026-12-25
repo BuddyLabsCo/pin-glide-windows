@@ -17,16 +17,20 @@ pub(super) fn retire_unavailable() {
         (unavailable || removed).then(|| pairing.take()).flatten()
     });
     if let Some(view) = view {
-        let visible = view.window.window().is_visible();
+        let visible = super::super::page_visible(&view.window, crate::ReceiverPage::Pairing);
         let receiver = view.receiver();
-        let _ = view.window.hide();
         if !view.window.get_adding_device() {
             super::super::replace_registered(Some(view.operation));
         } else {
             view.operation.shutdown();
         }
-        if visible && let Some(receiver) = receiver {
-            let _ = super::super::show_registered(&receiver, view.window.get_chinese());
+        if visible
+            && !receiver.is_some_and(|receiver| {
+                super::super::show_registered(&receiver, view.window.get_chinese())
+                    .is_ok_and(|window| window.is_some())
+            })
+        {
+            let _ = view.window.hide();
         }
     }
 }

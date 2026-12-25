@@ -14,7 +14,7 @@ use slint::{
     VecModel, Window, platform::WindowEvent,
 };
 use windows_app::{
-    PairingStage, PairingWindow, service::DeliveryStatus, set_animation_preference_override, ui,
+    PairingStage, ReceiverWindow, service::DeliveryStatus, set_animation_preference_override, ui,
 };
 
 use super::{capture, click, fixture::*, select_backend};
@@ -89,7 +89,7 @@ async fn add_sender(mode: &str) {
     click(main.window(), 200.0, 188.0);
     let window = ui::visible_pairing().unwrap();
     assert!(window.get_adding_device());
-    assert!(!main.window().is_visible());
+    assert_eq!(main.get_page(), windows_app::ReceiverPage::Pairing);
     assert_eq!(window.get_stage(), PairingStage::Preparing);
     assert_eq!(window.get_motion_enabled(), !reduced);
     if reduced {
@@ -124,13 +124,14 @@ async fn add_sender(mode: &str) {
 }
 
 fn reopen_add_sender(
-    window: &PairingWindow,
-    main: &windows_app::MainWindow,
+    window: &ReceiverWindow,
+    main: &windows_app::ReceiverWindow,
     motion: bool,
 ) -> Vec<u8> {
     let code = qr_pixels(window);
     for preference in [!motion, motion] {
         click(window.window(), 40.0, 40.0);
+        assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
         assert!(main.window().is_visible());
         assert!(ui::visible_pairing().is_none());
         set_animation_preference_override(Some(preference));
@@ -143,8 +144,8 @@ fn reopen_add_sender(
 }
 
 async fn finish_add_sender(
-    window: &PairingWindow,
-    main: &windows_app::MainWindow,
+    window: &ReceiverWindow,
+    main: &windows_app::ReceiverWindow,
     code: Vec<u8>,
     scan: mpsc::Sender<Value>,
     advance: mpsc::Sender<()>,
@@ -159,6 +160,7 @@ async fn finish_add_sender(
     }
     if hidden {
         click(window.window(), 40.0, 40.0);
+        assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
         assert!(main.window().is_visible());
     }
     let width = code.len().isqrt();
@@ -186,6 +188,7 @@ async fn finish_add_sender(
         }
         window.set_sender_name("办公室手机".into());
         window.invoke_finish_naming();
+        assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
         assert!(main.window().is_visible());
         assert_eq!(sender_names(main), ["我的设备", "办公室手机"]);
         if reduced {
@@ -194,7 +197,7 @@ async fn finish_add_sender(
     }
 }
 
-fn sender_names(main: &windows_app::MainWindow) -> Vec<slint::SharedString> {
+fn sender_names(main: &windows_app::ReceiverWindow) -> Vec<slint::SharedString> {
     main.get_sender_devices()
         .iter()
         .map(|row| row.name)
@@ -202,7 +205,7 @@ fn sender_names(main: &windows_app::MainWindow) -> Vec<slint::SharedString> {
 }
 
 async fn verify_refresh(
-    window: &PairingWindow,
+    window: &ReceiverWindow,
     advance: &mpsc::Sender<()>,
     path: &Path,
     original: &Value,
@@ -221,13 +224,14 @@ async fn verify_refresh(
     stage(window, PairingStage::Waiting).await;
 }
 
-async fn verify_hidden_name(window: &PairingWindow, main: &windows_app::MainWindow) {
+async fn verify_hidden_name(window: &ReceiverWindow, main: &windows_app::ReceiverWindow) {
     stage(window, PairingStage::Completed).await;
     assert!(ui::visible_pairing().is_none());
     let names = || sender_names(main);
     assert_eq!(names(), ["未命名设备", "未命名设备-2"]);
     main.hide().unwrap();
     ui::open();
+    assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
     assert!(main.window().is_visible());
     assert_eq!(names(), ["未命名设备", "未命名设备-2"]);
 }
@@ -299,7 +303,7 @@ pub(super) fn registration(token: Option<Vec<u8>>, senders: &[(&str, &str)]) -> 
         "active_pairings":active,"provisional_pairing":null})
 }
 
-fn verify_static_loading(window: &PairingWindow) {
+fn verify_static_loading(window: &ReceiverWindow) {
     let frame = window.window().take_snapshot().unwrap();
     update_animations(current_tick() + Duration::from_millis(300));
     let later = window.window().take_snapshot().unwrap();
@@ -311,7 +315,7 @@ fn verify_static_loading(window: &PairingWindow) {
 }
 
 async fn verify_fade(
-    window: &PairingWindow,
+    window: &ReceiverWindow,
     start: i_slint_core::animations::Instant,
     reduced: bool,
 ) {
@@ -386,7 +390,7 @@ fn region(
         .collect()
 }
 
-fn qr_pixels(window: &PairingWindow) -> Vec<u8> {
+fn qr_pixels(window: &ReceiverWindow) -> Vec<u8> {
     window
         .get_qr()
         .to_rgb8()
@@ -397,7 +401,7 @@ fn qr_pixels(window: &PairingWindow) -> Vec<u8> {
         .collect()
 }
 
-async fn stage(window: &PairingWindow, stage: PairingStage) {
+async fn stage(window: &ReceiverWindow, stage: PairingStage) {
     wait_for(
         || window.get_stage() == stage,
         &format!("expected {stage:?}"),
