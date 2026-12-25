@@ -10,20 +10,24 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM},
-    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, MONITOR_DEFAULTTOPRIMARY, SetWindowRgn},
+    Graphics::Gdi::{
+        CreateRoundRectRgn, DeleteObject, GetWindowRgnBox, MONITOR_DEFAULTTOPRIMARY, SetWindowRgn,
+    },
     System::RemoteDesktop::{
         WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
         WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
         WTSSessionInfoEx,
     },
     UI::{
+        HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, STYLESTRUCT,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_DPICHANGED,
-            WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_LAYERED,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
+            WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            WS_OVERLAPPEDWINDOW, WS_POPUP,
         },
     },
 };
@@ -98,6 +102,14 @@ pub(crate) fn round_popup(hwnd: HWND, width: i32, height: i32, scale: f32) -> io
     let diameter = (24.0 * scale).round() as i32;
     // SAFETY: the live popup takes ownership of the region only when SetWindowRgn succeeds.
     unsafe {
+        // SetWindowRgn sends nested position messages and layout can revisit this same size.
+        let mut bounds = RECT::default();
+        if GetWindowRgnBox(hwnd, &raw mut bounds) != 0
+            && bounds.right == width
+            && bounds.bottom == height
+        {
+            return Ok(());
+        }
         let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
         if region.is_null() {
             return Err(io::Error::last_os_error());
@@ -156,6 +168,13 @@ unsafe extern "system" fn popup_window_proc(
                 GWL_STYLE => *style = (*style & !WS_OVERLAPPEDWINDOW) | WS_POPUP,
                 GWL_EXSTYLE => *style |= POPUP_STYLES,
                 _ => {}
+            }
+        } else if message == WM_WINDOWPOSCHANGED {
+            let pos = &*(lparam as *const WINDOWPOS);
+            // Update the clip before WM_SIZE, including for popups about to leave the stack.
+            if pos.flags & SWP_NOSIZE == 0 {
+                let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+                let _ = round_popup(hwnd, pos.cx, pos.cy, scale);
             }
         } else if message == WM_NCDESTROY {
             RemoveWindowSubclass(hwnd, Some(popup_window_proc), id);

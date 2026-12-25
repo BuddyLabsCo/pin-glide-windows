@@ -449,12 +449,14 @@ async fn check_overflowing_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::S
     until(Duration::from_secs(2), || source.closed().is_some()).await;
     assert_eq!(source.closed(), Some(PopupClose::Evicted));
     assert_eq!(popup_count(), 1);
+    super::native::assert_frame(&lower);
     assert_eq!(super::bounds(&upper).top, before.top);
     let final_top = area.edges[3] - area.margin() - super::extent(before)[1];
     let distance = final_top - before.top;
     assert!(distance > 0);
     assert_eq!(super::alpha(&upper), 255);
     super::advance(super::SAMPLE_TIME);
+    super::native::assert_frame(&lower);
     assert_eq!(
         super::bounds(&upper).top,
         before.top + (distance as f32 * super::SLIDE_AT_SAMPLE).round() as i32
