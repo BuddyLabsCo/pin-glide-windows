@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 mod peer;
 #[path = "support/storage.rs"]
 mod platform;
+#[path = "portable_host/revocation.rs"]
+mod revocation;
 
 use peer::*;
 

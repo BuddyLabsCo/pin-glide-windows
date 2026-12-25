@@ -49,6 +49,7 @@ pub use events::{Command, Event};
 
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
+    add_sender_receiver: Option<String>,
     enrollment: Option<EnrollmentReception>,
     delivery_generation: u64,
     delivery_inbox: Option<Arc<Mutex<Inbox>>>,
@@ -255,6 +256,7 @@ impl Commands {
         if let Some(previous) = state.pairing.replace(cancel.clone()) {
             previous.send_replace(true);
         }
+        state.add_sender_receiver = None;
         state.end_enrollment();
         state.enrollment = enrollment.map(|recovering_receiver| EnrollmentReception {
             recovering_receiver,
@@ -321,6 +323,7 @@ impl Core {
             stopping: watch::channel(false).0,
             state: Mutex::new(State {
                 pairing: None,
+                add_sender_receiver: None,
                 enrollment: None,
                 delivery_generation: 0,
                 delivery_inbox: None,

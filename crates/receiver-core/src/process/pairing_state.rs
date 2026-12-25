@@ -154,6 +154,12 @@ impl PairingAttempt {
         Ok(state)
     }
 
+    pub(crate) fn bind_add_sender(&self, receiver_id: &str) -> Result<(), PairingOutcome> {
+        let mut state = self.current_for(PairingStatus::Preparing)?;
+        state.add_sender_receiver = Some(receiver_id.to_owned());
+        Ok(())
+    }
+
     pub fn discard_cancelled_registration(&self, discard: impl FnOnce()) {
         // A replacement may already be resuming the same persisted operation.
         if let Some(state) = self.observer.current()

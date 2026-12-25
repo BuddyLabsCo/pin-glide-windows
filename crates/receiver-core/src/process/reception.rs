@@ -416,6 +416,7 @@ impl ReceptionOwner {
         let (stop, stopping) = oneshot::channel();
         let (finished, completion) = oneshot::channel();
         let reports = observer.clone();
+        receiver.observer = Some(reports.clone());
         let worker = thread::Builder::new()
             .name("reception".into())
             .spawn(move || {
