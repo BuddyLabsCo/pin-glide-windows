@@ -1,22 +1,23 @@
 use std::{cell::RefCell, rc::Rc};
 
-use i_slint_core::window::WindowInner;
 use receiver_core::{
     ReceiverRegistration, RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
 };
-use slint::winit_030::WinitWindowAccessor;
-use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
+use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel};
 
 use crate::service::{DeliveryStatus, PairingOperation, PairingStart};
 use crate::{ReceiverPage, ReceiverWindow, SenderRowData, platform};
 #[cfg(feature = "test-support")]
 use crate::{service::Service, storage::registration_at};
 
+mod navigation;
 mod pairing;
 mod settings;
 mod sms;
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod test_windows;
+
+use navigation::show_page;
 #[cfg(test)]
 pub(crate) use sms::{popup_count, receive as receive_sms};
 #[cfg(all(test, debug_assertions))]
@@ -111,6 +112,7 @@ pub fn close() {
     }
     close_sms();
     if let Some(window) = HOST.take() {
+        navigation::finish(&window);
         settings::leave(&window);
         let _ = window.hide();
     }
@@ -190,6 +192,9 @@ pub fn update_motion() {
         if let Some(window) = host {
             settings::apply_motion(window);
             let enabled = platform::animations_enabled();
+            if !enabled {
+                navigation::finish(window);
+            }
             if enabled && !window.get_welcome_motion_enabled() {
                 window.invoke_restart_motion();
             }
@@ -429,11 +434,12 @@ fn host_window() -> Result<ReceiverWindow, PlatformError> {
         let window = ReceiverWindow::new()?;
         let weak = window.as_weak();
         window.window().on_close_requested(move || {
-            if let Some(window) = weak.upgrade()
-                && window.get_page() == ReceiverPage::Settings
-            {
-                settings::leave(&window);
-                window.invoke_focus_page();
+            if let Some(window) = weak.upgrade() {
+                navigation::finish(&window);
+                if window.get_page() == ReceiverPage::Settings {
+                    settings::leave(&window);
+                    window.invoke_focus_page();
+                }
             }
             CloseRequestResponse::HideWindow
         });
@@ -467,34 +473,4 @@ fn host_window() -> Result<ReceiverWindow, PlatformError> {
 
 fn page_visible(window: &ReceiverWindow, page: ReceiverPage) -> bool {
     window.get_page() == page && window.window().is_visible()
-}
-
-fn show_page(window: &ReceiverWindow, page: ReceiverPage) -> Result<(), PlatformError> {
-    let previous = window.get_page();
-    if previous != page {
-        let inner = WindowInner::from_pub(window.window());
-        inner.close_all_popups();
-        if previous == ReceiverPage::Settings {
-            settings::leave(window);
-        }
-        window.set_page(page);
-        window.invoke_reset_focus();
-        inner.update_window_properties();
-    }
-    if !window.window().is_visible() {
-        window.show()?;
-    }
-    platform::configure_host_chrome(window.window(), page == ReceiverPage::Devices);
-    focus(window.window());
-    Ok(())
-}
-
-fn focus(window: &Window) {
-    platform::configure_taskbar(window);
-    window.with_winit_window(|native| {
-        if native.is_minimized() == Some(true) {
-            native.set_minimized(false);
-        }
-        native.focus_window();
-    });
 }

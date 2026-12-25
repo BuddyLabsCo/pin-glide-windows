@@ -100,7 +100,7 @@ async fn add_sender(mode: &str) {
     if reduced {
         evidence(window.window(), "add-waiting");
     }
-    let code = reopen_add_sender(&window, &main, !reduced);
+    let code = reopen_add_sender(&window, &main, !reduced).await;
     advance.send(()).unwrap();
     stage(&window, PairingStage::Confirming).await;
     finish_add_sender(&window, &main, code, scan, advance, mode).await;
@@ -123,21 +123,25 @@ async fn add_sender(mode: &str) {
     server.join().unwrap();
 }
 
-fn reopen_add_sender(
+async fn reopen_add_sender(
     window: &ReceiverWindow,
     main: &windows_app::ReceiverWindow,
     motion: bool,
 ) -> Vec<u8> {
+    let settled = || !main.get_hold_size() && main.get_content_opacity() == 1.;
+    wait_for(settled, "Add Sender finishes opening").await;
     let code = qr_pixels(window);
     for preference in [!motion, motion] {
         click(window.window(), 40.0, 40.0);
         assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
         assert!(main.window().is_visible());
         assert!(ui::visible_pairing().is_none());
+        wait_for(settled, "Devices finishes reopening").await;
         set_animation_preference_override(Some(preference));
         click(main.window(), 200.0, 188.0);
         let reopened = ui::visible_pairing().unwrap();
         assert_eq!(reopened.get_motion_enabled(), preference);
+        wait_for(settled, "Add Sender finishes reopening").await;
         assert_eq!(qr_pixels(&reopened), code);
     }
     code

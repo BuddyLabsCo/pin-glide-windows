@@ -10,22 +10,31 @@ export { PopupDurationError } from "settings.slint";
 export { CustomEdit } from "ai_settings.slint";
 
 export enum ReceiverPage { Welcome, Pairing, Devices, Settings }
+export struct ReceiverPageSize { width: length, height: length }
 
 export component ReceiverWindow inherits Window {
     in property <ReceiverPage> page;
     in property <bool> chinese;
 
-    private property <{ width: length, height: length }> target-size: page == ReceiverPage.Settings
-        ? { width: 420px, height: 392px }
-        : page == ReceiverPage.Devices ? { width: 400px, height: 576px }
-        : { width: 440px, height: 560px };
+    in property <bool> hold-size;
+    in property <bool> show-outgoing;
+    in property <ReceiverPage> outgoing-page;
+    in property <bool> outgoing-ai-page;
+    in property <float> content-opacity: 1;
+    private property <ReceiverPage> presented-page: show-outgoing ? outgoing-page : page;
+    public pure function page-size(p: ReceiverPage) -> ReceiverPageSize {
+        return p == ReceiverPage.Settings ? { width: 420px, height: 392px }
+            : p == ReceiverPage.Devices ? { width: 400px, height: 576px }
+            : { width: 440px, height: 560px };
+    }
+    private property <ReceiverPageSize> target-size: page-size(hold-size ? outgoing-page : page);
     min-width: target-size.width;
     max-width: target-size.width;
     min-height: target-size.height;
     max-height: target-size.height;
     title: page == ReceiverPage.Settings ? (chinese ? "鹊信 · 设置" : "Pin Glide · Settings") : (chinese ? "鹊信" : "Pin Glide");
     icon: @image-url("assets/app-icon.png");
-    background: page == ReceiverPage.Welcome || page == ReceiverPage.Pairing ? #fafcfb : #f1f8f5;
+    background: presented-page == ReceiverPage.Welcome || presented-page == ReceiverPage.Pairing ? #fafcfb : #f1f8f5;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
     init => { Palette.color-scheme = ColorScheme.light; }
@@ -122,26 +131,36 @@ export component ReceiverWindow inherits Window {
     public function focus-page() { settings.focus-page(); }
 
     welcome := WelcomePage {
-        visible: root.page == ReceiverPage.Welcome;
+        visible: root.page == ReceiverPage.Welcome || root.presented-page == ReceiverPage.Welcome;
+        opacity: root.presented-page == ReceiverPage.Welcome ? root.content-opacity : 0;
         chinese: root.chinese;
     }
 
     pairing := PairingPage {
-        visible: root.page == ReceiverPage.Pairing;
+        visible: root.page == ReceiverPage.Pairing || root.presented-page == ReceiverPage.Pairing;
+        opacity: root.presented-page == ReceiverPage.Pairing ? root.content-opacity : 0;
         chinese: root.chinese;
         read-name-paste => { root.read-name-paste() }
         insert-name-paste(text) => { root.insert-name-paste(text); }
     }
 
     devices := MainPage {
-        visible: root.page == ReceiverPage.Devices;
+        visible: root.page == ReceiverPage.Devices || root.presented-page == ReceiverPage.Devices;
+        opacity: root.presented-page == ReceiverPage.Devices ? root.content-opacity : 0;
         chinese: root.chinese;
         read-name-paste => { root.read-name-paste() }
         insert-name-paste(text) => { root.insert-name-paste(text); }
     }
 
     settings := SettingsPage {
-        visible: root.page == ReceiverPage.Settings;
+        visible: root.page == ReceiverPage.Settings || root.presented-page == ReceiverPage.Settings;
+        opacity: root.presented-page == ReceiverPage.Settings ? root.content-opacity : 0;
+        presented-ai-page: root.show-outgoing && root.outgoing-page == ReceiverPage.Settings
+            ? root.outgoing-ai-page : self.ai-page;
         chinese: root.chinese;
+    }
+
+    TouchArea {
+        enabled: root.hold-size;
     }
 }
