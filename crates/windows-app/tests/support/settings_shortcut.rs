@@ -4,20 +4,19 @@ use super::{
 };
 use std::{fs, os::windows::fs::OpenOptionsExt};
 use windows_sys::Win32::{
-    Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND, POINT},
-    Graphics::Gdi::ClientToScreen,
+    Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{
-            GetKeyNameTextW, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, RegisterHotKey,
-            UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_NEXT, VK_PACKET, VK_RETURN,
+            GetKeyNameTextW, MOD_ALT, MOD_CONTROL, RegisterHotKey, UnregisterHotKey, VK_CONTROL,
+            VK_ESCAPE, VK_F11, VK_MENU, VK_NEXT, VK_PACKET, VK_RETURN,
         },
-        WindowsAndMessaging::{GetCursorPos, SetCursorPos},
     },
 };
 
 const LABEL: &str = "复制验证码快捷键";
-const HINT: &str = "按下快捷键组合，Enter 应用，Esc 取消。";
+const HINT: &str = "请依次输入单个按键，按Enter提交，按Esc取消。";
+const CONFIRMATION: &str = "这是 Windows 常用快捷键，按 Enter 确定。";
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop"]
@@ -42,58 +41,66 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
         super::key(settings, VK_RETURN);
         assert_label(settings, LABEL);
     }
-    let value = || main_capture::edit_value(settings as usize, LABEL, None);
-    assert_eq!(value(), "未设置");
+    assert_label(settings, "未设置");
     capture_client(settings, 420, 392, "settings-shortcut-default");
+    begin(settings);
+    send_keys(settings, &[VK_CONTROL, b'C'.into()]);
+    assert_label(settings, "Ctrl + C，按Enter提交，按Esc取消。");
+    send_keys(settings, &[VK_RETURN]);
+    assert_label(settings, CONFIRMATION);
+    assert!(read_settings(&path).get("shortcut").is_none());
+    send_keys(settings, &[VK_ESCAPE]);
+    assert_label(settings, "未设置");
+    assert!(read_settings(&path).get("shortcut").is_none());
+    begin(settings);
+    send_keys(settings, &[VK_CONTROL]);
+    assert_label(settings, "Ctrl，请继续输入");
+    send_keys(settings, &[b'K'.into()]);
+    assert_label(settings, "Ctrl + K，按Enter提交，按Esc取消。");
+    send_keys(settings, &[b'D'.into()]);
+    assert_label(settings, "Ctrl + K + D，按Enter提交，按Esc取消。");
+    send_keys(settings, &[VK_RETURN]);
+    assert_label(settings, "全局快捷键只能包含一个普通键。请重新录入。");
+    assert!(read_settings(&path).get("shortcut").is_none());
     let occupied = Occupied::new(MOD_CONTROL | MOD_ALT, b'Q'.into());
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into()]);
-    send_keys(settings, &[VK_RETURN]);
+    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into(), VK_RETURN]);
     assert_label(settings, "此快捷键已被占用。");
-    assert_eq!(value(), "未设置");
+    assert_label(settings, "未设置");
     assert!(read_settings(&path).get("shortcut").is_none());
     capture_client(settings, 420, 392, "settings-shortcut-first-conflict");
     drop(occupied);
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_MENU, b'V'.into()]);
+    send_keys(settings, &[VK_CONTROL, VK_MENU, b'V'.into(), VK_RETURN]);
+    assert_label(settings, CONFIRMATION);
+    assert!(read_settings(&path).get("shortcut").is_none());
     send_keys(settings, &[VK_RETURN]);
     wait_for(
-        || value() == "Ctrl + Alt + V",
-        "effective shortcut must be displayed",
+        || read_settings(&path)["shortcut"]["key"] == b'V',
+        "Enter must save the confirmed Windows shortcut",
     );
+    assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(read_settings(&path)["shortcut"]["key"], b'V');
     let saved = fs::read(&path).unwrap();
     capture_client(settings, 420, 392, "settings-shortcut-assigned");
-    assert_hover_above_feedback(settings, "settings-shortcut-assigned-hover");
     click(settings, 170, 35);
     begin(settings);
     capture_client(settings, 420, 392, "settings-shortcut-capture");
-    repeat_command_after_releasing_ctrl(settings, VK_ESCAPE);
-    send_keys(settings, &[VK_ESCAPE]);
-    wait_for(
-        || value() == "Ctrl + Alt + V",
-        "Escape must restore the displayed shortcut",
-    );
-    begin(settings);
     send_keys(settings, &[b'Q'.into()]);
-    send_keys(settings, &[VK_RETURN]);
-    assert_label(settings, "请输入完整且受支持的快捷键组合。");
-    capture_client(settings, 420, 392, "settings-shortcut-invalid");
-    assert_eq!(value(), "Ctrl + Alt + V");
+    assert_label(settings, "Q，请继续输入");
+    send_keys(settings, &[VK_ESCAPE]);
+    assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(fs::read(&path).unwrap(), saved);
-    assert_hover_above_feedback(settings, "settings-shortcut-invalid-hover");
 
     // SAFETY: reserve a test chord on the current thread to simulate another app owning it.
     let occupied = Occupied::new(MOD_CONTROL | MOD_ALT, b'Q'.into());
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into()]);
-    send_keys(settings, &[VK_RETURN]);
+    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into(), VK_RETURN]);
     assert_label(settings, "此快捷键已被占用，原有快捷键保持不变。");
     drop(occupied);
     capture_client(settings, 420, 392, "settings-shortcut-conflict");
-    assert_eq!(value(), "Ctrl + Alt + V");
+    assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(fs::read(&path).unwrap(), saved);
-    assert_hover_above_feedback(settings, "settings-shortcut-conflict-hover");
 
     let locked = fs::OpenOptions::new()
         .read(true)
@@ -101,62 +108,44 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
         .open(&path)
         .unwrap();
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into()]);
-    send_keys(settings, &[VK_RETURN]);
+    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into(), VK_RETURN]);
     assert_label(settings, "无法保存快捷键，请重试。");
     capture_client(settings, 420, 392, "settings-shortcut-save-failed");
-    assert_eq!(value(), "Ctrl + Alt + V");
+    assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(fs::read(&path).unwrap(), saved);
     assert!(
         !Occupied::available(MOD_CONTROL | MOD_ALT, b'V'.into()),
         "the old OS registration must survive a failed save"
     );
-    assert_hover_above_feedback(settings, "settings-shortcut-save-failed-hover");
     drop(Occupied::new(MOD_CONTROL | MOD_ALT, b'Q'.into()));
     drop(locked);
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into()]);
-    send_keys(settings, &[VK_RETURN]);
-    wait_for(
-        || value() == "Ctrl + Alt + Q",
-        "retry must replace the effective shortcut",
-    );
+    send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into(), VK_RETURN]);
+    assert_label(settings, "Ctrl + Alt + Q");
     assert_eq!(read_settings(&path)["shortcut"]["key"], b'Q');
     drop(Occupied::new(MOD_CONTROL | MOD_ALT, b'V'.into()));
 
     drop(child);
     let restarted = AppProcess(fixture.command().spawn().unwrap());
     let settings = open_settings(&restarted, false);
-    assert_eq!(
-        main_capture::edit_value(settings as usize, LABEL, None),
-        "Ctrl + Alt + Q"
-    );
+    assert_label(settings, "Ctrl + Alt + Q");
     begin(settings);
-    repeat_command_after_releasing_ctrl(settings, VK_RETURN);
-    send_keys(settings, &[VK_RETURN]);
+    send_keys(settings, &[VK_CONTROL, VK_F11, VK_RETURN]);
     wait_for(
-        || read_settings(&path)["shortcut"]["key"] == VK_RETURN,
-        "a fresh Enter press must apply the captured Ctrl + Enter",
+        || read_settings(&path)["shortcut"]["key"] == VK_F11,
+        "Enter must save the preceding keys",
     );
     assert_eq!(read_settings(&path)["shortcut"]["modifiers"], MOD_CONTROL);
     begin(settings);
-    send_keys(settings, &[VK_CONTROL, VK_NEXT]);
-    send_keys(settings, &[VK_RETURN]);
-    let value = || main_capture::edit_value(settings as usize, LABEL, None);
+    send_keys(settings, &[VK_CONTROL, VK_NEXT, VK_RETURN]);
     let expected = format!("Ctrl + {}", page_down_name());
-    wait_for(
-        || value() == expected,
-        "the exact Windows key name must be shown",
-    );
+    assert_label(settings, &expected);
     let saved = read_settings(&path);
     assert_eq!(saved["shortcut"]["key"], VK_NEXT);
     assert_eq!(saved["shortcut"]["modifiers"], MOD_CONTROL);
     assert!(!Occupied::available(MOD_CONTROL, VK_NEXT.into()));
     click(settings, 354, 210);
-    wait_for(
-        || value() == "未设置",
-        "Clear must remove the effective shortcut",
-    );
+    assert_label(settings, "未设置");
     assert!(read_settings(&path).get("shortcut").is_none());
     drop(Occupied::new(MOD_CONTROL, VK_NEXT.into()));
 }
@@ -184,10 +173,7 @@ fn unavailable_saved_shortcut_can_be_cleared() {
 
     let child = AppProcess(fixture.command().spawn().unwrap());
     let settings = open_settings(&child, false);
-    assert_eq!(
-        main_capture::edit_value(settings as usize, LABEL, None),
-        "Ctrl + Alt + V"
-    );
+    assert_label(settings, "Ctrl + Alt + V");
     capture_client(settings, 420, 392, "settings-shortcut-restored");
     let locked = fs::OpenOptions::new()
         .read(true)
@@ -208,10 +194,7 @@ fn unavailable_saved_shortcut_can_be_cleared() {
     let feedback = "已保存的快捷键被占用，当前没有生效的快捷键。";
     assert_label(settings, feedback);
     capture_client(settings, 420, 392, "settings-shortcut-restore-conflict");
-    assert_eq!(
-        main_capture::edit_value(settings as usize, LABEL, None),
-        "未设置"
-    );
+    assert_label(settings, "未设置");
     assert_eq!(read_settings(&path), saved);
     click(settings, 354, 210);
     wait_for(
@@ -245,54 +228,9 @@ fn windows_registration_failure_is_shown_when_restoring_a_shortcut() {
     let child = AppProcess(fixture.command().spawn().unwrap());
     let settings = open_settings(&child, false);
     assert_label(settings, "无法在 Windows 中注册快捷键，请重试。");
-    assert_eq!(
-        main_capture::edit_value(settings as usize, LABEL, None),
-        "未设置"
-    );
+    assert_label(settings, "未设置");
     assert_eq!(read_settings(&path), saved);
     capture_client(settings, 420, 392, "settings-shortcut-register-failed");
-}
-
-fn assert_hover_above_feedback(window: HWND, state: &str) {
-    let scale = |logical| logical * window_size::logical_dpi(window) / 96;
-    let pixels =
-        |top| main_capture::capture_rgb(window, (scale(155), scale(top)), (scale(115), scale(24)));
-    let mut original_cursor = POINT::default();
-    // SAFETY: the cursor output is writable.
-    unsafe { assert_ne!(GetCursorPos(&raw mut original_cursor), 0) };
-    let move_pointer = |x, y| {
-        let mut point = POINT {
-            x: scale(x),
-            y: scale(y),
-        };
-        // SAFETY: map the live fixture's coordinates and move the pointer without clicking.
-        unsafe {
-            assert_ne!(ClientToScreen(window, &raw mut point), 0);
-            assert_ne!(SetCursorPos(point.x, point.y), 0);
-        }
-    };
-    move_pointer(140, 210);
-    let above = pixels(168);
-    let feedback = pixels(232);
-    move_pointer(228, 210);
-    assert_label(window, "Ctrl + Alt + V");
-    capture_client(window, 420, 392, state);
-    wait_for(
-        || pixels(168) != above,
-        "the tooltip must appear above the shortcut field",
-    );
-    assert_eq!(
-        pixels(232),
-        feedback,
-        "the tooltip must leave the feedback visible"
-    );
-    move_pointer(140, 210);
-    wait_for(
-        || pixels(168) == above,
-        "the tooltip must dismiss on pointer exit",
-    );
-    // SAFETY: restore the pointer position saved before the fixture hover.
-    unsafe { SetCursorPos(original_cursor.x, original_cursor.y) };
 }
 
 fn open_settings(child: &AppProcess, activate: bool) -> HWND {
@@ -321,24 +259,6 @@ fn page_down_name() -> String {
     };
     assert!(length > 0);
     String::from_utf16(&name[..length as usize]).unwrap()
-}
-
-fn repeat_command_after_releasing_ctrl(settings: HWND, key: u16) {
-    keyboard::send_captured(
-        settings,
-        &[
-            (VK_CONTROL, 0),
-            (key, 0),
-            (VK_CONTROL, KEYEVENTF_KEYUP),
-            (key, 0),
-            (key, KEYEVENTF_KEYUP),
-        ],
-    );
-    assert_eq!(
-        main_capture::edit_value(settings as usize, LABEL, None),
-        "等待输入…",
-        "a repeated command key must keep capture active",
-    );
 }
 
 struct Occupied;
@@ -378,5 +298,7 @@ fn begin(settings: HWND) {
 }
 
 fn send_keys(settings: HWND, keys: &[u16]) {
-    keyboard::press_captured(settings, keys);
+    for &key in keys {
+        keyboard::press(settings, &[key]);
+    }
 }

@@ -337,7 +337,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_HOTKEY => {
-            if shortcut::triggered(wparam, lparam) {
+            if shortcut::triggered(wparam, lparam) && !shortcut::recording_in_foreground() {
                 let _outcome = super::clipboard::copy_latest_otp(window);
                 #[cfg(debug_assertions)]
                 if let Some(directory) = crate::test_environment::directory() {
@@ -349,8 +349,8 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        shortcut::CAPTURE_FINISHED => {
-            crate::ui::finish_shortcut_capture(wparam != 0);
+        shortcut::CAPTURE_UPDATED => {
+            crate::ui::update_shortcut_capture();
             0
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {

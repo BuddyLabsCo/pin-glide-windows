@@ -15,7 +15,7 @@ use crate::{
     ReceiverWindow,
     platform::{
         self,
-        shortcut::{self, ShortcutError},
+        shortcut::{self, CaptureUpdate, ShortcutError},
     },
     storage::settings::Shortcut,
 };
@@ -56,6 +56,7 @@ pub(super) fn connect(window: &ReceiverWindow) {
     window.window().on_winit_window_event(move |_, event| {
         if matches!(event, WindowEvent::Focused(false))
             && let Some(window) = weak.upgrade()
+            && window.get_capturing_shortcut()
         {
             cancel(&window);
         }
@@ -79,13 +80,13 @@ fn start(window: &ReceiverWindow) -> Result<(), ShortcutError> {
 
 pub(super) fn cancel(window: &ReceiverWindow) {
     if window.get_capturing_shortcut() {
-        shortcut::finish_capture();
+        shortcut::cancel_capture();
         window.set_capturing_shortcut(false);
         render(window);
     }
 }
 
-pub(crate) fn finish_shortcut_capture(apply: bool) {
+pub(crate) fn update_shortcut_capture() {
     HOST.with_borrow(|window| {
         let Some(window) = window
             .as_ref()
@@ -93,17 +94,25 @@ pub(crate) fn finish_shortcut_capture(apply: bool) {
         else {
             return;
         };
-        let draft = shortcut::finish_capture();
+        let result = match shortcut::capture_update() {
+            Some(CaptureUpdate::Draft | CaptureUpdate::Confirm(_)) => return render(window),
+            Some(CaptureUpdate::Submit(chord)) => match shortcut::confirm_if_common(chord) {
+                Ok(true) => return render(window),
+                Ok(false) => Ok(Some(chord)),
+                Err(error) => Err(error),
+            },
+            Some(CaptureUpdate::Finish(result)) => result,
+            None => return,
+        };
+        shortcut::cancel_capture();
         window.set_capturing_shortcut(false);
-        if apply {
-            if let Some(draft) = draft {
-                save(window, Some(draft));
-            } else {
-                ERROR.set(Some(ShortcutError::Invalid));
+        match result {
+            Ok(Some(chord)) => save(window, Some(chord)),
+            Ok(None) => render(window),
+            Err(error) => {
+                ERROR.set(Some(error));
                 render(window);
             }
-        } else {
-            render(window);
         }
     });
 }
@@ -130,7 +139,26 @@ fn save(window: &ReceiverWindow, chord: Option<Shortcut>) {
 
 pub(super) fn render(window: &ReceiverWindow) {
     let effective = shortcut::effective();
-    window.set_shortcut(effective.map_or_else(String::new, Shortcut::label).into());
+    let pending = match shortcut::capture_update() {
+        Some(CaptureUpdate::Confirm(chord)) => Some(chord),
+        _ => None,
+    };
+    let displayed = if let Some(chord) = pending {
+        chord.label()
+    } else if window.get_capturing_shortcut() {
+        let (keys, ready) = shortcut::capture_draft().unwrap_or_default();
+        match (keys.is_empty(), ready, window.get_chinese()) {
+            (true, _, true) => "请依次输入单个按键，按Enter提交，按Esc取消。".into(),
+            (true, _, false) => "Press one key at a time. Enter to submit, Esc to cancel.".into(),
+            (false, true, true) => format!("{keys}，按Enter提交，按Esc取消。"),
+            (false, true, false) => format!("{keys}. Enter to submit, Esc to cancel."),
+            (false, false, true) => format!("{keys}，请继续输入"),
+            (false, false, false) => format!("{keys}. Enter another key."),
+        }
+    } else {
+        effective.map_or_else(String::new, Shortcut::label)
+    };
+    window.set_shortcut(displayed.into());
     window.set_can_clear_shortcut(
         effective.is_some()
             || PREFERENCES.with_borrow(|preferences| {
@@ -141,8 +169,18 @@ pub(super) fn render(window: &ReceiverWindow) {
     );
     window.set_shortcut_error(
         match (ERROR.get(), window.get_chinese()) {
+            (_, true) if pending.is_some() => "这是 Windows 常用快捷键，按 Enter 确定。",
+            (_, false) if pending.is_some() => {
+                "This is a common Windows shortcut. Press Enter to confirm."
+            }
             (Some(ShortcutError::Invalid), true) => "请输入完整且受支持的快捷键组合。",
             (Some(ShortcutError::Invalid), false) => "Enter a complete, supported shortcut.",
+            (Some(ShortcutError::MultipleKeys), true) => {
+                "全局快捷键只能包含一个普通键。请重新录入。"
+            }
+            (Some(ShortcutError::MultipleKeys), false) => {
+                "A global shortcut can contain only one non-modifier key. Try another combination."
+            }
             (Some(ShortcutError::Conflict), true) if effective.is_some() => {
                 "此快捷键已被占用，原有快捷键保持不变。"
             }

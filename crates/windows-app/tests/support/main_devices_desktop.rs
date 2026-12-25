@@ -209,7 +209,7 @@ fn check_rows(main: &ReceiverWindow, state: &str, count: usize, first_healthy: u
             });
             with_modifier(window, Key::Control, || send_key(window, "v"));
         }
-        click(window, 330.0, 388.0 + offset);
+        click(window, 330.0, 403.0 + offset);
         evidence(window, &format!("main-{state}-edit-error-{scenario}"));
         let row = main.get_sender_devices().row_data(first_healthy).unwrap();
         assert_eq!(row.name, NAMES[first_healthy]);
@@ -219,7 +219,7 @@ fn check_rows(main: &ReceiverWindow, state: &str, count: usize, first_healthy: u
         }
         send_key(window, "可");
         assert!(!shows_error(window, offset), "editing clears the error");
-        click(window, 268.0, 388.0 + offset);
+        click(window, 268.0, 403.0 + offset);
     }
 }
 
@@ -243,11 +243,11 @@ fn save_rename(main: &ReceiverWindow, path: &Path) {
         .share_mode(1)
         .open(path)
         .unwrap();
-    click(window, 330.0, 388.0);
+    click(window, 330.0, 403.0);
     assert_editor(window, RENAMED, "无法保存设备名称，请重试。");
     assert_eq!(current_name(), NAMES[0]);
     drop(locked);
-    click(window, 330.0, 412.0);
+    click(window, 330.0, 427.0);
     assert_eq!(current_name(), RENAMED);
     evidence(window, "main-two-phones-name-saved");
     let saved: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
@@ -379,15 +379,14 @@ fn delete_with_keyboard(window: &Window) {
     window.dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(200.0, 292.0),
     });
-    let hovered = window_pixel(window, 200.0, 311.0);
+    let header_fill = window_pixel(window, 200.0, 311.0);
+    let hovered_arrow_red = window_pixel(window, 340.0, 282.0).r;
     window.dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(332.0, 336.0),
     });
     assert_focused_header(window, "收起 我的设备", "true");
-    assert!(
-        window_pixel(window, 200.0, 311.0).r > hovered.r,
-        "expanded header retains its hover tint"
-    );
+    assert_eq!(window_pixel(window, 200.0, 311.0), header_fill);
+    assert!(window_pixel(window, 340.0, 282.0).r > hovered_arrow_red);
     window.dispatch_event(WindowEvent::PointerExited);
     evidence(window, "main-one-key-delete-expanded");
     send_key(window, Key::Tab);
@@ -478,7 +477,7 @@ fn shows_error(window: &Window, offset: f32) -> bool {
     let pixels = window.take_snapshot().unwrap();
     let scale = pixels.width() as f32 / 400.0;
     let left = (40.0 * scale).round() as usize;
-    let top = ((372.0 + offset) * scale).round() as usize;
+    let top = ((387.0 + offset) * scale).round() as usize;
     let width = pixels.width() as usize;
     (top..top + (20.0 * scale).round() as usize).any(|row| {
         pixels.as_slice()[row * width + left..row * width + left + (280.0 * scale) as usize]

@@ -16,7 +16,7 @@ mod ai;
 mod shortcut;
 #[cfg(test)]
 mod tests;
-pub(crate) use shortcut::{finish_shortcut_capture, restore_shortcut};
+pub(crate) use shortcut::{restore_shortcut, update_shortcut_capture};
 
 thread_local! {
     static PREFERENCES: RefCell<Option<Preferences>> = const { RefCell::new(None) };

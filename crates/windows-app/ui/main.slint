@@ -14,8 +14,9 @@ export component MainPage inherits Rectangle {
     private property <string> editor-error;
     private property <bool> focus-first-row;
     private property <bool> focus-by-pointer;
+    private property <length> name-editor-inset: 15px;
     private property <length> editor-height: root.editor < 0 ? 0px
-        : (root.sender-devices[root.editor].needs-repair ? 44px : 100px)
+        : (root.sender-devices[root.editor].needs-repair ? 44px : 100px + root.name-editor-inset)
         + (root.editor-error == "" ? 0px : 24px);
     callback open-pairing();
     callback open-settings();
@@ -297,6 +298,7 @@ export component MainPage inherits Rectangle {
                             focus-requested: index == 0 && root.focus-first-row;
                             focus-by-pointer: root.focus-by-pointer;
                             editor-height: self.expanded ? root.editor-height : 0px;
+                            name-editor-inset: root.name-editor-inset;
                             error <=> root.editor-error;
                             toggle => {
                                 if self.expanded {

@@ -48,13 +48,13 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     }
     settings.show().unwrap();
     let pixel = |frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
-        let point = LogicalPosition::new(25., 330.).to_physical(window.scale_factor());
+        let point = LogicalPosition::new(25., 350.).to_physical(window.scale_factor());
         let pixel = frame.as_slice()[(point.y as u32 * frame.width() + point.x as u32) as usize];
         [pixel.r, pixel.g, pixel.b]
     };
     assert_eq!(pixel(&window.take_snapshot().unwrap()), [255, 255, 255]);
     window.dispatch_event(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(200., 330.),
+        position: LogicalPosition::new(200., 350.),
     });
     let hovered = window.take_snapshot().unwrap();
     assert_eq!(pixel(&hovered), [249, 252, 251]);
@@ -71,52 +71,6 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     }
     window.dispatch_event(WindowEvent::PointerExited);
     assert_eq!(pixel(&window.take_snapshot().unwrap()), [255, 255, 255]);
-}
-
-#[test]
-#[ignore = "requires an interactive Windows desktop"]
-fn shortcut_tooltip_shows_the_full_value_and_dismisses_on_pointer_exit() {
-    use i_slint_core::{
-        accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
-    };
-    use slint::{
-        ComponentHandle, LogicalPosition,
-        platform::{WindowEvent, update_timers_and_animations},
-    };
-    use std::{ops::ControlFlow, time::Duration};
-
-    crate::startup_tests::select_test_backend().unwrap();
-    let settings = settings_window();
-    settings.set_chinese(true);
-    let chord = "Ctrl + Alt + Shift + Page Down";
-    settings.set_shortcut(chord.into());
-    settings.show().unwrap();
-    let window = settings.window();
-    let root = ItemRc::new_root(WindowInner::from_pub(window).try_component().unwrap());
-    let tooltip = || {
-        root.visit_descendants(|item| {
-            if item
-                .accessible_string_property(AccessibleStringProperty::Label)
-                .as_deref()
-                == Some(chord)
-            {
-                ControlFlow::Break(item.clone())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-    };
-    assert!(tooltip().is_none());
-    update_timers_and_animations();
-    window.dispatch_event(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(228., 210.),
-    });
-    std::thread::sleep(Duration::from_millis(750));
-    update_timers_and_animations();
-
-    assert!(tooltip().is_some());
-    window.dispatch_event(WindowEvent::PointerExited);
-    assert!(tooltip().is_none());
 }
 
 #[test]
@@ -140,9 +94,7 @@ fn settings_keyboard_navigation_skips_the_page_focus_target() {
         (Key::Tab, "Back to Main"),
         (Key::Tab, "Interface language"),
         (Key::Tab, "Launch at login"),
-        (Key::Tab, "Copy code shortcut"),
         (Key::Tab, "Change copy code shortcut"),
-        (Key::Backtab, "Copy code shortcut"),
         (Key::Backtab, "Launch at login"),
         (Key::Backtab, "Interface language"),
         (Key::Backtab, "Back to Main"),

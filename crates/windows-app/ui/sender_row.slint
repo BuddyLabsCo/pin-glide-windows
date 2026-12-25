@@ -71,6 +71,7 @@ export component SenderRow inherits Rectangle {
     in property <bool> focus-requested;
     in property <bool> focus-by-pointer;
     in property <length> editor-height;
+    in property <length> name-editor-inset;
     in-out property <string> error;
     private property <bool> invalid-paste;
     private property <string> draft;
@@ -136,7 +137,7 @@ export component SenderRow inherits Rectangle {
         width: parent.width - 2px;
         height: 48px;
         border-radius: 9px;
-        background: press.has-hover ? #006b6012 : transparent;
+        background: press.has-hover && !root.expanded ? #006b6012 : transparent;
         border-width: keys.has-focus && !root.pointer-focus ? 2px : 0px;
         border-color: #006b60;
         accessible-role: button;
@@ -191,13 +192,20 @@ export component SenderRow inherits Rectangle {
             Rectangle {
                 width: 32px;
 
+                if root.expanded && press.has-hover: Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: #e5edeb;
+                }
+
                 Path {
                     width: 12px;
                     height: 8px;
                     viewbox-width: 12;
                     viewbox-height: 8;
                     commands: root.expanded ? "M 1 6 L 6 2 L 11 6" : "M 1 2 L 6 6 L 11 2";
-                    stroke: #4c8074;
+                    stroke: root.expanded && press.has-hover ? #175f56 : #4c8074;
                     stroke-width: 1.5px;
                 }
             }
@@ -244,9 +252,17 @@ export component SenderRow inherits Rectangle {
             return reject;
         }
 
+        if !root.device.needs-repair: Rectangle {
+            x: 1px;
+            y: 0px;
+            width: parent.width - 2px;
+            height: 1px;
+            background: #e1e8e5;
+        }
+
         field := SenderNameForm {
             x: 16px;
-            y: 0px;
+            y: root.name-editor-inset;
             width: parent.width - 32px;
             height: root.error == "" ? 52px : 76px;
             visible: !root.device.needs-repair;

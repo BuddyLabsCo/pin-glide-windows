@@ -1,31 +1,34 @@
-use std::{cell::RefCell, io, ptr::null_mut};
+use std::{cell::RefCell, io};
 
 use windows_sys::Win32::{
     Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, LRESULT, WPARAM},
-    System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL,
-            MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyW, RegisterHotKey, UnregisterHotKey,
-            VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F12, VK_F24, VK_INSERT,
-            VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PRIOR, VK_RCONTROL, VK_RETURN,
-            VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+            GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+            MOD_WIN, MapVirtualKeyW, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_DELETE,
+            VK_DOWN, VK_ESCAPE, VK_F1, VK_F12, VK_F24, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+            VK_LWIN, VK_MENU, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
+            VK_SHIFT,
         },
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            CallNextHookEx, GetForegroundWindow, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, PostMessageW,
-            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYUP, WM_SYSKEYUP,
+            GetForegroundWindow, PostMessageW, WM_APP, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR,
+            WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
 
 use crate::storage::settings::Shortcut;
 
-pub(super) const CAPTURE_FINISHED: u32 = WM_APP + 3;
+mod common;
+
+pub(super) const CAPTURE_UPDATED: u32 = WM_APP + 3;
 const MODIFIERS: u32 = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ShortcutError {
     Invalid,
+    MultipleKeys,
     Conflict,
     Register,
     Save,
@@ -121,20 +124,25 @@ impl Drop for Registration {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CaptureUpdate {
+    Draft,
+    Submit(Shortcut),
+    Confirm(Shortcut),
+    Finish(Result<Option<Shortcut>, ShortcutError>),
+}
+
 struct Capture {
     window: HWND,
     tray: HWND,
-    hook: HHOOK,
-    draft: Option<Shortcut>,
-    enter_down: bool,
-    escape_down: bool,
-    finished: bool,
+    keys: Vec<u16>,
+    update: CaptureUpdate,
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        // SAFETY: this object owns the live hook on the current thread.
-        unsafe { UnhookWindowsHookEx(self.hook) };
+        // SAFETY: capture owns this subclass on the window's thread.
+        unsafe { RemoveWindowSubclass(self.window, Some(capture_window_key), 0) };
     }
 }
 
@@ -158,19 +166,22 @@ pub(super) fn replace(
     if effective() == shortcut {
         return save().map_err(|_| ShortcutError::Save);
     }
-    let id = REGISTRATION.with_borrow(|current| {
+    let next = shortcut
+        .map(|chord| Registration::new(owner, next_registration_id(), chord))
+        .transpose()?;
+    save().map_err(|_| ShortcutError::Save)?;
+    drop(REGISTRATION.replace(next));
+    Ok(())
+}
+
+fn next_registration_id() -> i32 {
+    REGISTRATION.with_borrow(|current| {
         if current.as_ref().is_some_and(|entry| entry.id == 1) {
             2
         } else {
             1
         }
-    });
-    let next = shortcut
-        .map(|chord| Registration::new(owner, id, chord))
-        .transpose()?;
-    save().map_err(|_| ShortcutError::Save)?;
-    drop(REGISTRATION.replace(next));
-    Ok(())
+    })
 }
 
 pub(super) fn triggered(id: WPARAM, chord: LPARAM) -> bool {
@@ -184,86 +195,180 @@ pub(super) fn triggered(id: WPARAM, chord: LPARAM) -> bool {
 }
 
 pub(super) fn start_capture(window: HWND, tray: HWND) -> Result<(), ShortcutError> {
-    finish_capture();
-    if tray.is_null() {
-        return Err(ShortcutError::Register);
-    }
-    // SAFETY: the capture callback lives in this module and runs on the tray thread.
-    let hook = unsafe {
-        SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(capture_key),
-            GetModuleHandleW(null_mut()),
-            0,
-        )
-    };
-    if hook.is_null() {
+    cancel_capture();
+    // SAFETY: Settings supplies its live window on the owning thread.
+    if tray.is_null() || unsafe { SetWindowSubclass(window, Some(capture_window_key), 0, 0) } == 0 {
         return Err(ShortcutError::Register);
     }
     CAPTURE.replace(Some(Capture {
         window,
         tray,
-        hook,
-        draft: None,
-        enter_down: is_down(VK_RETURN),
-        escape_down: is_down(VK_ESCAPE),
-        finished: false,
+        keys: Vec::new(),
+        update: CaptureUpdate::Draft,
     }));
     Ok(())
 }
 
-pub(crate) fn finish_capture() -> Option<Shortcut> {
-    CAPTURE.take().and_then(|capture| capture.draft)
+pub(crate) fn cancel_capture() {
+    drop(CAPTURE.take());
+}
+
+pub(crate) fn capture_update() -> Option<CaptureUpdate> {
+    CAPTURE.with_borrow(|capture| capture.as_ref().map(|entry| entry.update))
+}
+
+pub(crate) fn capture_draft() -> Option<(String, bool)> {
+    CAPTURE.with_borrow(|capture| {
+        let draft = capture.as_ref()?;
+        let mut modifiers = 0;
+        let mut has_key = false;
+        let labels: Vec<_> = draft
+            .keys
+            .iter()
+            .map(|&key| {
+                let modifier = modifier_for(key);
+                modifiers |= modifier;
+                has_key |= modifier == 0;
+                match modifier {
+                    MOD_CONTROL => "Ctrl".into(),
+                    MOD_ALT => "Alt".into(),
+                    MOD_SHIFT => "Shift".into(),
+                    MOD_WIN => "Win".into(),
+                    _ => Shortcut {
+                        modifiers: 0,
+                        key: key.into(),
+                    }
+                    .label(),
+                }
+            })
+            .collect();
+        Some((labels.join(" + "), modifiers != 0 && has_key))
+    })
+}
+
+pub(crate) fn confirm_if_common(chord: Shortcut) -> Result<bool, ShortcutError> {
+    if !common::requires_confirmation(chord) {
+        return Ok(false);
+    }
+    let tray = CAPTURE
+        .with_borrow(|capture| capture.as_ref().map(|entry| entry.tray))
+        .ok_or(ShortcutError::Register)?;
+    if effective() != Some(chord) {
+        drop(Registration::new(tray, next_registration_id(), chord)?);
+    }
+    CAPTURE.with_borrow_mut(|capture| {
+        if let Some(entry) = capture.as_mut() {
+            entry.update = CaptureUpdate::Confirm(chord);
+        }
+    });
+    Ok(true)
 }
 
 pub(super) fn close() {
-    finish_capture();
+    cancel_capture();
     drop(REGISTRATION.take());
 }
 
-unsafe extern "system" fn capture_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
-        let window = CAPTURE.with_borrow(|capture| capture.as_ref().map(|entry| entry.window));
-        // SAFETY: HC_ACTION supplies a live keyboard event. Only the active Settings consumes it.
-        unsafe {
-            if window.is_some_and(|window| GetForegroundWindow() == window) {
-                let key = (*(data as *const KBDLLHOOKSTRUCT)).vkCode as u16;
-                if modifier_for(key) == 0 {
-                    let down = !matches!(message as u32, WM_KEYUP | WM_SYSKEYUP);
-                    let finish =
-                        CAPTURE.with_borrow_mut(|capture| capture.as_mut()?.key(key, down));
-                    if let Some((tray, apply)) = finish {
-                        PostMessageW(tray, CAPTURE_FINISHED, usize::from(apply), 0);
-                    }
-                    return 1;
+pub(super) fn recording_in_foreground() -> bool {
+    // SAFETY: this query returns the active window without modifying it.
+    let foreground = unsafe { GetForegroundWindow() };
+    CAPTURE.with_borrow(|capture| {
+        capture
+            .as_ref()
+            .is_some_and(|entry| entry.window == foreground)
+    })
+}
+
+unsafe extern "system" fn capture_window_key(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: the subclass callback is only installed on the Settings host.
+    if unsafe { GetForegroundWindow() == window } {
+        if matches!(message, WM_CHAR | WM_SYSCHAR) {
+            return 0;
+        }
+        if matches!(message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
+            let consumed = CAPTURE.with_borrow_mut(|capture| {
+                let Some(capture) = capture.as_mut() else {
+                    return false;
+                };
+                if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & (1 << 30) == 0 {
+                    capture.key_down(wparam as u16);
                 }
+                true
+            });
+            if consumed {
+                return 0;
             }
         }
     }
-    // SAFETY: forward the original hook arguments to the next handler.
-    unsafe { CallNextHookEx(null_mut(), code, message, data) }
+    // SAFETY: forward unchanged arguments in the current subclass callback.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 impl Capture {
-    fn key(&mut self, key: u16, down: bool) -> Option<(HWND, bool)> {
-        let repeated = match key {
-            VK_RETURN => std::mem::replace(&mut self.enter_down, down),
-            VK_ESCAPE => std::mem::replace(&mut self.escape_down, down),
-            _ => false,
-        };
-        if self.finished || !down || repeated {
-            return None;
+    fn key_down(&mut self, key: u16) {
+        match (self.update, key) {
+            (CaptureUpdate::Draft | CaptureUpdate::Confirm(_), VK_ESCAPE) => {
+                self.notify(CaptureUpdate::Finish(Ok(None)));
+            }
+            (CaptureUpdate::Draft, VK_RETURN) => {
+                let update = match self.chord() {
+                    Ok(chord) => CaptureUpdate::Submit(chord),
+                    Err(error) => CaptureUpdate::Finish(Err(error)),
+                };
+                self.notify(update);
+            }
+            (CaptureUpdate::Confirm(chord), VK_RETURN) => {
+                self.notify(CaptureUpdate::Finish(Ok(Some(chord))));
+            }
+            (CaptureUpdate::Draft, _) => {
+                let modifier = modifier_for(key);
+                if modifier == 0
+                    || !self
+                        .keys
+                        .iter()
+                        .any(|&entered| modifier_for(entered) == modifier)
+                {
+                    self.keys.push(key);
+                    self.notify(CaptureUpdate::Draft);
+                }
+            }
+            _ => {}
         }
-        let held = modifiers();
-        if held == 0 && matches!(key, VK_RETURN | VK_ESCAPE) {
-            self.finished = true;
-            return Some((self.tray, key == VK_RETURN));
+    }
+
+    fn chord(&self) -> Result<Shortcut, ShortcutError> {
+        let mut keys = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|&key| modifier_for(key) == 0);
+        let key = keys.next().ok_or(ShortcutError::Invalid)?;
+        if keys.next().is_some() {
+            return Err(ShortcutError::MultipleKeys);
         }
-        self.draft = Some(Shortcut {
+        let modifiers = self
+            .keys
+            .iter()
+            .fold(0, |mask, &key| mask | modifier_for(key));
+        let chord = Shortcut {
+            modifiers,
             key: key.into(),
-            modifiers: held,
-        });
-        None
+        };
+        chord.valid().then_some(chord).ok_or(ShortcutError::Invalid)
+    }
+
+    fn notify(&mut self, update: CaptureUpdate) {
+        // SAFETY: the tray HWND belongs to this thread and processes the result after this callback.
+        if unsafe { PostMessageW(self.tray, CAPTURE_UPDATED, 0, 0) } != 0 {
+            self.update = update;
+        }
     }
 }
 
@@ -277,106 +382,5 @@ fn modifier_for(key: u16) -> u32 {
     }
 }
 
-fn modifiers() -> u32 {
-    (u32::from(is_down(VK_CONTROL)) * MOD_CONTROL)
-        | (u32::from(is_down(VK_MENU)) * MOD_ALT)
-        | (u32::from(is_down(VK_SHIFT)) * MOD_SHIFT)
-        | (u32::from(is_down(VK_LWIN) || is_down(VK_RWIN)) * MOD_WIN)
-}
-
-fn is_down(key: u16) -> bool {
-    // SAFETY: the key state query takes a scalar and has no side effects.
-    unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use windows_sys::Win32::UI::{
-        Input::KeyboardAndMouse::{VK_F22, VK_F23, VK_NEXT},
-        WindowsAndMessaging::{CreateWindowExW, DestroyWindow},
-    };
-
-    #[test]
-    fn allows_windows_navigation_keys_and_excludes_incomplete_and_reserved_chords() {
-        let page_down = Shortcut {
-            key: VK_NEXT.into(),
-            modifiers: MOD_CONTROL,
-        };
-        assert!(page_down.valid());
-        assert!(page_down.label().starts_with("Ctrl + "));
-        assert!(!page_down.label().ends_with("VK 22"));
-        for invalid in [
-            Shortcut {
-                modifiers: 0,
-                ..page_down
-            },
-            Shortcut {
-                modifiers: MOD_WIN,
-                ..page_down
-            },
-            Shortcut {
-                key: VK_CONTROL.into(),
-                ..page_down
-            },
-            Shortcut {
-                key: VK_F12.into(),
-                ..page_down
-            },
-        ] {
-            assert!(!invalid.valid());
-        }
-    }
-
-    #[test]
-    fn failed_save_keeps_the_previous_windows_registration() {
-        // SAFETY: the built-in class name is terminated and the hidden window is owned by this thread.
-        let owner = unsafe {
-            CreateWindowExW(
-                0,
-                windows_sys::w!("STATIC"),
-                std::ptr::null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                std::ptr::null(),
-            )
-        };
-        assert!(!owner.is_null());
-        let old = Shortcut {
-            modifiers: MOD_CONTROL | MOD_ALT | MOD_SHIFT,
-            key: VK_F23.into(),
-        };
-        let candidate = Shortcut {
-            key: VK_F22.into(),
-            ..old
-        };
-        let outcome = (|| {
-            replace(owner, Some(old), || Ok(()))?;
-            let rejected = replace(owner, Some(candidate), || {
-                Err(io::ErrorKind::PermissionDenied.into())
-            });
-            Ok::<_, ShortcutError>((
-                rejected,
-                Registration::new(owner, 3, old).err(),
-                Registration::new(owner, 3, candidate).is_ok(),
-            ))
-        })();
-        close();
-        // SAFETY: the test created this window on the current thread and has released the chords.
-        unsafe { DestroyWindow(owner) };
-        assert!(matches!(
-            outcome,
-            Ok((
-                Err(ShortcutError::Save),
-                Some(ShortcutError::Conflict),
-                true
-            ))
-        ));
-    }
-}
+mod tests;

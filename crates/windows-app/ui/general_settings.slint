@@ -1,11 +1,10 @@
 import { Button, ComboBox, Switch } from "std-widgets.slint";
-import { ShortcutField } from "shortcut_field.slint";
 import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
 
 component SettingCard inherits Rectangle {
     in property <string> label;
     in property <string> error;
-    in property <string> hint;
+    in property <string> detail;
     in property <string> label-error;
     in property <bool> label-clickable;
     callback label-clicked();
@@ -14,15 +13,19 @@ component SettingCard inherits Rectangle {
     border-width: 1px;
     border-radius: 8px;
     height: content.preferred-height;
+    private property <length> header-height: 52px;
+    private property <length> title-inset: max(0px, (root.header-height - caption.preferred-height) / 2);
+    private property <length> detail-gap: root.title-inset / 2;
+    private property <length> header-trim: root.detail == "" ? 0px : 8.5px;
 
     content := VerticalLayout {
         padding-left: 14px;
         padding-right: 14px;
 
         HorizontalLayout {
-            height: 52px;
+            height: root.header-height - root.header-trim;
             padding-top: 10px;
-            padding-bottom: 10px;
+            padding-bottom: 10px - root.header-trim;
             spacing: 8px;
 
             VerticalLayout {
@@ -62,12 +65,22 @@ component SettingCard inherits Rectangle {
             @children
         }
 
-        if root.error != "" || root.hint != "": VerticalLayout {
-            padding-bottom: 10px;
+        if root.detail != "" || root.error != "": VerticalLayout {
+            padding-top: root.detail == "" ? 6px : 0px;
+            padding-bottom: root.detail == "" ? 6px : root.title-inset;
+            spacing: root.detail-gap;
 
-            Text {
-                text: root.error != "" ? root.error : root.hint;
-                color: root.error != "" ? #903d34 : #65716e;
+            if root.detail != "": Text {
+                text: root.detail;
+                color: #65716e;
+                font-size: 12px;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                color: #903d34;
                 font-size: 12px;
                 wrap: word-wrap;
                 accessible-live-region: polite;
@@ -77,7 +90,6 @@ component SettingCard inherits Rectangle {
 }
 
 export component GeneralSettings inherits VerticalLayout {
-    in property <length> window-width;
     in property <bool> chinese;
     in property <string> language-error;
     in property <string> startup-error;
@@ -134,24 +146,14 @@ export component GeneralSettings inherits VerticalLayout {
     SettingCard {
         label: root.chinese ? "复制验证码快捷键" : "Copy code shortcut";
         error: root.shortcut-error;
-        hint: root.capturing-shortcut
-            ? (root.chinese ? "按下快捷键组合，Enter 应用，Esc 取消。" : "Press the shortcut, Enter to apply, Esc to cancel.")
-            : "";
-
-        ShortcutField {
-            viewport-width: root.window-width;
-            value: root.capturing-shortcut ? (root.chinese ? "等待输入…" : "Waiting for input…")
-                : root.shortcut != "" ? root.shortcut
-                : (root.chinese ? "未设置" : "Unassigned");
-            tooltip: root.capturing-shortcut ? "" : root.shortcut;
-            label: parent.label;
-            description: parent.error != "" ? parent.error : parent.hint;
-        }
+        detail: root.shortcut != "" ? root.shortcut
+            : (root.chinese ? "未设置" : "Unassigned");
 
         Button {
             text: root.chinese ? "修改" : "Change";
             width: root.chinese ? 52px : 64px;
             accessible-label: root.chinese ? "修改复制验证码快捷键" : "Change copy code shortcut";
+            enabled: !root.capturing-shortcut;
             clicked => { root.change-shortcut(); }
         }
 
