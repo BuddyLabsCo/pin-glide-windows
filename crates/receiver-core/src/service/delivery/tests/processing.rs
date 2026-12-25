@@ -206,6 +206,62 @@ async fn verify_delivery_control_identities(recovery_refresh_pending: bool) {
 
 pub(super) struct StateHost<'a>(pub(super) &'a crate::Core);
 
+#[tokio::test]
+async fn revocation_from_retired_delivery_leaves_the_newer_add_sender_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::registration_fixture::store_with(&directory, |_| {});
+    let core = tokio::task::spawn_blocking(move || {
+        crate::Core::start_with_registration(store, true, || {}).unwrap()
+    })
+    .await
+    .unwrap();
+    let retired = Arc::new(core.commands.begin_delivery().unwrap());
+    let inbox = Arc::default();
+    retired.attach_inbox(&inbox);
+    let mut worker = DeliveryWorker::default();
+    let queue = worker.start_authenticated(
+        core.registration(),
+        "receiver",
+        inbox,
+        OriginalTarget::Host(Arc::new(drop)),
+        None,
+        || None,
+    );
+    assert!(queue.observer.set(retired).is_ok());
+    let (client, peer) = tokio::io::duplex(4096);
+    let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut transport = Transport::new(socket, &TestHost, queue);
+    let current = core.commands.begin_delivery().unwrap();
+    current.attach_inbox(&Arc::default());
+    let attempt = crate::process::PairingAttempt {
+        observer: core
+            .commands
+            .begin_pairing(crate::PairingStatus::Preparing)
+            .unwrap(),
+    };
+    attempt.bind_add_sender("receiver").unwrap();
+    peer.send(Message::text(
+        r#"{"type":"device_revoked","version":2,"receiverId":"receiver"}"#,
+    ))
+    .await
+    .unwrap();
+    let loss = timeout(WRITE_LIMIT, transport.run(&mut TestHost))
+        .await
+        .unwrap();
+    assert_eq!(loss.status, DeliveryStatus::Disconnected);
+    assert!(!attempt.cancellation_requested());
+    assert_eq!(
+        core.receiver_registration().snapshot().status,
+        crate::RegistrationStatus::Registered
+    );
+    drop(attempt);
+    worker.finish(async {}).await;
+    tokio::task::spawn_blocking(move || drop(core))
+        .await
+        .unwrap();
+}
+
 #[test]
 fn a_second_removal_and_pong_do_not_wait_for_journal_deletion() {
     use crate::registration::Cleanup;

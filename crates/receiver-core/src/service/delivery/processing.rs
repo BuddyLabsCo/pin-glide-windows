@@ -78,15 +78,16 @@ impl DeliveryQueue {
         if kind == "error" {
             return Ok(false);
         }
+        let registration = self
+            .registration
+            .as_deref()
+            .ok_or(DeliveryStatus::Protocol)?;
         let DeliveryRegistration {
             store,
             receiver_id,
             senders,
             inbox,
-        } = self
-            .registration
-            .as_deref()
-            .ok_or(DeliveryStatus::Protocol)?;
+        } = registration;
         match kind {
             "pairing_removed" => {
                 let event: PairingRemoved =
@@ -128,21 +129,46 @@ impl DeliveryQueue {
             "device_revoked" => {
                 let event: DeviceRevoked =
                     serde_json::from_str(text).map_err(|_| DeliveryStatus::Protocol)?;
-                if event.receiver_id != *receiver_id {
-                    return Err(DeliveryStatus::Protocol);
-                }
-                inbox
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .revoke();
-                self.cancellation.get().unwrap().cancel();
-                store.record_cleanup(Cleanup::Revoked {
-                    receiver_id: event.receiver_id,
-                });
-                Err(DeliveryStatus::Revoked)
+                Err(self.revoke_receiver(registration, event))
             }
             _ => Err(DeliveryStatus::Protocol),
         }
+    }
+
+    fn revoke_receiver(
+        &self,
+        registration: &DeliveryRegistration,
+        event: DeviceRevoked,
+    ) -> DeliveryStatus {
+        let DeliveryRegistration {
+            store,
+            receiver_id,
+            inbox,
+            ..
+        } = registration;
+        if event.receiver_id != *receiver_id {
+            return DeliveryStatus::Protocol;
+        }
+        let cancellation = self.cancellation.get().unwrap();
+        let revoke = || {
+            inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .revoke();
+            cancellation.cancel();
+            store.record_cleanup(Cleanup::Revoked {
+                receiver_id: event.receiver_id,
+            });
+        };
+        if let Some(observer) = self.observer.get() {
+            if !observer.accept_revocation(receiver_id, inbox, revoke) {
+                cancellation.cancel();
+                return DeliveryStatus::Disconnected;
+            }
+        } else {
+            revoke();
+        }
+        DeliveryStatus::Revoked
     }
 }
 

@@ -3,10 +3,45 @@ use std::{io, sync::Arc};
 use qrcode::QrCode;
 use tokio::time::Instant;
 
-use super::{DeliveryObserver, DeliveryStatus, Event, PairingObserver, PairingStatus, State};
+use super::{
+    AddSender, DeliveryObserver, DeliveryStatus, Event, PairingObserver, PairingStatus, State,
+};
 use crate::pairing::{PairingOutcome, SessionState};
 
 impl State {
+    pub(super) fn cancel_pairing(&self) -> bool {
+        if !matches!(self.snapshot.pairing, Some(PairingStatus::Finished(_)))
+            && let Some(cancel) = &self.pairing
+        {
+            cancel.send_replace(true);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn revoke_add_sender(&mut self, receiver_id: &str) {
+        if matches!(&self.add_sender, Some(AddSender::Bound(receiver)) if receiver == receiver_id)
+            && self.cancel_pairing()
+        {
+            self.add_sender = Some(AddSender::Revoked);
+            self.qr = None;
+            self.clear_queued_pairing_progress();
+        }
+    }
+
+    fn clear_queued_pairing_progress(&mut self) {
+        // Preserve queued Delivery transitions while retiring this attempt's progress.
+        for event in &mut self.pending {
+            if let Event::State(snapshot) = event
+                && snapshot
+                    .pairing
+                    .is_some_and(|pairing| !matches!(pairing, PairingStatus::Finished(_)))
+            {
+                snapshot.pairing = None;
+            }
+        }
+    }
+
     pub(super) fn end_enrollment(&mut self) {
         if let Some(enrollment) = self.enrollment.take()
             && enrollment.generation == Some(self.delivery_generation)
@@ -24,11 +59,10 @@ impl PairingObserver {
     }
 
     pub(super) fn cancel_current(&self) {
-        if let Some(state) = self.current()
-            && !matches!(state.snapshot.pairing, Some(PairingStatus::Finished(_)))
-        {
-            self.cancel.send_replace(true);
-        }
+        let Some(state) = self.current() else {
+            return;
+        };
+        state.cancel_pairing();
     }
 
     pub(super) fn refresh_current(&self) {
@@ -89,8 +123,9 @@ impl PairingObserver {
         } else {
             status
         };
-        if canceled || status == PairingStatus::Finished(PairingOutcome::Canceled) {
+        if status == PairingStatus::Finished(PairingOutcome::Canceled) {
             state.end_enrollment();
+            state.clear_queued_pairing_progress();
         } else if matches!(status, PairingStatus::Finished(_)) {
             state.enrollment = None;
         }
@@ -152,6 +187,12 @@ impl PairingAttempt {
             return Err(PairingOutcome::Canceled);
         }
         Ok(state)
+    }
+
+    pub(crate) fn bind_add_sender(&self, receiver_id: &str) -> Result<(), PairingOutcome> {
+        let mut state = self.current_for(PairingStatus::Preparing)?;
+        state.add_sender = Some(AddSender::Bound(receiver_id.to_owned()));
+        Ok(())
     }
 
     pub fn discard_cancelled_registration(&self, discard: impl FnOnce()) {

@@ -85,6 +85,9 @@ impl PairingAttempt {
         notify: impl Fn(PairingObserver),
     ) -> Result<ClaimedPairing, PairingOutcome> {
         let attempt = self;
+        if let PairingTarget::AddSender(credential) = target {
+            attempt.bind_add_sender(credential.receiver_id())?;
+        }
         let cancelled = attempt.cancelled();
         let publish = |status, code| {
             let Some(current) = attempt.observer.publish(status, code) else {

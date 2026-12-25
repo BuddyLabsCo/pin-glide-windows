@@ -49,6 +49,7 @@ pub use events::{Command, Event};
 
 struct State {
     pairing: Option<Arc<watch::Sender<bool>>>,
+    add_sender: Option<AddSender>,
     enrollment: Option<EnrollmentReception>,
     delivery_generation: u64,
     delivery_inbox: Option<Arc<Mutex<Inbox>>>,
@@ -59,6 +60,11 @@ struct State {
     session: session::Session,
     #[cfg(feature = "test-support")]
     popup_closes: HashMap<u64, usize>,
+}
+
+enum AddSender {
+    Bound(String),
+    Revoked,
 }
 
 struct EnrollmentReception {
@@ -83,6 +89,16 @@ impl State {
         let mut snapshot = self.snapshot;
         if let Some((_, deadline)) = &self.qr {
             snapshot.pairing = Some(PairingStatus::countdown(*deadline));
+        }
+        snapshot
+    }
+
+    fn host_snapshot(&self) -> Snapshot {
+        let mut snapshot = self.snapshot();
+        if matches!(self.add_sender, Some(AddSender::Revoked))
+            && !matches!(snapshot.pairing, Some(PairingStatus::Finished(_)))
+        {
+            snapshot.pairing = None;
         }
         snapshot
     }
@@ -153,9 +169,7 @@ impl Commands {
         }
         let event = match command {
             Command::CancelPairing => {
-                if let Some(cancel) = &state.pairing {
-                    cancel.send_replace(true);
-                }
+                state.cancel_pairing();
                 return Ok(());
             }
             Command::SessionLocked => {
@@ -255,6 +269,7 @@ impl Commands {
         if let Some(previous) = state.pairing.replace(cancel.clone()) {
             previous.send_replace(true);
         }
+        state.add_sender = None;
         state.end_enrollment();
         state.enrollment = enrollment.map(|recovering_receiver| EnrollmentReception {
             recovering_receiver,
@@ -321,6 +336,7 @@ impl Core {
             stopping: watch::channel(false).0,
             state: Mutex::new(State {
                 pairing: None,
+                add_sender: None,
                 enrollment: None,
                 delivery_generation: 0,
                 delivery_inbox: None,
@@ -400,7 +416,7 @@ impl Core {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.commands.state.lock().unwrap().snapshot()
+        self.commands.state.lock().unwrap().host_snapshot()
     }
 
     #[cfg(feature = "test-support")]

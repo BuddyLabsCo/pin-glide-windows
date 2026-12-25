@@ -4,9 +4,12 @@ use super::{
     ConnectionLoop, ConnectivityEvents, DeliveryConnection, DeliveryHost, DeliveryWorker,
     OriginalTarget, ReceiverCredential, Service, SubscriptionError,
 };
-use crate::{DeliveryStatus, delivery::Inbox, registration::RegistrationStore};
+use crate::{
+    DeliveryStatus, delivery::Inbox, process::DeliveryObserver, registration::RegistrationStore,
+};
 
 pub struct Reception {
+    pub(crate) observer: Option<Arc<DeliveryObserver>>,
     service: Service,
     credential: ReceiverCredential,
     connections: ConnectionLoop,
@@ -21,6 +24,7 @@ impl Reception {
         test_code: fn() -> Option<&'static str>,
     ) -> Self {
         Self {
+            observer: None,
             service: service.clone(),
             credential,
             connections: ConnectionLoop::new(connectivity),
@@ -58,6 +62,9 @@ impl Reception {
             Some((&self.service, &self.credential)),
             self.test_code,
         );
+        if let Some(observer) = &self.observer {
+            assert!(queue.observer.set(observer.clone()).is_ok());
+        }
         let mut stopping = std::pin::pin!(stopping);
         let receive = async {
             if let Some(socket) = first {

@@ -49,7 +49,7 @@ impl Commands {
     pub(super) fn set_delivery(&self, mut state: MutexGuard<'_, State>, status: DeliveryStatus) {
         if state.snapshot.delivery != status {
             state.snapshot.delivery = status;
-            let snapshot = state.snapshot();
+            let snapshot = state.host_snapshot();
             self.enqueue(state, Event::State(snapshot));
         }
     }
@@ -68,6 +68,27 @@ impl DeliveryObserver {
             state.pending.retain(Event::is_current);
             self.commands.enqueue(state, Event::Refresh);
         }
+    }
+
+    pub(crate) fn accept_revocation(
+        &self,
+        receiver_id: &str,
+        inbox: &Arc<Mutex<Inbox>>,
+        revoke: impl FnOnce(),
+    ) -> bool {
+        let mut state = self.commands.state.lock().unwrap();
+        if state.delivery_generation != self.generation
+            || !state
+                .delivery_inbox
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, inbox))
+        {
+            return false;
+        }
+        // Accept revocation and cancel under the same lock used to promote or replace an attempt.
+        revoke();
+        state.revoke_add_sender(receiver_id);
+        true
     }
 
     pub(super) fn retire_inbox(&self) {
