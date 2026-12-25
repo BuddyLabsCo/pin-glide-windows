@@ -1,15 +1,17 @@
-use std::{path::PathBuf, sync::Arc};
+#[cfg(feature = "test-support")]
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use qrcode::QrCode;
-use receiver_core::{
-    Core, PairingSettings,
-    delivery::{ReceivedSms, Sms},
-    pairing::PairingOutcome,
-};
+use receiver_core::{Core, PairingOutcome, PairingSettings, ReceiverRegistration};
+#[cfg(feature = "test-support")]
 use zeroize::Zeroizing;
 
 use super::{DeliveryStatus, Service, connectivity_source, test_code};
+#[cfg(feature = "test-support")]
 use crate::storage::{RegistrationStore, current_registration, registration_at};
+#[cfg(feature = "test-support")]
+use receiver_core::{ReceivedSms, Sms};
 
 pub use receiver_core::PairingStart;
 
@@ -31,13 +33,16 @@ pub enum PairingProgress {
 
 pub struct PairingOperation {
     operation: Option<receiver_core::PairingOperation>,
+    #[cfg(feature = "test-support")]
     standalone_core: Option<Arc<Core>>,
-    store: Option<RegistrationStore>,
+    #[cfg(feature = "test-support")]
+    scoped: bool,
+    store: Option<ReceiverRegistration>,
     #[cfg(windows)]
     pub(crate) recovering_receiver: bool,
     failure: PairingOutcome,
     #[cfg(windows)]
-    start: PairingStart,
+    retry_start: Option<PairingStart>,
     delivery: DeliveryStatus,
 }
 
@@ -50,6 +55,7 @@ pub(crate) fn pairing_settings(unlocked_epoch: fn() -> Option<u64>) -> PairingSe
 }
 
 impl PairingOperation {
+    #[cfg(feature = "test-support")]
     pub fn start(
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         notify: fn(),
@@ -58,6 +64,7 @@ impl PairingOperation {
         Self::start_receiving(connect, notify, start, drop)
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn start_receiving(
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         notify: fn(),
@@ -73,6 +80,7 @@ impl PairingOperation {
         )
     }
 
+    #[cfg(feature = "test-support")]
     pub fn start_with_registration(
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         notify: fn(),
@@ -82,6 +90,7 @@ impl PairingOperation {
         Self::spawn(connect, notify, Some(registration_at(path)), start, drop)
     }
 
+    #[cfg(feature = "test-support")]
     pub fn start_receiving_with_registration(
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         path: PathBuf,
@@ -97,61 +106,97 @@ impl PairingOperation {
         )
     }
 
+    #[cfg(feature = "test-support")]
     pub fn start_on(
         core: &Arc<Core>,
         unlocked_epoch: fn() -> Option<u64>,
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         start: PairingStart,
     ) -> Self {
-        Self::from_core(
+        let mut adapter = Self::from_core(
             None,
-            Some(core.registration().clone()),
-            start,
+            Some(core.receiver_registration()),
+            Some(start),
             core.start_host_pairing(connect, start, pairing_settings(unlocked_epoch), None)
                 .ok(),
-        )
+        );
+        adapter.scoped = true;
+        adapter
+    }
+
+    #[cfg(windows)]
+    #[cfg(not(feature = "test-support"))]
+    pub(crate) fn failed(start: PairingStart) -> Self {
+        Self::from_core(None, None, Some(start), None)
     }
 
     #[cfg(windows)]
     pub(crate) fn managed(core: &Core, service: Option<Service>, start: PairingStart) -> Self {
-        let operation = if start == PairingStart::ResumePending {
-            core.enrollment_operation()
-        } else {
-            None
-        };
-        let operation = operation.or_else(|| {
-            core.start_pairing(
+        let operation = core
+            .start_pairing(
                 service,
                 start,
                 pairing_settings(crate::platform::popup_epoch),
             )
-            .ok()
-        });
-        Self::from_core(None, Some(core.registration().clone()), start, operation)
+            .ok();
+        let retry_start = operation.is_none().then_some(start);
+        Self::from_core(
+            None,
+            Some(core.receiver_registration()),
+            retry_start,
+            operation,
+        )
     }
 
     #[cfg(windows)]
     pub(crate) fn enrollment_active(&self) -> bool {
-        !matches!(
-            self.start,
-            PairingStart::AddSender | PairingStart::Registered
-        ) && !matches!(
-            self.current(),
-            PairingProgress::Finished(_)
-                | PairingProgress::Completed { .. }
-                | PairingProgress::RecoveryConnected
+        self.operation
+            .as_ref()
+            .is_some_and(receiver_core::PairingOperation::enrollment_active)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn startup(
+        core: &Core,
+        service: Option<Service>,
+    ) -> std::io::Result<(receiver_core::ReceptionStartup, Option<Self>)> {
+        let (startup, operation) =
+            core.start_receiver(service, pairing_settings(crate::platform::popup_epoch))?;
+        let operation = operation.map(|operation| {
+            Self::from_core(
+                None,
+                Some(core.receiver_registration()),
+                None,
+                Some(operation),
+            )
+        });
+        Ok((startup, operation))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn unavailable(&self) -> bool {
+        let (Some(operation), Some(store)) = (&self.operation, &self.store) else {
+            return false;
+        };
+        store.pairing_unavailable(
+            operation.delivery_status(),
+            operation.adding_sender(),
+            &operation.progress(),
         )
     }
 
     #[cfg(windows)]
     pub(crate) fn is_standalone(&self) -> bool {
-        self.standalone_core.is_some()
+        #[cfg(feature = "test-support")]
+        return self.standalone_core.is_some();
+        #[cfg(not(feature = "test-support"))]
+        false
     }
 
     #[cfg(windows)]
     pub(crate) fn refresh(&self, core: &Core, service: Option<Service>) -> Option<Self> {
         let Some(previous) = &self.operation else {
-            return Some(Self::managed(core, service, self.start));
+            return Some(Self::managed(core, service, self.retry_start?));
         };
         let operation = core
             .refresh_pairing(
@@ -159,15 +204,16 @@ impl PairingOperation {
                 service,
                 pairing_settings(crate::platform::popup_epoch),
             )
-            .ok()?;
+            .ok()??;
         Some(Self::from_core(
             None,
             self.store.clone(),
-            self.start,
+            None,
             Some(operation),
         ))
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn spawn(
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         notify: fn(),
@@ -188,6 +234,7 @@ impl PairingOperation {
         )
     }
 
+    #[cfg(feature = "test-support")]
     fn standalone(
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
         notify: fn(),
@@ -212,39 +259,48 @@ impl PairingOperation {
         if operation.is_none() {
             notify();
         }
-        Self::from_core(core, store, start, operation)
+        let registration = core
+            .as_ref()
+            .map(|core| core.receiver_registration())
+            .or_else(|| store.map(ReceiverRegistration::for_test));
+        Self::from_core(core, registration, Some(start), operation)
     }
 
     fn from_core(
-        core: Option<Arc<Core>>,
-        store: Option<RegistrationStore>,
-        start: PairingStart,
+        _core: Option<Arc<Core>>,
+        store: Option<ReceiverRegistration>,
+        retry_start: Option<PairingStart>,
         operation: Option<receiver_core::PairingOperation>,
     ) -> Self {
         let failure = if matches!(
-            start,
-            PairingStart::ResumePending | PairingStart::StartupUnavailable
+            retry_start,
+            Some(PairingStart::ResumePending | PairingStart::StartupUnavailable)
         ) {
             PairingOutcome::EnrollmentUnavailable
         } else {
             PairingOutcome::CreateFailed
         };
-        let delivery = if start == PairingStart::Registered && store.is_none() {
+        #[cfg(feature = "test-support")]
+        let delivery = if retry_start == Some(PairingStart::Registered) && store.is_none() {
             DeliveryStatus::MissingCredential
         } else {
             DeliveryStatus::Unconfigured
         };
+        #[cfg(not(feature = "test-support"))]
+        let delivery = DeliveryStatus::Unconfigured;
         Self {
             #[cfg(windows)]
-            recovering_receiver: operation
-                .as_ref()
-                .map_or(start == PairingStart::RecoverReceiver, |operation| {
-                    operation.recovering_receiver
-                }),
+            recovering_receiver: operation.as_ref().map_or(
+                retry_start == Some(PairingStart::RecoverReceiver),
+                |operation| operation.recovering_receiver,
+            ),
             #[cfg(windows)]
-            start,
+            retry_start,
             operation,
-            standalone_core: core,
+            #[cfg(feature = "test-support")]
+            standalone_core: _core,
+            #[cfg(feature = "test-support")]
+            scoped: false,
             store,
             failure,
             delivery,
@@ -252,14 +308,14 @@ impl PairingOperation {
     }
 
     #[cfg(windows)]
-    pub(crate) fn registration(&self) -> Option<&RegistrationStore> {
+    pub(crate) fn registration(&self) -> Option<&ReceiverRegistration> {
         self.store.as_ref()
     }
 
     #[cfg(windows)]
     pub fn sender_label(&self, pairing_id: &str) -> std::io::Result<Option<String>> {
         match self.registration() {
-            Some(store) => super::delivery::sender_label(store, pairing_id),
+            Some(store) => store.sender_label(pairing_id),
             None => Ok(None),
         }
     }
@@ -297,11 +353,13 @@ impl PairingOperation {
     }
 
     fn drain_standalone_events(&self) {
+        #[cfg(feature = "test-support")]
         if let Some(core) = &self.standalone_core {
             while core.next_event().is_some() {}
         }
     }
 
+    #[cfg(feature = "test-support")]
     pub fn latest_otp(&self) -> Option<Zeroizing<String>> {
         self.operation.as_ref()?.latest_otp()
     }
@@ -314,11 +372,20 @@ impl PairingOperation {
     }
 
     pub fn shutdown(self) {
-        if let Some(operation) = self.operation {
-            operation.shutdown();
+        #[cfg(feature = "test-support")]
+        if let Some(core) = self.standalone_core {
+            core.stop();
+            return;
         }
-        if let Some(store) = &self.store {
-            store.flush_cleanup_on_shutdown();
+        if let Some(operation) = self.operation {
+            #[cfg(feature = "test-support")]
+            if self.scoped {
+                operation.shutdown();
+                return;
+            }
+            if operation.adding_sender() {
+                operation.cancel();
+            }
         }
     }
 }

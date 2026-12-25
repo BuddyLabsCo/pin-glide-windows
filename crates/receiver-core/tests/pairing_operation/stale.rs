@@ -12,7 +12,7 @@ use tempfile::tempdir;
 
 use crate::{
     Core, DeliveryStatus, PairingOperation, PairingProgress, PairingSettings, PairingStart,
-    PairingStatus, pairing::PairingOutcome, pairing_fixture::*,
+    PairingStatus, ReceptionStartup, pairing::PairingOutcome, pairing_fixture::*,
     registration_fixture::fixture_storage, service::Service,
 };
 
@@ -81,6 +81,84 @@ fn superseded_attempt_cannot_promote_its_authenticated_socket() {
 }
 
 #[test]
+fn startup_observing_live_enrollment_keeps_its_handle_after_promotion() {
+    let directory = tempdir().unwrap();
+    let mut core = Core::start(fixture_storage(&directory), true, || {}).unwrap();
+    let (at_upgrade, upgrading) = mpsc::channel();
+    let (promote, promoting) = mpsc::channel();
+    let promoting = std::sync::Mutex::new(promoting);
+    core.before_pairing_promotion_for_test(move || {
+        at_upgrade.send(()).unwrap();
+        promoting
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+    });
+    let (at_admission, admitted) = mpsc::channel();
+    let (return_startup, returning) = mpsc::channel();
+    let returning = std::sync::Mutex::new(returning);
+    core.after_startup_attach = Some(Box::new(move || {
+        at_admission.send(()).unwrap();
+        returning
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+    }));
+    let (listener, service) = listen();
+    let tls = acceptor();
+    let (enrollment, mut socket) = authenticate_fresh(&core, &listener, &tls, &service);
+    upgrading.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    std::thread::scope(|scope| {
+        let startup = scope.spawn(|| {
+            core.start_receiver(Some(service.clone()), settings())
+                .unwrap()
+        });
+        admitted.recv_timeout(Duration::from_secs(5)).unwrap();
+        promote.send(()).unwrap();
+        write_response(
+            &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
+            "200 OK",
+            &json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]}),
+        );
+        wait_for(
+            || core.snapshot().delivery == DeliveryStatus::Ready,
+            "enrollment promoted while startup was returning",
+        );
+        assert!(
+            !core
+                .registration()
+                .path()
+                .with_extension("pending.json")
+                .exists()
+        );
+        let add_sender = core
+            .start_pairing(Some(service.clone()), PairingStart::AddSender, settings())
+            .unwrap();
+
+        return_startup.send(()).unwrap();
+        let (decision, attached) = startup.join().unwrap();
+        assert_eq!(
+            decision,
+            ReceptionStartup::PendingEnrollment {
+                recovering_receiver: false
+            }
+        );
+        assert_eq!(attached.unwrap().progress(), enrollment.progress());
+        assert!(matches!(
+            enrollment.progress(),
+            PairingProgress::Completed { .. }
+        ));
+        assert_eq!(add_sender.progress(), PairingProgress::Preparing);
+        assert_eq!(core.snapshot().pairing, Some(PairingStatus::Preparing));
+    });
+    core.stop();
+    assert_peer_left(&mut socket);
+}
+
+#[test]
 fn retry_after_promotion_launch_failure_starts_registered_reception() {
     let directory = tempdir().unwrap();
     let core = Core::start(fixture_storage(&directory), true, || {}).unwrap();
@@ -102,6 +180,7 @@ fn retry_after_promotion_launch_failure_starts_registered_reception() {
     let retry = core
         .refresh_pairing(&pairing, Some(service), settings())
         .unwrap();
+    assert!(retry.is_none());
     let request = respond_before_delivery(
         &tls,
         &listener,
@@ -109,7 +188,7 @@ fn retry_after_promotion_launch_failure_starts_registered_reception() {
     );
     let mut delivery = accept_delivery(request);
     wait_for(
-        || retry.delivery_status() == DeliveryStatus::Ready,
+        || core.snapshot().delivery == DeliveryStatus::Ready,
         "committed registration resumed reception",
     );
     assert_eq!(fs::read(path).unwrap(), committed);

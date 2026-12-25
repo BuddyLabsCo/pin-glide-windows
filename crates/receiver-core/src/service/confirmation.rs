@@ -21,12 +21,13 @@ use crate::{
 };
 
 pub(crate) enum Confirmation {
-    Added(String),
+    Added(#[cfg(any(test, feature = "test-support"))] String),
     Enrollment(Box<PairingSession>, PairingAttempt),
 }
 
 impl ClaimedPairing {
     /// Confirm the live claim. Complete Add Sender here and return a session only for enrollment.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn confirm(
         self,
         stopping: impl Future + Unpin,
@@ -103,9 +104,12 @@ impl ClaimedPairing {
             PairingOutcome::KeyConfirmed(_) => {
                 if let Some(guard) = &mut pending_add {
                     match self.promote_add_sender(progress) {
-                        Ok(id) => {
+                        Ok(_id) => {
                             guard.disarm();
-                            return Ok(Confirmation::Added(id));
+                            return Ok(Confirmation::Added(
+                                #[cfg(any(test, feature = "test-support"))]
+                                _id,
+                            ));
                         }
                         Err(result) => result,
                     }

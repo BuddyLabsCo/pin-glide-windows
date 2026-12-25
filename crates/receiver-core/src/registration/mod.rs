@@ -24,10 +24,13 @@ mod diagnostics;
 pub use diagnostics::DeliveryRejection;
 pub(crate) use diagnostics::ExtractionFailure;
 mod changes;
+use changes::ReadFailure;
 pub use changes::ReceiverStartup;
 mod cleanup;
+mod host;
 pub use cleanup::Cleanup;
 pub(crate) use cleanup::SnapshotUpdate;
+pub use host::ReceiverRegistration;
 mod credential;
 pub use credential::ReceiverCredential;
 pub(crate) use credential::{CredentialRejection, ModelAuthority};
@@ -84,6 +87,7 @@ pub struct RegistrationSnapshot {
 }
 
 pub struct RegistrationMetadata {
+    #[cfg(any(test, feature = "test-support"))]
     pub has_registration: bool,
     names: BTreeMap<String, String>,
 }
@@ -99,6 +103,8 @@ pub enum RegistrationStatus {
     Unregistered,
     Registered,
     MissingCredential,
+    Malformed,
+    Unavailable,
     Revoked,
 }
 
@@ -210,6 +216,7 @@ impl RegistrationStore {
         self.stage_add_sender(reference, pairing)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn receive(
         &self,
         receiver_id: &str,
@@ -292,6 +299,7 @@ impl RegistrationStore {
     pub fn metadata(&self) -> io::Result<RegistrationMetadata> {
         let stored = self.read()?;
         Ok(RegistrationMetadata {
+            #[cfg(any(test, feature = "test-support"))]
             has_registration: stored.has_registration(),
             names: stored
                 .active_pairings
@@ -325,14 +333,6 @@ impl RegistrationStore {
         Ok(())
     }
 
-    pub fn receiver_revoked(&self) -> bool {
-        self.receiver_authorization_failure() == Some(crate::DeliveryStatus::Revoked)
-    }
-
-    pub fn receiver_authorization_failure(&self) -> Option<crate::DeliveryStatus> {
-        self.read().ok()?.authorization_failure()
-    }
-
     fn update<Value, Error>(
         &self,
         change: impl FnOnce(&mut Registration) -> Result<Value, Error>,
@@ -360,13 +360,13 @@ impl RegistrationStore {
     }
 
     fn read(&self) -> io::Result<Registration> {
-        self.read_committed(Self::read_file)
+        self.read_committed(Self::read_file).map_err(Into::into)
     }
 
     fn read_committed(
         &self,
         read: impl Fn(&Path) -> io::Result<Registration>,
-    ) -> io::Result<Registration> {
+    ) -> Result<Registration, ReadFailure> {
         self.read_with_cleanup(
             || read(&self.path),
             |registration, cleanup| {
@@ -381,12 +381,12 @@ impl RegistrationStore {
         &self,
         read: impl Fn() -> io::Result<Registration>,
         apply: impl FnOnce(&mut Registration, Vec<Cleanup>),
-    ) -> io::Result<Registration> {
+    ) -> Result<Registration, ReadFailure> {
         // Retry if accepting or retiring a journal entry overlapped the file reads.
         loop {
             let before = self.cleanup_revision();
-            let cleanup = self.known_cleanup()?;
-            let mut registration = read()?;
+            let cleanup = self.known_cleanup().map_err(ReadFailure::Cleanup)?;
+            let mut registration = read().map_err(ReadFailure::Record)?;
             if before == self.cleanup_revision() {
                 apply(&mut registration, cleanup);
                 return Ok(registration);

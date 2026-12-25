@@ -4,6 +4,7 @@ use zeroize::Zeroizing;
 
 mod confirmation;
 mod state;
+#[cfg(any(test, feature = "test-support"))]
 pub use confirmation::{ConfirmationError, PairingKey, PendingConfirmation};
 pub use state::{
     EnrollmentAction, EnrollmentEvent, EnrollmentMode, EnrollmentPhase, PairingOutcome,

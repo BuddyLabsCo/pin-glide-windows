@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use receiver_core::service::delivery::ConnectivitySource;
+use receiver_core::ConnectivitySource;
 
 #[cfg(test)]
 mod tests;

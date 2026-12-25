@@ -1,3 +1,5 @@
+#![cfg(feature = "test-support")]
+
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use receiver_core::delivery::{Arrival, Envelope, Inbox, Original, ReceiveError, Sms};

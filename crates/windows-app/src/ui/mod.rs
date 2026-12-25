@@ -1,14 +1,15 @@
 use std::{cell::RefCell, rc::Rc};
 
-use receiver_core::registration::{
-    RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
+use receiver_core::{
+    ReceiverRegistration, RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
 };
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
 
-use crate::service::{DeliveryStatus, PairingOperation, PairingStart, Service};
-use crate::storage::{RegistrationStore, current_registration, registration_at};
+use crate::service::{DeliveryStatus, PairingOperation, PairingStart};
 use crate::{MainWindow, SenderRowData, WelcomeWindow, platform};
+#[cfg(feature = "test-support")]
+use crate::{service::Service, storage::registration_at};
 
 mod pairing;
 mod settings;
@@ -35,7 +36,7 @@ pub use sms::synthetic_popup_windows;
 pub(crate) use sms::{show_original, show_update};
 
 pub(crate) fn start_receiver() -> bool {
-    if pairing::active_enrollment().is_some() {
+    if pairing::has_enrollment_view() {
         return false;
     }
     if REGISTERED.with_borrow(|registered| {
@@ -45,14 +46,9 @@ pub(crate) fn start_receiver() -> bool {
     }) {
         return true;
     }
-    let Some((start, recovering)) =
-        PairingStart::enrollment_startup(crate::application::start_reception())
-    else {
+    let (_, operation) = crate::application::start_receiver();
+    if operation.is_none() {
         return false;
-    };
-    let mut operation = crate::application::start_operation(start);
-    if let Some(operation) = &mut operation {
-        operation.recovering_receiver = recovering;
     }
     replace_registered(operation);
     true
@@ -62,7 +58,7 @@ type StartPairing = Rc<dyn Fn(fn(), PairingStart) -> PairingOperation>;
 
 #[derive(Clone)]
 struct Receiver {
-    store: RegistrationStore,
+    store: ReceiverRegistration,
     start: StartPairing,
 }
 
@@ -71,7 +67,7 @@ fn current_receiver() -> Option<Receiver> {
         .or_else(|| MAIN.with_borrow(|main| Some(main.as_ref()?.1.clone())))
         .or_else(|| {
             Some(Receiver {
-                store: current_registration().ok()?,
+                store: crate::application::current_core()?.receiver_registration(),
                 start: Rc::new(pairing::start_operation),
             })
         })
@@ -135,26 +131,6 @@ pub(crate) fn update_delivery_status() {
     platform::set_delivery_status(status);
 }
 
-fn registration_snapshot(store: &RegistrationStore) -> std::io::Result<RegistrationSnapshot> {
-    let revoked = REGISTERED.with_borrow(|operation| {
-        operation
-            .as_ref()
-            .is_some_and(|op| op.delivery_status() == DeliveryStatus::Revoked)
-    });
-    if revoked
-        || crate::application::current_core().is_some_and(|core| {
-            core.registration().path() == store.path()
-                && core.snapshot().delivery == DeliveryStatus::Revoked
-        })
-    {
-        return Ok(RegistrationSnapshot {
-            status: RegistrationStatus::Revoked,
-            pairings: Vec::new(),
-        });
-    }
-    store.snapshot()
-}
-
 fn notify_progress() {
     let _ = slint::invoke_from_event_loop(refresh_progress);
 }
@@ -172,6 +148,7 @@ fn replace_registered(next: Option<PairingOperation>) {
     }
 }
 
+#[cfg(feature = "test-support")]
 pub fn open_registered(
     chinese: bool,
     path: std::path::PathBuf,
@@ -190,7 +167,7 @@ pub fn open_registered(
     });
     let window = show_registered(
         &Receiver {
-            store,
+            store: ReceiverRegistration::for_test(store),
             start: start.clone(),
         },
         chinese,
@@ -283,11 +260,8 @@ fn registered_window(
     chinese: bool,
 ) -> Result<Option<MainWindow>, PlatformError> {
     let store = &receiver.store;
-    let snapshot = registration_snapshot(store).ok();
-    if snapshot
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.status == RegistrationStatus::Unregistered)
-    {
+    let snapshot = store.snapshot();
+    if snapshot.status == RegistrationStatus::Unregistered {
         return Ok(None);
     }
     let window = MAIN.with_borrow_mut(|main| {
@@ -308,8 +282,13 @@ fn registered_window(
     let pairing_store = store.clone();
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
-        let unavailable = window.get_receiver_credential_missing() || window.get_receiver_revoked();
-        let Some(phase) = pairing::main_action(&pairing_store, unavailable) else {
+        if window.get_registration_unavailable() {
+            if let Err(error) = retry_registration(&window, &pairing_store) {
+                eprintln!("Could not retry Receiver startup: {error}");
+            }
+            return;
+        }
+        let Some(phase) = pairing_store.pairing_action() else {
             return;
         };
         let result = pairing::open_from_main(window.get_chinese(), start.clone(), phase);
@@ -330,19 +309,30 @@ fn registered_window(
             eprintln!("Could not open Settings: {error}");
         }
     });
-    if let Some(snapshot) = snapshot {
-        refresh_main(&window, snapshot);
-    } else if window.get_sender_devices().row_count() == 0
-        && !window.get_receiver_revoked()
-        && !matches!(
-            delivery_status(),
-            DeliveryStatus::RegistrationUnavailable | DeliveryStatus::Ready
-        )
-    {
-        window.set_receiver_credential_missing(true);
-    }
+    refresh_main(&window, snapshot);
     register_sender_actions(&window, store.clone());
     Ok(Some(window))
+}
+
+fn retry_registration(
+    window: &MainWindow,
+    store: &ReceiverRegistration,
+) -> Result<(), PlatformError> {
+    let (startup, operation) = crate::application::start_receiver();
+    if let Some(operation) = operation {
+        replace_registered(Some(operation));
+        pairing::resume_pairing()?;
+        pairing::reopen()?;
+        if pairing::visible_pairing().is_some() {
+            window.hide()?;
+        }
+    } else if startup == receiver_core::ReceptionStartup::Unregistered {
+        show_welcome()?;
+        window.hide()?;
+    } else if startup == receiver_core::ReceptionStartup::Registered {
+        refresh_main(window, store.snapshot());
+    }
+    Ok(())
 }
 
 fn show_main(window: &MainWindow) -> Result<(), PlatformError> {
@@ -356,9 +346,8 @@ fn refresh_visible_main() {
     MAIN.with_borrow(|main| {
         if let Some((window, receiver)) = main
             && window.window().is_visible()
-            && let Ok(snapshot) = registration_snapshot(&receiver.store)
         {
-            refresh_main(window, snapshot);
+            refresh_main(window, receiver.store.snapshot());
         }
     });
 }
@@ -367,6 +356,8 @@ fn refresh_main(window: &MainWindow, snapshot: RegistrationSnapshot) {
     window.set_receiver_revoked(snapshot.status == RegistrationStatus::Revoked);
     window
         .set_receiver_credential_missing(snapshot.status == RegistrationStatus::MissingCredential);
+    window.set_registration_malformed(snapshot.status == RegistrationStatus::Malformed);
+    window.set_registration_unavailable(snapshot.status == RegistrationStatus::Unavailable);
     let devices = if snapshot.status == RegistrationStatus::Registered {
         snapshot.pairings
     } else {
@@ -390,7 +381,7 @@ fn set_sender_devices(window: &MainWindow, devices: Vec<SenderDevice>) {
     }
 }
 
-fn register_sender_actions(window: &MainWindow, store: RegistrationStore) {
+fn register_sender_actions(window: &MainWindow, store: ReceiverRegistration) {
     let weak = window.as_weak();
     window.on_read_name_paste(move || {
         weak.upgrade().map_or_else(Default::default, |window| {

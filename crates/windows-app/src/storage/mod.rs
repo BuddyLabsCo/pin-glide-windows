@@ -1,6 +1,7 @@
 use std::{io, path::PathBuf};
 
 use receiver_core::Storage;
+#[cfg(feature = "test-support")]
 pub(crate) use receiver_core::registration::RegistrationStore;
 
 #[cfg(windows)]
@@ -10,11 +11,13 @@ mod tests;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(feature = "test-support")]
 pub(crate) fn registration_at(path: PathBuf) -> RegistrationStore {
     let directory = path.parent().map(PathBuf::from).unwrap_or_default();
     RegistrationStore::new(path, platform_storage(directory))
 }
 
+#[cfg(feature = "test-support")]
 pub(crate) fn current_registration() -> io::Result<RegistrationStore> {
     #[cfg(windows)]
     {

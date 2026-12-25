@@ -321,6 +321,28 @@ fn rollback_with_locked_registration(restart: bool) {
 
 #[test]
 #[cfg(feature = "test-support")]
+fn cancel_at_promotion_discards_a_fully_confirmed_sender() {
+    let (receiver, paused, release) = pause_add_sender(AddSenderCheckpoint::Promote, "confirmed");
+    let committed = read_registration(&receiver.path);
+    let mut candidate = receiver.claim("confirmed", "new-pairing", "new-sender");
+    candidate.report_receiver();
+    candidate.report_sender();
+    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(candidate.operation.progress(), PairingProgress::Confirming);
+
+    candidate.operation.cancel();
+    release.send(()).unwrap();
+    assert_delete(receiver.request(), "confirmed");
+    candidate.expect(PairingProgress::Finished(PairingOutcome::Canceled));
+    wait_for(
+        || candidate.operation.worker_finished(),
+        "the confirmed attempt retired",
+    );
+    receiver.assert_registration(&committed);
+}
+
+#[test]
+#[cfg(feature = "test-support")]
 fn superseded_local_work_cannot_commit_or_discard_a_newer_candidate() {
     for checkpoint in [AddSenderCheckpoint::Retire, AddSenderCheckpoint::Promote] {
         supersede_at(checkpoint);

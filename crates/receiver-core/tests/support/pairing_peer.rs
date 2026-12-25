@@ -9,7 +9,7 @@ use std::{
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use native_tls::{TlsAcceptor, TlsStream};
-use receiver_core::service::Service;
+use receiver_core::Service;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio_tungstenite::tungstenite::{
@@ -309,12 +309,18 @@ pub fn credential_ready(socket: &mut Socket, stream: &mut Connection, mut claime
 
 pub fn assert_peer_left(socket: &mut Socket) {
     use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
-    assert!(matches!(
-        socket.read(),
-        Ok(Message::Close(_))
-            | Err(Error::ConnectionClosed
-                | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
-    ));
+    let frame = socket.read();
+    let reset = matches!(&frame, Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::ConnectionReset);
+    assert!(
+        reset
+            || matches!(
+                frame,
+                Ok(Message::Close(_))
+                    | Err(Error::ConnectionClosed
+                        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+            ),
+        "expected the peer to disconnect, got {frame:?}"
+    );
 }
 
 pub fn assert_redeem(

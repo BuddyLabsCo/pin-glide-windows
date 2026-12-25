@@ -173,6 +173,7 @@ impl PairingAttempt {
         save().map_err(|_| PairingOutcome::Failed)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn promote<T>(&self, commit: impl FnOnce() -> io::Result<T>) -> Result<T, PairingOutcome> {
         // Cancellation and replacement take the same lock. Release it before waking the host.
         self.promote_with(PairingStatus::Registering, commit, |_| {})

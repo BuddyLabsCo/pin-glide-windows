@@ -96,12 +96,14 @@ pub struct PairingObserver {
 
 pub struct Core {
     _runtime: tokio::runtime::Runtime,
-    registration: RegistrationStore,
+    pub(crate) registration: RegistrationStore,
     reception: reception::ReceptionOwner,
     pairing_workers: Mutex<Vec<pairing_operation::Worker>>,
     pairing_operation: Mutex<Option<PairingOperation>>,
     #[cfg(test)]
     before_startup_status: Option<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    after_startup_attach: Option<Box<dyn Fn() + Send + Sync>>,
     #[cfg(feature = "test-support")]
     fail_pairing_spawn: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -113,6 +115,7 @@ pub struct Core {
 pub struct Commands {
     stopping: watch::Sender<bool>,
     state: Mutex<State>,
+    sender_edits: Mutex<()>,
     wake: Box<dyn Fn() + Send + Sync>,
     pub(crate) settings: Arc<SettingsStore>,
     provider: Mutex<Option<Arc<dyn extraction::ExtractionProvider>>>,
@@ -120,6 +123,22 @@ pub struct Commands {
 }
 
 impl Commands {
+    pub(crate) fn delivery_status(&self) -> DeliveryStatus {
+        self.state.lock().unwrap().snapshot.delivery
+    }
+
+    pub(crate) fn enrollment_active(&self) -> bool {
+        self.state.lock().unwrap().enrollment.is_some()
+    }
+
+    pub(crate) fn lock_sender_edits(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.sender_edits.lock().unwrap();
+        if *self.stopping.borrow() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(guard)
+    }
+
     pub fn popup_undisplayable(&self, order: u64) -> io::Result<()> {
         self.submit(Command::PopupClosed {
             order,
@@ -166,13 +185,16 @@ impl Commands {
                 state.pending.retain(Event::is_current);
                 Event::Refresh
             }
+            #[cfg(any(test, feature = "test-support"))]
             Command::Delivery(delivery) => {
                 self.set_delivery(state, delivery);
                 return Ok(());
             }
+            #[cfg(any(test, feature = "test-support"))]
             Command::Received(message) => {
                 return self.enqueue_original(state, message, None).map(|_| ());
             }
+            #[cfg(any(test, feature = "test-support"))]
             Command::PopupUpdate(update) => {
                 if !update.is_current()
                     || !state
@@ -198,11 +220,16 @@ impl Commands {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn begin_pairing(
         self: &Arc<Self>,
         status: PairingStatus,
     ) -> Option<PairingObserver> {
-        self.replace_pairing(status, None, None)
+        let (observer, wake) = self.replace_pairing(status, None, None)?;
+        if wake {
+            (self.wake)();
+        }
+        Some(observer)
     }
 
     fn replace_pairing(
@@ -210,7 +237,7 @@ impl Commands {
         status: PairingStatus,
         previous: Option<&PairingObserver>,
         enrollment: Option<bool>,
-    ) -> Option<PairingObserver> {
+    ) -> Option<(PairingObserver, bool)> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
             return None;
@@ -239,11 +266,15 @@ impl Commands {
             .pending
             .retain(|event| !matches!(event, Event::State(snapshot) if snapshot.pairing.is_some()));
         let snapshot = state.snapshot;
-        self.enqueue(state, Event::State(snapshot));
-        Some(PairingObserver {
-            commands: self.clone(),
-            cancel,
-        })
+        let wake = state.pending.is_empty();
+        state.pending.push_back(Event::State(snapshot));
+        Some((
+            PairingObserver {
+                commands: self.clone(),
+                cancel,
+            },
+            wake,
+        ))
     }
 }
 
@@ -253,10 +284,19 @@ impl Core {
         configured: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::start_with_registration(RegistrationStore::from_storage(storage), configured, wake)
+        Self::start_inner(RegistrationStore::from_storage(storage), configured, wake)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_with_registration(
+        registration: RegistrationStore,
+        configured: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start_inner(registration, configured, wake)
+    }
+
+    fn start_inner(
         registration: RegistrationStore,
         configured: bool,
         wake: impl Fn() + Send + Sync + 'static,
@@ -292,6 +332,7 @@ impl Core {
                 #[cfg(feature = "test-support")]
                 popup_closes: HashMap::new(),
             }),
+            sender_edits: Mutex::new(()),
             wake: Box::new(wake),
             settings: settings.clone(),
             provider: Mutex::default(),
@@ -311,6 +352,8 @@ impl Core {
             pairing_operation: Mutex::default(),
             #[cfg(test)]
             before_startup_status: None,
+            #[cfg(test)]
+            after_startup_attach: None,
             #[cfg(feature = "test-support")]
             fail_pairing_spawn: Default::default(),
             #[cfg(test)]
@@ -320,10 +363,21 @@ impl Core {
         })
     }
 
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) fn storage(&self) -> &Storage {
+        self.registration.storage()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn storage(&self) -> &Storage {
         self.registration.storage()
     }
 
+    pub fn receiver_registration(&self) -> crate::ReceiverRegistration {
+        crate::ReceiverRegistration::from(self.registration.clone(), self.commands.clone())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn registration(&self) -> &RegistrationStore {
         &self.registration
     }
@@ -355,6 +409,7 @@ impl Core {
         state.popup_closes.get(&order).copied().unwrap_or_default()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn observe_pairing(&self) -> Option<PairingObserver> {
         let cancel = self.commands.state.lock().unwrap().pairing.clone()?;
         Some(PairingObserver {
@@ -389,6 +444,7 @@ impl Core {
 
     pub fn stop(&self) {
         self.settings.stop();
+        let edits = self.commands.sender_edits.lock().unwrap();
         let mut state = self.commands.state.lock().unwrap();
         if self.commands.stopping.send_replace(true) {
             return;
@@ -396,6 +452,7 @@ impl Core {
         if let Some(cancel) = state.pairing.take() {
             cancel.send_replace(true);
         }
+        state.enrollment = None;
         state.qr = None;
         state.snapshot.pairing = None;
         state.pending.clear();
@@ -404,8 +461,9 @@ impl Core {
             inbox.lock().unwrap().revoke();
         }
         drop(state);
+        drop(edits);
         self.stop_pairing_workers();
-        self.stop_reception();
+        self.reception.stop();
         self.registration.stop_cleanup();
     }
 }

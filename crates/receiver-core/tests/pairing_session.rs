@@ -1,3 +1,5 @@
+#![cfg(feature = "test-support")]
+
 use std::{
     io::{BufReader, Write},
     net::{TcpListener, TcpStream},

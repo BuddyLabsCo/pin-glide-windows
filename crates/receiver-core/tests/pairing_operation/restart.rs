@@ -218,6 +218,7 @@ fn cancel_and_refresh_leave_only_the_refreshed_qr_available() {
 
     let next = core
         .refresh_pairing(&first, Some(service.clone()), options.clone())
+        .unwrap()
         .unwrap();
     let waiting = snapshot("refreshed", "awaiting_authorization", 30);
     accept_creation(accept(&peer, &listener), &waiting);
@@ -261,6 +262,7 @@ fn refreshing_an_implicit_pair_request_cannot_replace_a_registered_receiver() {
     );
     let refreshed = core
         .refresh_pairing(&first, Some(service), settings())
+        .unwrap()
         .unwrap();
     wait_for(
         || refreshed.progress() == denied,

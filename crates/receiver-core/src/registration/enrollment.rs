@@ -148,8 +148,16 @@ impl RegistrationStore {
                 }
             },
         )
+        .map_err(Into::into)
     }
 
+    pub(super) fn staged_work(&self) -> io::Result<(Registration, Option<Enrollment>)> {
+        let staged = self.staged_enrollment()?;
+        let pending = staged.checked_enrollment(&self.enrollment_path())?;
+        Ok((staged, pending))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_pending_enrollment(&self) -> bool {
         self.enrollment().is_ok_and(|entry| entry.is_some())
     }
@@ -169,8 +177,7 @@ impl RegistrationStore {
         &self,
         mode: EnrollmentMode,
     ) -> io::Result<(Option<Enrollment>, Registration)> {
-        let staged = self.staged_enrollment()?;
-        let pending = staged.checked_enrollment(&self.enrollment_path())?;
+        let (staged, pending) = self.staged_work()?;
         let active = self.read_for_enrollment(mode, pending.as_ref())?;
         Ok((self.pending_from(&staged, pending, &active)?, active))
     }
@@ -187,16 +194,10 @@ impl RegistrationStore {
             return self.read();
         }
         self.read_committed(|path| match Self::read_file(path) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                Ok(Registration::default())
-            }
+            Err(error) if super::changes::malformed_record(&error) => Ok(Registration::default()),
             result => result,
         })
+        .map_err(Into::into)
     }
 
     fn pending_from(

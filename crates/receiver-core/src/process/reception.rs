@@ -6,10 +6,10 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use super::{Core, DeliveryObserver, DeliveryStatus, PairingObserver, State};
+use super::{Core, DeliveryObserver, DeliveryStatus, PairingObserver, PairingStart, State};
 use crate::{
     delivery::Inbox,
-    registration::ReceiverStartup,
+    registration::{ReceiverStartup, RegistrationStore},
     service::{
         Service,
         delivery::{
@@ -24,6 +24,33 @@ pub enum ReceptionStartup {
     Registered,
     PendingEnrollment { recovering_receiver: bool },
     Unavailable,
+}
+
+impl PairingStart {
+    pub(crate) fn stored_startup(store: Option<&RegistrationStore>) -> ReceptionStartup {
+        match store.map_or(ReceiverStartup::Unavailable, RegistrationStore::startup) {
+            ReceiverStartup::Registered(_) | ReceiverStartup::UnusableCredential(_) => {
+                ReceptionStartup::Registered
+            }
+            ReceiverStartup::Unregistered => ReceptionStartup::Unregistered,
+            ReceiverStartup::PendingEnrollment {
+                recovering_receiver,
+            } => ReceptionStartup::PendingEnrollment {
+                recovering_receiver,
+            },
+            ReceiverStartup::Unavailable => ReceptionStartup::Unavailable,
+        }
+    }
+
+    pub(crate) fn enrollment_startup(startup: ReceptionStartup) -> Option<(Self, bool)> {
+        Some(match startup {
+            ReceptionStartup::PendingEnrollment {
+                recovering_receiver,
+            } => (Self::ResumePending, recovering_receiver),
+            ReceptionStartup::Unavailable => (Self::StartupUnavailable, false),
+            _ => return None,
+        })
+    }
 }
 
 impl State {
@@ -78,6 +105,7 @@ impl ReceptionOwner {
 }
 
 struct ReceptionEvents {
+    _connectivity: ConnectivitySource,
     observer: Arc<DeliveryObserver>,
     unlocked_epoch: fn() -> Option<u64>,
 }
@@ -99,15 +127,75 @@ impl DeliveryHost for ReceptionEvents {
 }
 
 pub(super) enum ReceptionAdmission {
+    LiveEnrollment(ReceptionStartup),
     Existing(ReceptionStartup),
     Inspect(ReceiverStartup, DeliveryObserver),
 }
 
 type StartupStatus = (DeliveryObserver, DeliveryStatus);
 
+enum PreparedReception {
+    LiveEnrollment(ReceptionStartup),
+    Startup(ReceptionStartup, Option<StartupStatus>),
+}
+
 impl Core {
-    /// Start registered reception once per process. Report pending enrollment
-    /// so the host can request resumption through the pairing operation.
+    /// Start the Receiver and return any enrollment progress for the host to present.
+    pub fn start_receiver(
+        &self,
+        service: Option<Service>,
+        settings: super::PairingSettings,
+    ) -> io::Result<(ReceptionStartup, Option<super::PairingOperation>)> {
+        self.start_receiver_from(service, settings, None)
+    }
+
+    pub(super) fn start_receiver_from(
+        &self,
+        service: Option<Service>,
+        settings: super::PairingSettings,
+        previous: Option<&PairingObserver>,
+    ) -> io::Result<(ReceptionStartup, Option<super::PairingOperation>)> {
+        use super::pairing_operation::launch::PairingRequest;
+        // Read admission and the matching pairing handle before another launch can replace it.
+        let current = self.pairing_operation.lock().unwrap();
+        let prepared = self.prepare_reception(
+            service.clone(),
+            &settings.connectivity,
+            settings.unlocked_epoch,
+            settings.test_code,
+            previous,
+        )?;
+        let (startup, status) = match prepared {
+            PreparedReception::LiveEnrollment(startup) => {
+                let operation = current.as_ref().cloned().ok_or(io::ErrorKind::BrokenPipe)?;
+                drop(current);
+                #[cfg(test)]
+                if let Some(attached) = &self.after_startup_attach {
+                    attached();
+                }
+                return Ok((startup, Some(operation)));
+            }
+            PreparedReception::Startup(startup, status) => (startup, status),
+        };
+        let operation = if let Some((start, recovering)) = PairingStart::enrollment_startup(startup)
+        {
+            Some(self.launch_pairing(
+                || service,
+                PairingRequest::Startup(start, recovering, previous),
+                settings,
+                None,
+                false,
+                current,
+            )?)
+        } else {
+            drop(current);
+            None
+        };
+        self.publish_startup_status(status);
+        Ok((startup, operation))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_reception(
         &self,
         service: Option<Service>,
@@ -115,8 +203,16 @@ impl Core {
         unlocked_epoch: fn() -> Option<u64>,
         test_code: fn() -> Option<&'static str>,
     ) -> io::Result<ReceptionStartup> {
-        let (decision, status) =
-            self.prepare_reception(service, connectivity, unlocked_epoch, test_code)?;
+        match self.prepare_reception(service, connectivity, unlocked_epoch, test_code, None)? {
+            PreparedReception::LiveEnrollment(startup) => Ok(startup),
+            PreparedReception::Startup(startup, status) => {
+                self.publish_startup_status(status);
+                Ok(startup)
+            }
+        }
+    }
+
+    fn publish_startup_status(&self, status: Option<StartupStatus>) {
         if let Some((observer, status)) = status {
             #[cfg(test)]
             if let Some(pause) = &self.before_startup_status {
@@ -124,7 +220,6 @@ impl Core {
             }
             observer.publish(status);
         }
-        Ok(decision)
     }
 
     fn prepare_reception(
@@ -133,10 +228,16 @@ impl Core {
         connectivity: &ConnectivitySource,
         unlocked_epoch: fn() -> Option<u64>,
         test_code: fn() -> Option<&'static str>,
-    ) -> io::Result<(ReceptionStartup, Option<StartupStatus>)> {
+        previous: Option<&PairingObserver>,
+    ) -> io::Result<PreparedReception> {
         let mut task = self.reception.active.lock().unwrap();
-        let (startup, observer) = match self.reception.admit_startup(&task)? {
-            ReceptionAdmission::Existing(decision) => return Ok((decision, None)),
+        let (startup, observer) = match self.reception.admit_startup(&task, previous)? {
+            ReceptionAdmission::LiveEnrollment(startup) => {
+                return Ok(PreparedReception::LiveEnrollment(startup));
+            }
+            ReceptionAdmission::Existing(startup) => {
+                return Ok(PreparedReception::Startup(startup, None));
+            }
             ReceptionAdmission::Inspect(startup, observer) => (startup, observer),
         };
         let (decision, status) = match startup {
@@ -144,12 +245,13 @@ impl Core {
                 if let Some(service) = service {
                     let observer = Arc::new(observer);
                     let host = ReceptionEvents {
+                        _connectivity: connectivity.clone(),
                         observer: observer.clone(),
                         unlocked_epoch,
                     };
                     self.reception.launch(
                         &mut task,
-                        Reception::new(&service, *credential, connectivity.subscribe(), test_code),
+                        Reception::new(&service, *credential, connectivity.events(), test_code),
                         None,
                         observer,
                         host,
@@ -158,7 +260,10 @@ impl Core {
                             OriginalTarget::Events(self.commands.clone()),
                         ),
                     )?;
-                    return Ok((ReceptionStartup::Registered, None));
+                    return Ok(PreparedReception::Startup(
+                        ReceptionStartup::Registered,
+                        None,
+                    ));
                 }
                 (ReceptionStartup::Registered, DeliveryStatus::Unconfigured)
             }
@@ -177,7 +282,10 @@ impl Core {
                 },
             ),
         };
-        Ok((decision, Some((observer, status))))
+        Ok(PreparedReception::Startup(
+            decision,
+            Some((observer, status)),
+        ))
     }
 
     #[cfg(test)]
@@ -194,6 +302,7 @@ impl Core {
             .adopt(&mut active, receiver, first, observer, host, target)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn stop_reception(&self) {
         self.reception.stop();
     }
@@ -203,34 +312,34 @@ impl ReceptionOwner {
     pub(super) fn admit_startup(
         &self,
         active: &Option<ReceptionTask>,
+        previous: Option<&PairingObserver>,
     ) -> io::Result<ReceptionAdmission> {
-        if *self.commands.stopping.borrow() {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
-        if let Some(startup) = self.commands.state.lock().unwrap().enrollment_startup() {
-            return Ok(ReceptionAdmission::Existing(startup));
+        {
+            let state = self.commands.state.lock().unwrap();
+            self.check_startup(&state, previous)?;
+            if let Some(startup) = state.enrollment_startup() {
+                return Ok(ReceptionAdmission::LiveEnrollment(startup));
+            }
         }
         if active.is_some() {
             return Ok(ReceptionAdmission::Existing(ReceptionStartup::Registered));
         }
         let startup = self.registration.startup();
-        if let ReceiverStartup::PendingEnrollment {
-            recovering_receiver,
-        } = startup
-        {
-            return Ok(ReceptionAdmission::Existing(
-                ReceptionStartup::PendingEnrollment {
-                    recovering_receiver,
-                },
-            ));
-        }
         let observer = {
             let mut state = self.commands.state.lock().unwrap();
-            if *self.commands.stopping.borrow() {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
+            self.check_startup(&state, previous)?;
             if let Some(startup) = state.enrollment_startup() {
-                return Ok(ReceptionAdmission::Existing(startup));
+                return Ok(ReceptionAdmission::LiveEnrollment(startup));
+            }
+            if let ReceiverStartup::PendingEnrollment {
+                recovering_receiver,
+            } = startup
+            {
+                return Ok(ReceptionAdmission::Existing(
+                    ReceptionStartup::PendingEnrollment {
+                        recovering_receiver,
+                    },
+                ));
             }
             if matches!(startup, ReceiverStartup::Unavailable) {
                 self.commands.observe_delivery(&state)
@@ -239,6 +348,20 @@ impl ReceptionOwner {
             }
         };
         Ok(ReceptionAdmission::Inspect(startup, observer))
+    }
+
+    fn check_startup(&self, state: &State, previous: Option<&PairingObserver>) -> io::Result<()> {
+        if *self.commands.stopping.borrow()
+            || previous.is_some_and(|observer| {
+                !state
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &observer.cancel))
+            })
+        {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
     }
 
     /// Take ownership of the authenticated socket after enrollment is promoted.
@@ -315,7 +438,7 @@ impl ReceptionOwner {
         Ok(completion)
     }
 
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         let mut active = self.active.lock().unwrap();
         if let Some(task) = active.take() {
             task.stop();
@@ -351,57 +474,4 @@ impl ReceptionOwner {
 }
 
 #[cfg(test)]
-#[test]
-fn an_unavailable_start_cannot_overwrite_a_retry() {
-    use crate::{registration_fixture::store_with, service::delivery::Connectivity};
-    use std::{fs, net::TcpListener, sync::mpsc, time::Duration};
-
-    const DEADLINE: Duration = Duration::from_secs(5);
-
-    let directory = tempfile::tempdir().unwrap();
-    let registration = store_with(&directory, |_| {});
-    let saved = fs::read(registration.path()).unwrap();
-    let mut core = Core::start_with_registration(registration, true, || {}).unwrap();
-    fs::write(core.registration().path(), "{").unwrap();
-    let power = ConnectivitySource::new(Connectivity {
-        suspended: true,
-        ..Default::default()
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let service = Service::new(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
-    let (paused, prepared) = mpsc::channel();
-    let (publish, released) = mpsc::channel();
-    let pause = Mutex::new(Some((paused, released)));
-    core.before_startup_status = Some(Box::new(move || {
-        let gate = pause.lock().unwrap().take();
-        if let Some((paused, released)) = gate {
-            paused.send(()).unwrap();
-            released.recv_timeout(DEADLINE).unwrap();
-        }
-    }));
-    thread::scope(|scope| {
-        let first = scope.spawn(|| core.start_reception(None, &power, || None, || None));
-        prepared.recv_timeout(DEADLINE).unwrap();
-        fs::write(core.registration().path(), saved).unwrap();
-        assert_eq!(
-            core.start_reception(Some(service), &power, || None, || None)
-                .unwrap(),
-            ReceptionStartup::Registered
-        );
-        core.run(async {
-            tokio::time::timeout(DEADLINE, async {
-                while core.snapshot().delivery != DeliveryStatus::Suspended {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap();
-        });
-        publish.send(()).unwrap();
-        assert_eq!(
-            first.join().unwrap().unwrap(),
-            ReceptionStartup::Unavailable
-        );
-    });
-    assert_eq!(core.snapshot().delivery, DeliveryStatus::Suspended);
-}
+mod tests;

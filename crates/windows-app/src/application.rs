@@ -25,6 +25,19 @@ pub(crate) fn current_core() -> Option<Arc<Core>> {
     PROCESS.with_borrow(|host| Some(host.as_ref()?.core.clone()))
 }
 
+pub(crate) fn start_receiver() -> (ReceptionStartup, Option<PairingOperation>) {
+    PROCESS.with_borrow(|host| {
+        let Some(host) = host.as_ref() else {
+            return (ReceptionStartup::Unregistered, None);
+        };
+        PairingOperation::startup(&host.core, host.service.clone()).unwrap_or_else(|error| {
+            eprintln!("Could not start Receiver reception: {error}");
+            (ReceptionStartup::Unavailable, None)
+        })
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn start_reception() -> ReceptionStartup {
     let Some((core, service)) = PROCESS.with_borrow(|host| {
         let host = host.as_ref()?;

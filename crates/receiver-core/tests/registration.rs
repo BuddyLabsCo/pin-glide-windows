@@ -1,3 +1,5 @@
+#![cfg(feature = "test-support")]
+
 use std::{
     fs,
     time::{Duration, Instant, SystemTime},

@@ -11,12 +11,14 @@ pub struct DeliveryObserver {
 }
 
 impl Commands {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin_delivery(self: &Arc<Self>) -> Option<DeliveryObserver> {
         let observer = self.reserve_delivery()?;
         observer.publish(DeliveryStatus::Unregistered);
         Some(observer)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reserve_delivery(self: &Arc<Self>) -> Option<DeliveryObserver> {
         let mut state = self.state.lock().unwrap();
         if *self.stopping.borrow() {
