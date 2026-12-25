@@ -5,9 +5,9 @@ use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer,
     platform::{PointerEventButton, WindowEvent},
 };
-use windows_app::{PairingStage, PairingWindow, ui};
+use windows_app::{PairingStage, ReceiverPage, ReceiverWindow, ui};
 
-pub(super) fn reopen_during_confirmation(window: &PairingWindow) {
+pub(super) fn reopen_during_confirmation(window: &ReceiverWindow) {
     window.hide().unwrap();
     windows_app::ui::open();
     assert!(window.window().is_visible());
@@ -15,18 +15,19 @@ pub(super) fn reopen_during_confirmation(window: &PairingWindow) {
     assert!(window.get_qr().to_rgb8().is_none());
 }
 
-pub(super) fn verify_pending_name_route(window: &PairingWindow) {
+pub(super) fn verify_pending_name_route(window: &ReceiverWindow) {
     window.set_sender_name("Draft".into());
     window.hide().unwrap();
     ui::open_settings();
-    assert!(!window.window().is_visible() && ui::settings_visible());
+    assert!(ui::settings_visible());
     ui::open();
-    assert!(window.window().is_visible() && super::main_capture::main_window().is_none());
+    assert!(ui::visible_pairing().is_some() && super::main_capture::main_window().is_none());
     assert_eq!(window.get_sender_name(), "Draft");
 }
 
-fn transition_window() -> PairingWindow {
-    let window = PairingWindow::new().unwrap();
+fn transition_window() -> ReceiverWindow {
+    let window = ReceiverWindow::new().unwrap();
+    window.set_page(ReceiverPage::Pairing);
     window.window().set_size(LogicalSize::new(440.0, 560.0));
     window.set_completion_motion(true);
     window.set_stage(PairingStage::Connecting);
@@ -93,7 +94,7 @@ fn sample(pixels: &SharedPixelBuffer<Rgba8Pixel>, x: usize, y: usize) -> Rgba8Pi
     pixels.as_slice()[y * height / 560 * width + x * width / 440]
 }
 
-pub(super) fn verify_done_pointer_states(window: &PairingWindow) {
+pub(super) fn verify_done_pointer_states(window: &ReceiverWindow) {
     let surface = window.window();
     let point = LogicalPosition::new(275.0, 435.0);
     let done_fill = || sample(&surface.take_snapshot().unwrap(), 275, 435);

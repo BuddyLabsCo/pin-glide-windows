@@ -4,15 +4,15 @@ use slint::{
     ComponentHandle, Window,
     platform::{Key, WindowEvent},
 };
-use windows_app::{NamePaste, PairingWindow};
+use windows_app::{NamePaste, ReceiverWindow};
 
-pub(super) fn type_text(window: &PairingWindow, text: &str) {
+pub(super) fn type_text(window: &ReceiverWindow, text: &str) {
     window
         .window()
         .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
 }
 
-pub(super) fn type_long_name(window: &PairingWindow, text: &str) {
+pub(super) fn type_long_name(window: &ReceiverWindow, text: &str) {
     window.set_sender_name("".into());
     window.invoke_focus_name();
     for character in text.chars() {
@@ -21,7 +21,7 @@ pub(super) fn type_long_name(window: &PairingWindow, text: &str) {
     assert_eq!(window.get_sender_name(), text);
 }
 
-pub(super) fn preset_long_name(window: &PairingWindow, text: &str) {
+pub(super) fn preset_long_name(window: &ReceiverWindow, text: &str) {
     window.set_sender_name(text.into());
     if window.get_name_focused() {
         for key in [Key::Home, Key::Tab] {
@@ -53,7 +53,7 @@ pub(super) fn preset_long_name(window: &PairingWindow, text: &str) {
     assert!(preset == prefix());
 }
 
-pub(super) fn assert_long_name_end(window: &PairingWindow) {
+pub(super) fn assert_long_name_end(window: &ReceiverWindow) {
     assert!(window.get_name_focused());
     let frame = window.window().take_snapshot().unwrap();
     let scale = window.window().scale_factor();
@@ -86,7 +86,7 @@ pub(super) fn saved_name(path: &Path) -> String {
         .to_owned()
 }
 
-fn control(window: &PairingWindow, key: &str) {
+fn control(window: &ReceiverWindow, key: &str) {
     with_modifier(window.window(), Key::Control, || type_text(window, key));
 }
 
@@ -100,7 +100,7 @@ pub(super) fn with_modifier(window: &Window, modifier: Key, send: impl FnOnce())
     });
 }
 
-pub(super) fn verify_paste(window: &PairingWindow) {
+pub(super) fn verify_paste(window: &ReceiverWindow) {
     window.on_read_name_paste(|| NamePaste {
         text: "办🚀e\u{301}".into(),
         ..Default::default()

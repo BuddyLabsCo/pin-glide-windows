@@ -9,7 +9,7 @@ use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
 };
 use windows_app::{
-    PairingStage, PairingWindow, service::DeliveryStatus, set_animation_preference_override, ui,
+    PairingStage, ReceiverWindow, service::DeliveryStatus, set_animation_preference_override, ui,
 };
 
 use super::{click, evidence, pixel, qr_pixels, region, registration, stage, wait_for};
@@ -53,7 +53,7 @@ fn verify_pair_button(window: &Window) {
     panic!("the keyboard did not focus Pair a new device");
 }
 
-fn verify_preparation(window: &PairingWindow) {
+fn verify_preparation(window: &ReceiverWindow) {
     evidence(window.window(), "pair-preparing");
     set_animation_preference_override(Some(true));
     ui::update_motion();
@@ -72,7 +72,7 @@ fn verify_preparation(window: &PairingWindow) {
     ui::update_motion();
 }
 
-async fn capture_waiting(window: &PairingWindow) {
+async fn capture_waiting(window: &ReceiverWindow) {
     stage(window, PairingStage::Waiting).await;
     assert_eq!(window.get_remaining(), "04:32");
     evidence(window.window(), "pair-waiting-live");
@@ -199,7 +199,7 @@ pub(super) async fn re_enroll() {
     click(main.window(), 200.0, 188.0);
     let window = ui::visible_pairing().unwrap();
     assert!(!window.get_adding_device());
-    assert!(!main.window().is_visible());
+    assert_eq!(main.get_page(), windows_app::ReceiverPage::Pairing);
     assert_eq!(window.get_stage(), PairingStage::Preparing);
     verify_preparation(&window);
     prepared.send(()).unwrap();
@@ -216,6 +216,7 @@ pub(super) async fn re_enroll() {
     )
     .await;
     window.invoke_finish_naming();
+    assert_eq!(main.get_page(), windows_app::ReceiverPage::Devices);
     assert!(main.window().is_visible());
     let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     stored["protected_receiver_token"] = json!([1]);
@@ -280,16 +281,16 @@ fn cancel_unapproved_recovery(
 }
 
 async fn register_after_canceled_approval(
-    recovery: PairingWindow,
+    recovery: ReceiverWindow,
     deny: mpsc::Sender<()>,
-) -> PairingWindow {
+) -> ReceiverWindow {
     stage(&recovery, PairingStage::Waiting).await;
     deny.send(()).unwrap();
     stage(&recovery, PairingStage::Canceled).await;
     choose_new_registration(&recovery, (370.0, 40.0))
 }
 
-fn choose_new_registration(recovery: &PairingWindow, (x, y): (f32, f32)) -> PairingWindow {
+fn choose_new_registration(recovery: &ReceiverWindow, (x, y): (f32, f32)) -> ReceiverWindow {
     assert!(recovery.get_recovering_receiver());
     click(recovery.window(), x, y);
     let pairing = ui::visible_pairing().unwrap();
@@ -298,14 +299,14 @@ fn choose_new_registration(recovery: &PairingWindow, (x, y): (f32, f32)) -> Pair
 }
 
 async fn reopen_pending_replacement(
-    main: &windows_app::MainWindow,
-    replacement: &PairingWindow,
+    main: &windows_app::ReceiverWindow,
+    replacement: &ReceiverWindow,
     pending: &std::path::Path,
 ) {
     let staged = fs::read(pending).unwrap();
     ui::open_settings();
     assert!(ui::settings_visible());
-    assert!(!replacement.window().is_visible());
+
     wait_for(
         || crate::main_capture::fixture_window(420, 392).is_some(),
         "the native Settings window appeared",
@@ -313,13 +314,13 @@ async fn reopen_pending_replacement(
     .await;
     click_settings_back();
     wait_for(
-        || main.window().is_visible(),
+        || main.get_page() == windows_app::ReceiverPage::Devices,
         "Settings Back returned to Main",
     )
     .await;
     main.invoke_open_pairing();
     assert!(
-        replacement.window().is_visible(),
+        ui::visible_pairing().is_some(),
         "Main reopened the original replacement window"
     );
     assert_eq!(replacement.get_stage(), PairingStage::Connecting);
@@ -344,7 +345,8 @@ fn click_settings_back() {
 fn verify_recovery_terminal_buttons() {
     use std::{cell::Cell, rc::Rc};
 
-    let window = PairingWindow::new().unwrap();
+    let window = ReceiverWindow::new().unwrap();
+    window.set_page(windows_app::ReceiverPage::Pairing);
     window.set_chinese(true);
     window.show().unwrap();
     let action = Rc::new(Cell::new(None));

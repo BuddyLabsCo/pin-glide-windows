@@ -1,11 +1,11 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { BackButton } from "back_button.slint";
 import { AiSettings, CustomEdit } from "ai_settings.slint";
 import { GeneralSettings } from "general_settings.slint";
 
 export enum PopupDurationError { None, Invalid, Save }
 
-export component SettingsWindow inherits Window {
+export component SettingsPage inherits Rectangle {
     in property <bool> chinese;
     in property <string> language-error;
     in property <string> startup-error;
@@ -63,17 +63,6 @@ export component SettingsWindow inherits Window {
         : root.popup-duration-error == PopupDurationError.Save
         ? (root.chinese ? "无法保存弹窗显示时长，请重试。" : "Could not save the duration. Try again.")
         : "";
-
-    title: root.chinese ? "鹊信 · 设置" : "Pin Glide · Settings";
-    icon: @image-url("assets/app-icon.png");
-    min-width: 420px;
-    max-width: 420px;
-    min-height: 392px;
-    max-height: 392px;
-    background: #f1f8f5;
-    default-font-family: "Microsoft YaHei UI";
-    default-font-size: 14px;
-    init => { Palette.color-scheme = ColorScheme.light; }
 
     changed ai-page => { scroll.content-y = 0px; }
 

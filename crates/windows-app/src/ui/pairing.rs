@@ -5,16 +5,14 @@ use super::{Receiver, StartPairing};
 use crate::service::{
     DeliveryStatus, PairingOperation, PairingOutcome, PairingProgress, PairingStart, Service,
 };
-use crate::{NamePaste, PairingStage, PairingWindow, platform};
+use crate::{NamePaste, PairingStage, ReceiverPage, ReceiverWindow, platform};
 use i_slint_core::{
     input::{InternalKeyEvent, KeyEvent, KeyEventType},
     window::WindowInner,
 };
 use qrcode::{Color, QrCode};
 use receiver_core::SenderNameError;
-use slint::{
-    CloseRequestResponse, ComponentHandle, Image, PlatformError, Rgb8Pixel, SharedPixelBuffer,
-};
+use slint::{ComponentHandle, Image, PlatformError, Rgb8Pixel, SharedPixelBuffer};
 
 mod recovery;
 mod retirement;
@@ -26,7 +24,7 @@ thread_local! {
 }
 
 struct View {
-    window: PairingWindow,
+    window: ReceiverWindow,
     operation: PairingOperation,
     rendered_code: Option<Arc<QrCode>>,
     start: StartPairing,
@@ -51,17 +49,17 @@ pub(crate) fn resume_pairing() -> Result<(), PlatformError> {
 pub fn open_pairing(
     chinese: bool,
     start: impl Fn(fn(), PairingStart) -> PairingOperation + 'static,
-) -> Result<PairingWindow, PlatformError> {
+) -> Result<ReceiverWindow, PlatformError> {
     if reopen()? {
         return Ok(PAIRING.with_borrow(|pairing| pairing.as_ref().unwrap().window.clone_strong()));
     }
     create_view(chinese, Rc::new(start), true, PairingStart::PairOrResume)
 }
 
-pub fn visible_pairing() -> Option<PairingWindow> {
+pub fn visible_pairing() -> Option<ReceiverWindow> {
     PAIRING.with_borrow(|view| {
         view.as_ref()
-            .filter(|view| view.window.window().is_visible())
+            .filter(|view| super::page_visible(&view.window, ReceiverPage::Pairing))
             .map(|view| view.window.clone_strong())
     })
 }
@@ -77,7 +75,7 @@ pub(super) fn open_from_main(
     chinese: bool,
     start: StartPairing,
     phase: PairingStart,
-) -> Result<PairingWindow, PlatformError> {
+) -> Result<ReceiverWindow, PlatformError> {
     let resumable = PAIRING.with_borrow_mut(|view| {
         view.as_mut().is_some_and(|view| {
             view.render();
@@ -95,50 +93,43 @@ pub(super) fn open_from_main(
     create_view(chinese, start, true, phase)
 }
 
+pub(super) fn connect(window: &ReceiverWindow) {
+    window.on_refresh(refresh);
+    window.on_register_new_receiver(recovery::register_new_receiver);
+    window.on_back(back);
+    window.on_finish_naming(finish_naming);
+}
+
 fn create_view(
     chinese: bool,
     start: StartPairing,
     visible: bool,
     phase: PairingStart,
-) -> Result<PairingWindow, PlatformError> {
-    let window = PairingWindow::new()?;
-    window.set_chinese(chinese);
+) -> Result<ReceiverWindow, PlatformError> {
+    let window = super::host_window()?;
+    let previous_adding = window.get_adding_device();
     let adding_device = matches!(phase, PairingStart::AddSender);
+    if matches!(phase, PairingStart::RecoverReceiver | PairingStart::Fresh) {
+        recovery::retire_previous();
+    }
+    window.set_chinese(chinese);
     window.set_adding_device(adding_device);
     window.set_recovering_receiver(matches!(phase, PairingStart::RecoverReceiver));
     window.set_motion_enabled(platform::animations_enabled());
+    window.set_completion_motion(false);
     window.set_stage(PairingStage::Preparing);
-    window
-        .window()
-        .on_close_requested(|| CloseRequestResponse::HideWindow);
-    window.on_refresh(refresh);
-    window.on_register_new_receiver(recovery::register_new_receiver);
-    window.on_back(back);
-    window.on_finish_naming(finish_naming);
-    let weak = window.as_weak();
-    window.on_read_name_paste(move || {
-        weak.upgrade().map_or_else(Default::default, |window| {
-            read_name_paste(window.get_chinese())
-        })
-    });
-    let weak = window.as_weak();
-    window.on_insert_name_paste(move |text| {
-        if let Some(window) = weak.upgrade() {
-            insert_name_paste(window.window(), text);
-        }
-    });
+    window.set_qr(Image::default());
+    window.set_sender_name(Default::default());
+    window.set_name_error(Default::default());
+    window.set_invalid_paste(false);
     if visible {
-        window.show()?;
-        super::focus(window.window());
+        super::show_page(&window, ReceiverPage::Pairing)?;
     }
     let resumed = if visible {
         None
     } else {
         super::REGISTERED.take()
     };
-    if matches!(phase, PairingStart::RecoverReceiver | PairingStart::Fresh) {
-        recovery::retire_previous();
-    }
     let operation = resumed.unwrap_or_else(|| start(super::notify_progress, phase));
     if operation.recovering_receiver {
         window.set_recovering_receiver(true);
@@ -155,8 +146,7 @@ fn create_view(
         pairing.replace(view)
     });
     if let Some(previous) = previous {
-        let _ = previous.window.hide();
-        if adding_device && !previous.window.get_adding_device() {
+        if adding_device && !previous_adding {
             super::replace_registered(Some(previous.operation));
         } else {
             previous.operation.shutdown();
@@ -191,39 +181,9 @@ fn reopen_view(pending_name_only: bool) -> Result<bool, PlatformError> {
         }
         view.window
             .set_motion_enabled(platform::animations_enabled());
-        if !view.window.window().is_visible() {
-            view.window.show()?;
-        }
-        super::focus(view.window.window());
+        super::show_page(&view.window, ReceiverPage::Pairing)?;
         Ok(true)
     })
-}
-
-pub(super) fn hide() -> Result<(), PlatformError> {
-    PAIRING.with_borrow(|pairing| match pairing {
-        Some(view) => view.window.hide(),
-        None => Ok(()),
-    })
-}
-
-pub(super) fn update_motion() {
-    PAIRING.with_borrow(|pairing| {
-        if let Some(view) = pairing {
-            view.window
-                .set_motion_enabled(platform::animations_enabled());
-        }
-    });
-}
-
-pub(super) fn update_language(chinese: bool) {
-    PAIRING.with_borrow(|pairing| {
-        if let Some(view) = pairing
-            && view.window.get_chinese() != chinese
-        {
-            view.window.set_chinese(chinese);
-            view.window.set_name_error(Default::default());
-        }
-    });
 }
 
 pub(super) fn shutdown() {
@@ -281,7 +241,6 @@ fn back() {
     PAIRING.with_borrow_mut(|pairing| {
         let Some(view) = pairing else { return };
         if let Ok(true) = view.show_main() {
-            let _ = view.window.hide();
             view.render();
             view.named |= view.window.get_stage() == PairingStage::Completed;
         }
@@ -381,7 +340,6 @@ fn finish_naming() {
             Ok(_) => match view.show_main() {
                 Ok(true) => {
                     view.named = true;
-                    let _ = view.window.hide();
                     return;
                 }
                 _ => SenderNameError::Storage,
@@ -462,7 +420,7 @@ impl View {
             self.window.set_qr(Image::default());
         }
         if stage == PairingStage::Completed && self.window.get_stage() != stage {
-            let visible = self.window.window().is_visible();
+            let visible = super::page_visible(&self.window, ReceiverPage::Pairing);
             self.named = !visible;
             self.window.set_completion_motion(visible);
             if visible

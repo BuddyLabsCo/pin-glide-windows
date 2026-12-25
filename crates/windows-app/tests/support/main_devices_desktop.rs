@@ -17,7 +17,7 @@ use slint::{
     platform::{Key, WindowEvent},
 };
 use tokio_tungstenite::tungstenite::Message;
-use windows_app::{MainWindow, NamePaste, service::DeliveryStatus, ui};
+use windows_app::{NamePaste, ReceiverWindow, service::DeliveryStatus, ui};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     UI::WindowsAndMessaging::{
@@ -171,7 +171,7 @@ async fn exercise(state: &str, count: usize, broken: bool) {
     }
 }
 
-fn check_rows(main: &MainWindow, state: &str, count: usize, first_healthy: usize) {
+fn check_rows(main: &ReceiverWindow, state: &str, count: usize, first_healthy: usize) {
     let window = main.window();
     if count == 7 {
         scroll(window, -400.0);
@@ -223,7 +223,7 @@ fn check_rows(main: &MainWindow, state: &str, count: usize, first_healthy: usize
     }
 }
 
-fn save_rename(main: &MainWindow, path: &Path) {
+fn save_rename(main: &ReceiverWindow, path: &Path) {
     let window = main.window();
     let current_name = || main.get_sender_devices().row_data(0).unwrap().name;
     open_row(window, 0);

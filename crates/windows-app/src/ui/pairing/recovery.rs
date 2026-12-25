@@ -1,5 +1,4 @@
 use receiver_core::ReceptionStartup;
-use slint::ComponentHandle;
 
 use super::{PAIRING, PairingOutcome, PairingProgress, PairingStart, View, create_view};
 pub(super) fn retry_startup() -> bool {
@@ -46,7 +45,6 @@ pub(super) fn retry_startup() -> bool {
         let view = PAIRING.take().unwrap();
         let chinese = view.window.get_chinese();
         let receiver = view.receiver().unwrap();
-        let _ = view.window.hide();
         drop(view.operation);
         let result = if startup == ReceptionStartup::Registered {
             #[cfg(feature = "test-support")]
@@ -72,7 +70,6 @@ pub(super) fn retire_previous() {
         operation.shutdown();
     }
     if let Some(view) = PAIRING.take() {
-        let _ = view.window.hide();
         view.operation.shutdown();
     }
     super::super::close_sms();
@@ -87,8 +84,9 @@ pub(super) fn return_to_main(view: &mut View) {
             .is_some_and(receiver_core::ReceiverRegistration::reconciled)
     {
         super::super::replace_registered(None);
-        if !view.window.window().is_visible() || view.show_main().unwrap_or(false) {
-            let _ = view.window.hide();
+        if !super::super::page_visible(&view.window, crate::ReceiverPage::Pairing)
+            || view.show_main().unwrap_or(false)
+        {
             view.named = true;
         }
     }

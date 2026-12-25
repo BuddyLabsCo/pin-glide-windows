@@ -1,5 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
+use i_slint_core::window::WindowInner;
 use receiver_core::{
     ReceiverRegistration, RegistrationSnapshot, RegistrationStatus, SenderDevice, SenderNameError,
 };
@@ -7,7 +8,7 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Model, PlatformError, VecModel, Window};
 
 use crate::service::{DeliveryStatus, PairingOperation, PairingStart};
-use crate::{MainWindow, SenderRowData, WelcomeWindow, platform};
+use crate::{ReceiverPage, ReceiverWindow, SenderRowData, platform};
 #[cfg(feature = "test-support")]
 use crate::{service::Service, storage::registration_at};
 
@@ -64,7 +65,7 @@ struct Receiver {
 
 fn current_receiver() -> Option<Receiver> {
     pairing::receiver()
-        .or_else(|| MAIN.with_borrow(|main| Some(main.as_ref()?.1.clone())))
+        .or_else(|| REGISTERED_RECEIVER.with_borrow(Clone::clone))
         .or_else(|| {
             Some(Receiver {
                 store: crate::application::current_core()?.receiver_registration(),
@@ -74,8 +75,8 @@ fn current_receiver() -> Option<Receiver> {
 }
 
 thread_local! {
-    static WELCOME: RefCell<Option<WelcomeWindow>> = const { RefCell::new(None) };
-    static MAIN: RefCell<Option<(MainWindow, Receiver)>> = const { RefCell::new(None) };
+    static HOST: RefCell<Option<ReceiverWindow>> = const { RefCell::new(None) };
+    static REGISTERED_RECEIVER: RefCell<Option<Receiver>> = const { RefCell::new(None) };
     static REGISTERED: RefCell<Option<PairingOperation>> = const { RefCell::new(None) };
 }
 
@@ -86,23 +87,21 @@ pub fn open() {
 }
 
 pub fn open_settings() {
-    if let Err(error) = open_settings_with(current_receiver()) {
+    if let Err(error) = open_settings_with() {
         eprintln!("Could not open Settings: {error}");
     }
 }
 
-fn open_settings_with(receiver: Option<Receiver>) -> Result<(), PlatformError> {
-    if let Some(receiver) = receiver
+fn open_settings_with() -> Result<(), PlatformError> {
+    if let Some(receiver) = current_receiver()
         && let Some(main) = registered_window(&receiver, platform::chinese())?
     {
-        settings::show(&main, &receiver.store)?;
-        hide_welcome()?;
-        return pairing::hide();
+        return settings::show(&main);
     }
-    if pairing::reopen_pending_name()? {
-        return hide_welcome();
+    if !pairing::reopen_pending_name()? {
+        show_welcome()?;
     }
-    show_welcome().and_then(|()| pairing::hide())
+    Ok(())
 }
 
 pub fn close() {
@@ -111,9 +110,11 @@ pub fn close() {
         operation.shutdown();
     }
     close_sms();
-    settings::close();
-    WELCOME.with_borrow_mut(|welcome| *welcome = None);
-    MAIN.with_borrow_mut(|main| *main = None);
+    if let Some(window) = HOST.take() {
+        settings::leave(&window);
+        let _ = window.hide();
+    }
+    REGISTERED_RECEIVER.take();
 }
 
 pub(crate) fn close_sms() {
@@ -153,7 +154,7 @@ pub fn open_registered(
     chinese: bool,
     path: std::path::PathBuf,
     connect: impl Fn() -> Option<Service> + Clone + Send + 'static,
-) -> Result<Option<MainWindow>, PlatformError> {
+) -> Result<Option<ReceiverWindow>, PlatformError> {
     let store = registration_at(path);
     let registration = store.clone();
     let start: StartPairing = Rc::new(move |notify, start| {
@@ -184,15 +185,15 @@ pub fn delivery_status() -> DeliveryStatus {
 }
 
 pub fn update_motion() {
-    settings::update_motion();
-    pairing::update_motion();
     sms::refresh_layout(false);
-    WELCOME.with_borrow(|welcome| {
-        if let Some(window) = welcome {
+    HOST.with_borrow(|host| {
+        if let Some(window) = host {
+            settings::apply_motion(window);
             let enabled = platform::animations_enabled();
-            if enabled && !window.get_motion_enabled() {
+            if enabled && !window.get_welcome_motion_enabled() {
                 window.invoke_restart_motion();
             }
+            window.set_welcome_motion_enabled(enabled);
             window.set_motion_enabled(enabled);
         }
     });
@@ -201,20 +202,15 @@ pub fn update_motion() {
 pub(crate) fn refresh_preferences() {
     let chinese = platform::chinese();
     platform::refresh_tooltip();
-    WELCOME.with_borrow(|welcome| {
-        if let Some(window) = welcome {
-            window.set_chinese(chinese);
-        }
-    });
-    MAIN.with_borrow(|main| {
-        if let Some((window, _)) = main
+    HOST.with_borrow(|host| {
+        if let Some(window) = host
             && window.get_chinese() != chinese
         {
             window.set_chinese(chinese);
             window.invoke_clear_editor_error();
+            window.set_name_error(Default::default());
         }
     });
-    pairing::update_language(chinese);
     sms::update_language(chinese);
     settings::refresh(chinese);
 }
@@ -224,13 +220,12 @@ pub(crate) fn resize_sms_popups() {
 }
 
 fn show() -> Result<(), PlatformError> {
-    settings::hide()?;
-    let main_visible = MAIN.with_borrow(|main| {
-        main.as_ref()
-            .is_some_and(|(window, _)| window.window().is_visible())
+    let devices_visible = HOST.with_borrow(|host| {
+        host.as_ref()
+            .is_some_and(|window| page_visible(window, ReceiverPage::Devices))
     });
-    if !main_visible && pairing::reopen()? {
-        return hide_welcome();
+    if !devices_visible && pairing::reopen()? {
+        return Ok(());
     }
     if let Some(receiver) = current_receiver()
         && show_registered(&receiver, platform::chinese())?.is_some()
@@ -240,17 +235,13 @@ fn show() -> Result<(), PlatformError> {
     show_welcome()
 }
 
-fn hide_welcome() -> Result<(), PlatformError> {
-    WELCOME.with_borrow(|welcome| welcome.as_ref().map_or(Ok(()), ComponentHandle::hide))
-}
-
 fn show_registered(
     receiver: &Receiver,
     chinese: bool,
-) -> Result<Option<MainWindow>, PlatformError> {
+) -> Result<Option<ReceiverWindow>, PlatformError> {
     let window = registered_window(receiver, chinese)?;
     if let Some(window) = &window {
-        show_main(window)?;
+        show_page(window, ReceiverPage::Devices)?;
     }
     Ok(window)
 }
@@ -258,64 +249,51 @@ fn show_registered(
 fn registered_window(
     receiver: &Receiver,
     chinese: bool,
-) -> Result<Option<MainWindow>, PlatformError> {
+) -> Result<Option<ReceiverWindow>, PlatformError> {
     let store = &receiver.store;
     let snapshot = store.snapshot();
     if snapshot.status == RegistrationStatus::Unregistered {
         return Ok(None);
     }
-    let window = MAIN.with_borrow_mut(|main| {
-        if let Some((window, current)) = main {
-            *current = receiver.clone();
-            return Ok(window.clone_strong());
-        }
-        let window = MainWindow::new()?;
-        window.set_chinese(chinese);
-        window
-            .window()
-            .on_close_requested(|| CloseRequestResponse::HideWindow);
-        *main = Some((window.clone_strong(), receiver.clone()));
-        Ok::<_, PlatformError>(window)
-    })?;
-    let start = receiver.start.clone();
+    let window = host_window()?;
+    window.set_chinese(chinese);
+    REGISTERED_RECEIVER.replace(Some(receiver.clone()));
+    refresh_main(&window, snapshot);
+    Ok(Some(window))
+}
+
+fn connect_device_actions(window: &ReceiverWindow) {
     let weak = window.as_weak();
-    let pairing_store = store.clone();
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
+        let Some(receiver) = REGISTERED_RECEIVER.with_borrow(Clone::clone) else {
+            return;
+        };
         if window.get_registration_unavailable() {
-            if let Err(error) = retry_registration(&window, &pairing_store) {
+            if let Err(error) = retry_registration(&window, &receiver.store) {
                 eprintln!("Could not retry Receiver startup: {error}");
             }
             return;
         }
-        let Some(phase) = pairing_store.pairing_action() else {
-            return;
-        };
-        let result = pairing::open_from_main(window.get_chinese(), start.clone(), phase);
-        match result {
-            Ok(pairing) if pairing.window().is_visible() => {
-                let _ = window.hide();
-            }
-            Ok(_) => {}
-            Err(error) => eprintln!("Could not open pairing: {error}"),
+        if let Some(phase) = receiver.store.pairing_action()
+            && let Err(error) = pairing::open_from_main(window.get_chinese(), receiver.start, phase)
+        {
+            eprintln!("Could not open pairing: {error}");
         }
     });
     let weak = window.as_weak();
-    let settings_store = store.clone();
     window.on_open_settings(move || {
-        if let Some(main) = weak.upgrade()
-            && let Err(error) = settings::show(&main, &settings_store)
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = settings::show(&window)
         {
             eprintln!("Could not open Settings: {error}");
         }
     });
-    refresh_main(&window, snapshot);
-    register_sender_actions(&window, store.clone());
-    Ok(Some(window))
+    register_sender_actions(window);
 }
 
 fn retry_registration(
-    window: &MainWindow,
+    window: &ReceiverWindow,
     store: &ReceiverRegistration,
 ) -> Result<(), PlatformError> {
     let (startup, operation) = crate::application::start_receiver();
@@ -323,36 +301,26 @@ fn retry_registration(
         replace_registered(Some(operation));
         pairing::resume_pairing()?;
         pairing::reopen()?;
-        if pairing::visible_pairing().is_some() {
-            window.hide()?;
-        }
     } else if startup == receiver_core::ReceptionStartup::Unregistered {
         show_welcome()?;
-        window.hide()?;
     } else if startup == receiver_core::ReceptionStartup::Registered {
         refresh_main(window, store.snapshot());
     }
     Ok(())
 }
 
-fn show_main(window: &MainWindow) -> Result<(), PlatformError> {
-    window.show()?;
-    platform::configure_main_chrome(window.window());
-    focus(window.window());
-    Ok(())
-}
-
 fn refresh_visible_main() {
-    MAIN.with_borrow(|main| {
-        if let Some((window, receiver)) = main
-            && window.window().is_visible()
+    HOST.with_borrow(|host| {
+        if let Some(window) = host
+            && page_visible(window, ReceiverPage::Devices)
+            && let Some(receiver) = REGISTERED_RECEIVER.with_borrow(Clone::clone)
         {
             refresh_main(window, receiver.store.snapshot());
         }
     });
 }
 
-fn refresh_main(window: &MainWindow, snapshot: RegistrationSnapshot) {
+fn refresh_main(window: &ReceiverWindow, snapshot: RegistrationSnapshot) {
     window.set_receiver_revoked(snapshot.status == RegistrationStatus::Revoked);
     window
         .set_receiver_credential_missing(snapshot.status == RegistrationStatus::MissingCredential);
@@ -366,7 +334,7 @@ fn refresh_main(window: &MainWindow, snapshot: RegistrationSnapshot) {
     set_sender_devices(window, devices);
 }
 
-fn set_sender_devices(window: &MainWindow, devices: Vec<SenderDevice>) {
+fn set_sender_devices(window: &ReceiverWindow, devices: Vec<SenderDevice>) {
     let rows = devices
         .into_iter()
         .map(|device| SenderRowData {
@@ -381,21 +349,7 @@ fn set_sender_devices(window: &MainWindow, devices: Vec<SenderDevice>) {
     }
 }
 
-fn register_sender_actions(window: &MainWindow, store: ReceiverRegistration) {
-    let weak = window.as_weak();
-    window.on_read_name_paste(move || {
-        weak.upgrade().map_or_else(Default::default, |window| {
-            pairing::read_name_paste(window.get_chinese())
-        })
-    });
-    let weak = window.as_weak();
-    window.on_insert_name_paste(move |text| {
-        if let Some(window) = weak.upgrade() {
-            pairing::insert_name_paste(window.window(), text);
-        }
-    });
-
-    let rename_store = store.clone();
+fn register_sender_actions(window: &ReceiverWindow) {
     let weak = window.as_weak();
     window.on_rename_sender(move |index, draft, invalid| {
         let Some(window) = weak.upgrade() else {
@@ -408,8 +362,11 @@ fn register_sender_actions(window: &MainWindow, store: ReceiverRegistration) {
             let rows = window.get_sender_devices();
             let index = index as usize;
             let mut row = rows.row_data(index).ok_or(SenderNameError::Storage)?;
-            let name = rename_store
-                .rename_sender(&row.pairing_id, &draft.encode_utf16().collect::<Vec<_>>())?;
+            let store = REGISTERED_RECEIVER
+                .with_borrow(|receiver| receiver.as_ref().map(|receiver| receiver.store.clone()))
+                .ok_or(SenderNameError::Storage)?;
+            let name =
+                store.rename_sender(&row.pairing_id, &draft.encode_utf16().collect::<Vec<_>>())?;
             row.name = name.into();
             rows.set_row_data(index, row);
             Ok(())
@@ -425,13 +382,22 @@ fn register_sender_actions(window: &MainWindow, store: ReceiverRegistration) {
             return Default::default();
         };
         if let Some(row) = window.get_sender_devices().row_data(index as usize)
-            && store.delete_unreadable_pairing(&row.pairing_id).is_ok()
+            && REGISTERED_RECEIVER.with_borrow(|receiver| {
+                receiver.as_ref().is_some_and(|receiver| {
+                    receiver
+                        .store
+                        .delete_unreadable_pairing(&row.pairing_id)
+                        .is_ok()
+                })
+            })
         {
             window.invoke_close_editor();
             refresh_delivery_ui();
             let weak = window.as_weak();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade() {
+                if let Some(window) = weak.upgrade()
+                    && page_visible(&window, ReceiverPage::Devices)
+                {
                     window.invoke_focus_first_sender(pointer);
                 }
             });
@@ -446,34 +412,79 @@ fn register_sender_actions(window: &MainWindow, store: ReceiverRegistration) {
 }
 
 fn show_welcome() -> Result<(), PlatformError> {
-    let window = WELCOME.with_borrow_mut(|welcome| {
-        if let Some(window) = welcome {
+    let window = host_window()?;
+    window.set_chinese(platform::chinese());
+    if !page_visible(&window, ReceiverPage::Welcome) {
+        window.set_welcome_motion_enabled(platform::animations_enabled());
+        window.invoke_restart_motion();
+    }
+    show_page(&window, ReceiverPage::Welcome)
+}
+
+fn host_window() -> Result<ReceiverWindow, PlatformError> {
+    HOST.with_borrow_mut(|host| {
+        if let Some(window) = host {
             return Ok(window.clone_strong());
         }
-        let window = WelcomeWindow::new()?;
-        window.set_chinese(platform::chinese());
-        window
-            .window()
-            .on_close_requested(|| CloseRequestResponse::HideWindow);
-        let welcome_window = window.as_weak();
+        let window = ReceiverWindow::new()?;
+        let weak = window.as_weak();
+        window.window().on_close_requested(move || {
+            if let Some(window) = weak.upgrade()
+                && window.get_page() == ReceiverPage::Settings
+            {
+                settings::leave(&window);
+                window.invoke_focus_page();
+            }
+            CloseRequestResponse::HideWindow
+        });
+        let weak = window.as_weak();
         window.on_start_pairing(move || {
-            if let Some(window) = welcome_window.upgrade() {
-                match pairing::open(window.get_chinese()) {
-                    Ok(()) => {
-                        let _ = window.hide();
-                    }
-                    Err(error) => eprintln!("Could not open pairing: {error}"),
-                }
+            if let Some(window) = weak.upgrade()
+                && let Err(error) = pairing::open(window.get_chinese())
+            {
+                eprintln!("Could not open pairing: {error}");
             }
         });
-        *welcome = Some(window.clone_strong());
-        Ok::<_, PlatformError>(window)
-    })?;
+        let weak = window.as_weak();
+        window.on_read_name_paste(move || {
+            weak.upgrade().map_or_else(Default::default, |window| {
+                pairing::read_name_paste(window.get_chinese())
+            })
+        });
+        let weak = window.as_weak();
+        window.on_insert_name_paste(move |text| {
+            if let Some(window) = weak.upgrade() {
+                pairing::insert_name_paste(window.window(), text);
+            }
+        });
+        connect_device_actions(&window);
+        pairing::connect(&window);
+        settings::connect(&window);
+        *host = Some(window.clone_strong());
+        Ok(window)
+    })
+}
+
+fn page_visible(window: &ReceiverWindow, page: ReceiverPage) -> bool {
+    window.get_page() == page && window.window().is_visible()
+}
+
+fn show_page(window: &ReceiverWindow, page: ReceiverPage) -> Result<(), PlatformError> {
+    let previous = window.get_page();
+    if previous != page {
+        let inner = WindowInner::from_pub(window.window());
+        inner.close_all_popups();
+        if previous == ReceiverPage::Settings {
+            settings::leave(window);
+        }
+        window.set_page(page);
+        window.invoke_reset_focus();
+        inner.update_window_properties();
+    }
     if !window.window().is_visible() {
-        window.set_motion_enabled(platform::animations_enabled());
-        window.invoke_restart_motion();
         window.show()?;
     }
+    platform::configure_host_chrome(window.window(), page == ReceiverPage::Devices);
     focus(window.window());
     Ok(())
 }

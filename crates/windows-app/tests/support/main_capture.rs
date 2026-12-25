@@ -64,6 +64,7 @@ pub(super) fn check_main(
     label: &mut Option<mpsc::Receiver<bool>>,
     expected: &str,
     evidence: Option<&Path>,
+    host: usize,
 ) {
     if let Some(label) = label {
         match label.try_recv() {
@@ -75,12 +76,13 @@ pub(super) fn check_main(
             Err(error) => panic!("{error}"),
         }
     } else if opened_at.elapsed() >= Duration::from_millis(250) {
-        *label = Some(verify_main(expected, evidence));
+        *label = Some(verify_main(expected, evidence, host));
     }
 }
 
-fn verify_main(expected: &str, evidence: Option<&Path>) -> mpsc::Receiver<bool> {
+fn verify_main(expected: &str, evidence: Option<&Path>, host: usize) -> mpsc::Receiver<bool> {
     let main = main_window().expect("a visible 400 × 576 Main window");
+    assert_eq!(main as usize, host);
     if let Some(directory) = evidence {
         capture_main(main, &directory.join("main-ready.ppm"));
     }

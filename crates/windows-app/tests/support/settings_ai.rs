@@ -127,7 +127,10 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_eq!(fs::read(&windows_path).unwrap(), previous_windows);
     click(settings, 35, 32);
     click(settings, 35, 36);
-    wait_for(|| visible(main), "Back must show Main");
+    wait_for(
+        || window_size::client_size(main, 400, 576).is_some(),
+        "Back must show Main",
+    );
     exit_from_tray(&mut child);
     assert!(
         matches!(observer.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),

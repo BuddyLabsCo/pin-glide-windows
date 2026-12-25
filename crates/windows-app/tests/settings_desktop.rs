@@ -50,8 +50,8 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::{
             EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-            PostMessageW, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-            WM_RBUTTONUP,
+            PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_APP,
+            WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
         },
     },
 };
@@ -83,14 +83,30 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     let system_chinese = unsafe { GetUserDefaultUILanguage() & 0x03ff == 4 };
     assert_label(main, if system_chinese { "设置" } else { "Settings" });
     capture_client(main, 400, 576, "main-ready");
+    let (x, y) = window_origin(main);
+    // SAFETY: move only the fixture's HWND, as a title-bar drag would.
+    unsafe {
+        assert_ne!(
+            SetWindowPos(
+                main,
+                null_mut(),
+                x + 37,
+                y - 29,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER
+            ),
+            0
+        );
+    }
+    let moved = window_origin(main);
+    assert_ne!(moved, (x, y));
     click(main, 360, 40);
     let settings = wait_for_window(process, |window| {
         window_size::client_size(window, 420, 392).is_some()
     });
-    wait_for(
-        || !visible(main),
-        "Main must be hidden while Settings is open",
-    );
+    assert_eq!(settings, main);
+    assert_eq!(window_origin(settings), moved);
     assert!(fixture.startup().is_some());
     assert_label(
         settings,
@@ -119,12 +135,19 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-en");
     click(settings, 35, 36);
-    wait_for(|| visible(main), "Back must show Main");
+    wait_for(
+        || window_size::client_size(main, 400, 576).is_some(),
+        "Back must show Main",
+    );
+    assert_eq!(window_origin(main), moved);
     assert_label(main, "我的设备");
     assert_label(main, "Paired devices");
 
     click(main, 360, 40);
-    wait_for(|| visible(settings), "Main must reopen Settings");
+    wait_for(
+        || window_size::client_size(settings, 420, 392).is_some(),
+        "Main must reopen Settings",
+    );
     click(settings, 350, 90);
     click(settings, 300, if system_chinese { 94 } else { 134 });
     assert_language(
@@ -164,7 +187,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     seed_registration(&registration, true);
     click(settings, 35, 36);
     wait_for(
-        || visible(main),
+        || window_size::client_size(main, 400, 576).is_some(),
         "Back must show Main after a new Sender arrives",
     );
     assert_label(main, "备用设备");
@@ -186,11 +209,19 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         key(menu, code);
     }
     wait_for(
-        || visible(settings) && !visible(main),
+        || window_size::client_size(settings, 420, 392).is_some(),
         "paired tray action must show Settings",
     );
+    assert_eq!(window_origin(settings), moved);
     drop(child);
     fixture.verify_system_settings();
+}
+
+fn window_origin(window: HWND) -> (i32, i32) {
+    let mut bounds = RECT::default();
+    // SAFETY: the fixture owns this live HWND and the output pointer is writable.
+    assert_ne!(unsafe { GetWindowRect(window, &raw mut bounds) }, 0);
+    (bounds.left, bounds.top)
 }
 
 #[test]

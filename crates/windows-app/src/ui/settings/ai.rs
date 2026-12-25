@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use receiver_core::{CustomModel, ModelSource, SettingsSnapshot};
 use slint::ComponentHandle;
 
-use crate::{CustomEdit, SettingsWindow, application::current_core};
+use crate::{CustomEdit, ReceiverWindow, application::current_core};
 
 #[derive(Default)]
 struct Draft {
@@ -13,7 +13,7 @@ struct Draft {
     touched: [bool; 3],
 }
 
-pub(super) fn connect(window: &SettingsWindow) {
+pub(super) fn connect(window: &ReceiverWindow) {
     let draft = Rc::new(RefCell::new(Draft::default()));
     let weak = window.as_weak();
     window.on_open_ai(move || {
@@ -87,7 +87,7 @@ pub(super) fn connect(window: &SettingsWindow) {
     render(window);
 }
 
-pub(super) fn render(window: &SettingsWindow) {
+pub(super) fn render(window: &ReceiverWindow) {
     let SettingsSnapshot {
         enabled,
         source,
@@ -111,7 +111,7 @@ pub(super) fn render(window: &SettingsWindow) {
     );
 }
 
-fn reset(window: &SettingsWindow, draft: &mut Draft) {
+fn reset(window: &ReceiverWindow, draft: &mut Draft) {
     render(window);
     let custom = current_core().and_then(|core| core.settings().custom);
     window.set_ai_base_url(
@@ -163,7 +163,7 @@ fn reset(window: &SettingsWindow, draft: &mut Draft) {
     );
 }
 
-fn feedback(window: &SettingsWindow, kind: &str) {
+fn feedback(window: &ReceiverWindow, kind: &str) {
     let chinese = window.get_chinese();
     let message = match (kind, chinese) {
         ("missing", true) => "请填写兼容 OpenAI 的接口信息。",
@@ -180,13 +180,13 @@ fn feedback(window: &SettingsWindow, kind: &str) {
     window.set_ai_feedback_error(kind != "missing" && !kind.is_empty());
 }
 
-fn retry_pending(window: &SettingsWindow, draft: &mut Draft) {
+fn retry_pending(window: &ReceiverWindow, draft: &mut Draft) {
     if draft.edited && window.get_ai_committed_enabled() && window.get_ai_committed_custom() {
         edit(window, draft, None);
     }
 }
 
-fn edit(window: &SettingsWindow, draft: &mut Draft, field: Option<CustomEdit>) {
+fn edit(window: &ReceiverWindow, draft: &mut Draft, field: Option<CustomEdit>) {
     if field.is_some() {
         draft.edited = true;
     }
@@ -283,7 +283,7 @@ fn edit(window: &SettingsWindow, draft: &mut Draft, field: Option<CustomEdit>) {
     render(window);
 }
 
-fn reveal(window: &SettingsWindow) {
+fn reveal(window: &ReceiverWindow) {
     if window.get_ai_key_revealed() {
         window.set_ai_key_revealed(false);
         if window.get_ai_saved_key() {

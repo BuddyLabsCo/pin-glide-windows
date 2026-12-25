@@ -12,7 +12,7 @@ use slint::{
 };
 
 use crate::{
-    SettingsWindow,
+    ReceiverWindow,
     platform::{
         self,
         shortcut::{self, ShortcutError},
@@ -20,7 +20,7 @@ use crate::{
     storage::settings::Shortcut,
 };
 
-use super::{PREFERENCES, WINDOW};
+use super::{super::HOST, PREFERENCES};
 
 thread_local! {
     static ERROR: Cell<Option<ShortcutError>> = const { Cell::new(None) };
@@ -35,7 +35,7 @@ pub(crate) fn restore_shortcut() {
     ERROR.set(error.filter(|_| !conflict));
 }
 
-pub(super) fn connect(window: &SettingsWindow) {
+pub(super) fn connect(window: &ReceiverWindow) {
     let weak = window.as_weak();
     window.on_change_shortcut(move || {
         if let Some(window) = weak.upgrade() {
@@ -64,7 +64,7 @@ pub(super) fn connect(window: &SettingsWindow) {
     render(window);
 }
 
-fn start(window: &SettingsWindow) -> Result<(), ShortcutError> {
+fn start(window: &ReceiverWindow) -> Result<(), ShortcutError> {
     let result = window.window().with_winit_window(|native| {
         let handle = native
             .window_handle()
@@ -77,7 +77,7 @@ fn start(window: &SettingsWindow) -> Result<(), ShortcutError> {
     result.unwrap_or(Err(ShortcutError::Register))
 }
 
-pub(super) fn cancel(window: &SettingsWindow) {
+pub(super) fn cancel(window: &ReceiverWindow) {
     if window.get_capturing_shortcut() {
         shortcut::finish_capture();
         window.set_capturing_shortcut(false);
@@ -86,7 +86,7 @@ pub(super) fn cancel(window: &SettingsWindow) {
 }
 
 pub(crate) fn finish_shortcut_capture(apply: bool) {
-    WINDOW.with_borrow(|window| {
+    HOST.with_borrow(|window| {
         let Some(window) = window
             .as_ref()
             .filter(|window| window.get_capturing_shortcut())
@@ -108,7 +108,7 @@ pub(crate) fn finish_shortcut_capture(apply: bool) {
     });
 }
 
-fn save(window: &SettingsWindow, chord: Option<Shortcut>) {
+fn save(window: &ReceiverWindow, chord: Option<Shortcut>) {
     let result = platform::replace_shortcut(chord, || {
         PREFERENCES.with_borrow_mut(|preferences| {
             let state = preferences.as_mut().ok_or(io::ErrorKind::NotFound)?;
@@ -128,7 +128,7 @@ fn save(window: &SettingsWindow, chord: Option<Shortcut>) {
     render(window);
 }
 
-pub(super) fn render(window: &SettingsWindow) {
+pub(super) fn render(window: &ReceiverWindow) {
     let effective = shortcut::effective();
     window.set_shortcut(effective.map_or_else(String::new, Shortcut::label).into());
     window.set_can_clear_shortcut(
