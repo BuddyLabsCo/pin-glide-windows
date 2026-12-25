@@ -1,6 +1,6 @@
 use std::{
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use tokio::sync::{oneshot, watch};
@@ -14,28 +14,34 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-pub(in crate::process) enum PairingRequest {
-    Explicit(PairingStart),
-    Startup(PairingStart, bool),
+pub(in crate::process) enum PairingRequest<'a> {
+    Explicit(PairingStart, Option<&'a PairingObserver>),
+    Startup(PairingStart, bool, Option<&'a PairingObserver>),
 }
 
-impl PairingRequest {
+impl<'a> PairingRequest<'a> {
+    fn previous(self) -> Option<&'a PairingObserver> {
+        match self {
+            Self::Explicit(_, previous) | Self::Startup(_, _, previous) => previous,
+        }
+    }
+
     fn can_attach(self) -> bool {
         matches!(
             self,
-            Self::Startup(..) | Self::Explicit(PairingStart::PairOrResume)
+            Self::Startup(..) | Self::Explicit(PairingStart::PairOrResume, _)
         )
     }
 
     fn resolve(self, core: &Core) -> (PairingStart, bool) {
         let startup = || PairingStart::stored_startup(Some(&core.registration));
         match self {
-            Self::Startup(start, recovering) => (start, recovering),
-            Self::Explicit(PairingStart::PairOrResume) => {
+            Self::Startup(start, recovering, _) => (start, recovering),
+            Self::Explicit(PairingStart::PairOrResume, _) => {
                 PairingStart::enrollment_startup(startup())
                     .unwrap_or((PairingStart::PairOrResume, false))
             }
-            Self::Explicit(PairingStart::ResumePending) => (
+            Self::Explicit(PairingStart::ResumePending, _) => (
                 PairingStart::ResumePending,
                 matches!(
                     startup(),
@@ -44,7 +50,7 @@ impl PairingRequest {
                     }
                 ),
             ),
-            Self::Explicit(start) => (start, start == PairingStart::RecoverReceiver),
+            Self::Explicit(start, _) => (start, start == PairingStart::RecoverReceiver),
         }
     }
 }
@@ -53,14 +59,14 @@ impl Core {
     pub(in crate::process) fn launch_pairing(
         &self,
         connect: impl FnOnce() -> Option<Service> + Send + 'static,
-        request: PairingRequest,
+        request: PairingRequest<'_>,
         settings: PairingSettings,
         receive: Option<Arc<dyn Fn(ReceivedSms) + Send + Sync>>,
         scoped_reception: bool,
-        previous: Option<&PairingObserver>,
+        mut current: MutexGuard<'_, Option<PairingOperation>>,
     ) -> io::Result<PairingOperation> {
         let (start, recovering_receiver) = request.resolve(self);
-        let mut current = self.pairing_operation.lock().unwrap();
+        let previous = request.previous();
         if let Some(operation) = current
             .as_ref()
             .filter(|operation| operation.enrollment_active())

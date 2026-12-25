@@ -102,6 +102,8 @@ pub struct Core {
     pairing_operation: Mutex<Option<PairingOperation>>,
     #[cfg(test)]
     before_startup_status: Option<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    after_startup_attach: Option<Box<dyn Fn() + Send + Sync>>,
     #[cfg(feature = "test-support")]
     fail_pairing_spawn: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -350,6 +352,8 @@ impl Core {
             pairing_operation: Mutex::default(),
             #[cfg(test)]
             before_startup_status: None,
+            #[cfg(test)]
+            after_startup_attach: None,
             #[cfg(feature = "test-support")]
             fail_pairing_spawn: Default::default(),
             #[cfg(test)]

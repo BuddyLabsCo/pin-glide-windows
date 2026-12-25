@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, Weak,
@@ -21,6 +22,26 @@ pub(super) struct RegistrationChanges {
 
 static WATCHED: LazyLock<Mutex<BTreeMap<PathBuf, Weak<RegistrationChanges>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+pub(super) enum ReadFailure {
+    Record(io::Error),
+    Cleanup(io::Error),
+}
+
+impl From<ReadFailure> for io::Error {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Record(error) | ReadFailure::Cleanup(error) => error,
+        }
+    }
+}
+
+pub(super) fn malformed_record(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    )
+}
 
 pub enum ReceiverStartup {
     Unregistered,
@@ -60,10 +81,24 @@ impl RegistrationStore {
                             .unwrap_or(DeliveryStatus::MissingCredential),
                     )
                 },
-                |credential| ReceiverStartup::Registered(Box::new(credential)),
+                |credential| self.admit_credential(credential),
             ),
             Ok((None, _)) => ReceiverStartup::Unregistered,
             Err(_) => ReceiverStartup::Unavailable,
+        }
+    }
+
+    fn admit_credential(&self, credential: ReceiverCredential) -> ReceiverStartup {
+        // Credential recovery can overlap a storage change before the Delivery worker starts.
+        match self.read_enrollment(EnrollmentMode::Resume) {
+            Ok((Some(pending), _)) => ReceiverStartup::PendingEnrollment {
+                recovering_receiver: pending.recovering_receiver,
+            },
+            Ok((None, active)) if credential.authorizes(&active) => {
+                ReceiverStartup::Registered(Box::new(credential))
+            }
+            Ok((None, active)) if !active.has_registration() => ReceiverStartup::Unregistered,
+            _ => ReceiverStartup::Unavailable,
         }
     }
 
@@ -78,8 +113,12 @@ impl RegistrationStore {
         self.receiver_authorization_failure() == Some(crate::DeliveryStatus::Revoked)
     }
 
-    pub fn snapshot(&self) -> std::io::Result<RegistrationSnapshot> {
-        let stored = self.read()?;
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn snapshot(&self) -> io::Result<RegistrationSnapshot> {
+        Ok(self.snapshot_of(self.read()?))
+    }
+
+    pub(super) fn snapshot_of(&self, stored: super::Registration) -> RegistrationSnapshot {
         let status = if stored.receiver_revoked {
             RegistrationStatus::Revoked
         } else if !stored.has_registration() {
@@ -99,7 +138,7 @@ impl RegistrationStore {
                 name: pairing.name.unwrap_or_default(),
             })
             .collect();
-        Ok(RegistrationSnapshot { status, pairings })
+        RegistrationSnapshot { status, pairings }
     }
 
     /// Whether an active Pairing has recoverable key material.

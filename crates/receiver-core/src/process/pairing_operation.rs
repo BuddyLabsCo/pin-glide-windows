@@ -304,11 +304,11 @@ impl Core {
         }
         self.launch_pairing(
             || service,
-            launch::PairingRequest::Explicit(start),
+            launch::PairingRequest::Explicit(start, None),
             settings,
             None,
             false,
-            None,
+            self.pairing_operation.lock().unwrap(),
         )
     }
 
@@ -337,11 +337,11 @@ impl Core {
     ) -> io::Result<PairingOperation> {
         self.launch_pairing(
             connect,
-            launch::PairingRequest::Explicit(start),
+            launch::PairingRequest::Explicit(start, None),
             settings,
             receive,
             true,
-            None,
+            self.pairing_operation.lock().unwrap(),
         )
     }
 

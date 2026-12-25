@@ -282,6 +282,12 @@ fn registered_window(
     let pairing_store = store.clone();
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
+        if window.get_registration_unavailable() {
+            if let Err(error) = retry_registration(&window, &pairing_store) {
+                eprintln!("Could not retry Receiver startup: {error}");
+            }
+            return;
+        }
         let Some(phase) = pairing_store.pairing_action() else {
             return;
         };
@@ -306,6 +312,27 @@ fn registered_window(
     refresh_main(&window, snapshot);
     register_sender_actions(&window, store.clone());
     Ok(Some(window))
+}
+
+fn retry_registration(
+    window: &MainWindow,
+    store: &ReceiverRegistration,
+) -> Result<(), PlatformError> {
+    let (startup, operation) = crate::application::start_receiver();
+    if let Some(operation) = operation {
+        replace_registered(Some(operation));
+        pairing::resume_pairing()?;
+        pairing::reopen()?;
+        if pairing::visible_pairing().is_some() {
+            window.hide()?;
+        }
+    } else if startup == receiver_core::ReceptionStartup::Unregistered {
+        show_welcome()?;
+        window.hide()?;
+    } else if startup == receiver_core::ReceptionStartup::Registered {
+        refresh_main(window, store.snapshot());
+    }
+    Ok(())
 }
 
 fn show_main(window: &MainWindow) -> Result<(), PlatformError> {

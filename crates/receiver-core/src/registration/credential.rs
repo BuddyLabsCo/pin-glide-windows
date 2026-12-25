@@ -34,6 +34,10 @@ impl CredentialRejection {
 }
 
 impl RegistrationStore {
+    pub fn receiver_authorization_failure(&self) -> Option<crate::DeliveryStatus> {
+        self.read().ok()?.authorization_failure()
+    }
+
     pub fn recovery_target(&self) -> io::Result<String> {
         let active = self.read()?;
         if active.receiver_revoked || active.credential(self).is_ok() {
@@ -179,13 +183,7 @@ impl ReceiverCredential {
             {
                 return Ok(registration.receiver_credential_rejected);
             }
-            Err(error)
-                if !issued
-                    || !matches!(
-                        error.kind(),
-                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                    ) =>
-            {
+            Err(error) if !issued || !super::changes::malformed_record(&error) => {
                 return Err(error);
             }
             _ => {}

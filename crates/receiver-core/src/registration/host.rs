@@ -34,20 +34,19 @@ impl ReceiverRegistration {
         {
             return Self::empty_snapshot(RegistrationStatus::Revoked);
         }
-        self.store.snapshot().unwrap_or_else(|_| {
-            let malformed = RegistrationStore::read_file(self.store.path()).is_err_and(|error| {
-                matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                )
-            });
-            let status = if malformed && self.store.enrollment().is_ok() {
-                RegistrationStatus::Malformed
-            } else {
-                RegistrationStatus::Unavailable
-            };
-            Self::empty_snapshot(status)
-        })
+        use super::changes::{ReadFailure, malformed_record};
+        match self.store.read_committed(RegistrationStore::read_file) {
+            Ok(stored) => self.store.snapshot_of(stored),
+            Err(ReadFailure::Record(error))
+                if malformed_record(&error)
+                    && self.store.staged_work().is_ok_and(|(_, pending)| {
+                        pending.is_none_or(|pending| !pending.recovering_receiver)
+                    }) =>
+            {
+                Self::empty_snapshot(RegistrationStatus::Malformed)
+            }
+            Err(_) => Self::empty_snapshot(RegistrationStatus::Unavailable),
+        }
     }
 
     fn empty_snapshot(status: RegistrationStatus) -> RegistrationSnapshot {

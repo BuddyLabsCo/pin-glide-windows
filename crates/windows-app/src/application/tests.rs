@@ -24,6 +24,45 @@ mod enrollment;
 mod recovery;
 
 #[test]
+fn main_retry_starts_reception_after_storage_is_restored_without_creating_a_pairing() {
+    in_test_process(|directory| {
+        use slint::ComponentHandle;
+        crate::startup_tests::select_test_backend().unwrap();
+        let path = directory.join("registration.json");
+        std::fs::write(&path, br#"{"version":99}"#).unwrap();
+        let (listener, service) = listen();
+        let process = Process::start(Some(service)).unwrap();
+        ui::open();
+        let main = ui::visible_main().unwrap();
+        assert!(main.get_registration_unavailable());
+
+        register(directory, "Restored");
+        main.invoke_open_pairing();
+        assert!(main.window().is_visible());
+        assert!(!main.get_registration_unavailable());
+        let tls = acceptor();
+        let items = json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]});
+        let mut socket = accept_delivery(respond_before_delivery(&tls, &listener, &items));
+        write_response(
+            &mut accept_pairing_snapshot(&tls, &listener, RECEIVER_TOKEN),
+            "200 OK",
+            &items,
+        );
+        let core = current_core().unwrap();
+        wait_for(
+            || core.snapshot().delivery == DeliveryStatus::Ready,
+            "restored registration is Ready",
+        );
+        assert!(core.pairing_operation().is_none());
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        drop(process);
+        assert_peer_left(&mut socket);
+    });
+}
+
+#[test]
 fn isolated_fixture_has_no_default_service_connection() {
     const ORIGIN: &str = "https://127.0.0.1:12345";
     run_isolated(

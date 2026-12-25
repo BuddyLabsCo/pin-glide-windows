@@ -224,11 +224,11 @@ impl crate::Core {
         };
         self.launch_pairing(
             || service,
-            super::launch::PairingRequest::Explicit(intent),
+            super::launch::PairingRequest::Explicit(intent, Some(observer)),
             settings,
             None,
             false,
-            Some(observer),
+            self.pairing_operation.lock().unwrap(),
         )
         .map(Some)
     }
