@@ -10,10 +10,7 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM},
-    Graphics::Gdi::{
-        CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-        MonitorFromWindow, SetWindowRgn,
-    },
+    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, MONITOR_DEFAULTTOPRIMARY, SetWindowRgn},
     System::RemoteDesktop::{
         WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
         WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
@@ -22,10 +19,10 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, LWA_ALPHA, STYLESTRUCT,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
-            SetWindowLongPtrW, SetWindowPos, WM_DPICHANGED, WM_NCDESTROY, WM_SIZE,
-            WM_STYLECHANGING, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, STYLESTRUCT, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+            SetWindowPos, WM_DPICHANGED, WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
     },
 };
@@ -164,25 +161,10 @@ fn queue_popup_resize() {
 }
 
 pub(crate) fn popup_work_area(hwnd: HWND) -> io::Result<RECT> {
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: callers keep the HWND live and monitor is writable.
-    unsafe {
-        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        super::win32_result(GetMonitorInfoW(display, &raw mut monitor))?;
-        #[cfg(test)]
-        super::NATIVE_WORK_AREA_READS.set(super::NATIVE_WORK_AREA_READS.get() + 1);
-    }
-    Ok(monitor.rcWork)
-}
-
-pub(crate) fn popup_bounds(hwnd: HWND) -> io::Result<RECT> {
-    let mut bounds = RECT::default();
-    // SAFETY: callers keep the HWND live and bounds is writable.
-    unsafe { super::win32_result(GetWindowRect(hwnd, &raw mut bounds))? };
-    Ok(bounds)
+    let work = super::window_geometry::work_area(hwnd, MONITOR_DEFAULTTOPRIMARY)?;
+    #[cfg(test)]
+    super::NATIVE_WORK_AREA_READS.set(super::NATIVE_WORK_AREA_READS.get() + 1);
+    Ok(work)
 }
 
 pub(crate) fn position_popup(hwnd: HWND, position: PhysicalPosition) -> io::Result<()> {

@@ -223,7 +223,7 @@ impl Stack {
         for (&id, popup) in &self.visible {
             // The newest popup determines the margins when only one can fit.
             vertical_margin = area.constrain(&popup.window);
-            bounds.push((id, platform::popup_bounds(popup.hwnd)?));
+            bounds.push((id, platform::window_bounds(popup.hwnd)?));
         }
         let mut available = work_bottom - top - 2 * vertical_margin + gap;
         let fitting = bounds
@@ -382,7 +382,7 @@ impl Stack {
 }
 
 fn start_exit(popup: &mut Popup, started: Instant) -> io::Result<()> {
-    let bounds = platform::popup_bounds(popup.hwnd)?;
+    let bounds = platform::window_bounds(popup.hwnd)?;
     let offset = (12.0 * popup.window.window().scale_factor()).round() as i32;
     platform::prepare_popup_exit(popup.hwnd)?;
     let from = Frame {
@@ -422,7 +422,7 @@ pub(super) fn refresh_layout(resized: bool) {
             .and_then(|(_, anchor)| WorkArea::read(anchor.hwnd, &anchor.window).ok());
         let size_changed = resized
             && stack.visible.values().any(|popup| {
-                platform::popup_bounds(popup.hwnd).is_ok_and(|bounds| extent(bounds) != popup.size)
+                platform::window_bounds(popup.hwnd).is_ok_and(|bounds| extent(bounds) != popup.size)
             });
         for popup in stack.visible.values() {
             popup.window.set_motion_enabled(animate);

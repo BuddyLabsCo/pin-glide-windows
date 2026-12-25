@@ -6,6 +6,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::*;
+use crate::ui::test_windows::pause;
 use gallery::{Sample, samples};
 
 #[cfg(debug_assertions)]
@@ -413,7 +414,7 @@ fn handle(popup: &SmsWindow) -> HWND {
 }
 
 fn bounds(popup: &SmsWindow) -> RECT {
-    platform::popup_bounds(handle(popup)).unwrap()
+    platform::window_bounds(handle(popup)).unwrap()
 }
 
 fn alpha(popup: &SmsWindow) -> u8 {
@@ -453,12 +454,4 @@ async fn until(limit: Duration, ready: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "desktop state did not settle");
         pause(10).await;
     }
-}
-
-async fn pause(millis: u64) {
-    let (send, receive) = tokio::sync::oneshot::channel();
-    Timer::single_shot(Duration::from_millis(millis), move || {
-        let _ = send.send(());
-    });
-    receive.await.unwrap();
 }
