@@ -309,12 +309,18 @@ pub fn credential_ready(socket: &mut Socket, stream: &mut Connection, mut claime
 
 pub fn assert_peer_left(socket: &mut Socket) {
     use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
-    assert!(matches!(
-        socket.read(),
-        Ok(Message::Close(_))
-            | Err(Error::ConnectionClosed
-                | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
-    ));
+    let frame = socket.read();
+    let reset = matches!(&frame, Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::ConnectionReset);
+    assert!(
+        reset
+            || matches!(
+                frame,
+                Ok(Message::Close(_))
+                    | Err(Error::ConnectionClosed
+                        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+            ),
+        "expected the peer to disconnect, got {frame:?}"
+    );
 }
 
 pub fn assert_redeem(

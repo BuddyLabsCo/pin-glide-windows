@@ -36,7 +36,7 @@ pub use sms::synthetic_popup_windows;
 pub(crate) use sms::{show_original, show_update};
 
 pub(crate) fn start_receiver() -> bool {
-    if pairing::active_enrollment().is_some() {
+    if pairing::has_enrollment_view() {
         return false;
     }
     if REGISTERED.with_borrow(|registered| {
@@ -260,11 +260,8 @@ fn registered_window(
     chinese: bool,
 ) -> Result<Option<MainWindow>, PlatformError> {
     let store = &receiver.store;
-    let snapshot = store.snapshot().ok();
-    if snapshot
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.status == RegistrationStatus::Unregistered)
-    {
+    let snapshot = store.snapshot();
+    if snapshot.status == RegistrationStatus::Unregistered {
         return Ok(None);
     }
     let window = MAIN.with_borrow_mut(|main| {
@@ -285,8 +282,7 @@ fn registered_window(
     let pairing_store = store.clone();
     window.on_open_pairing(move || {
         let Some(window) = weak.upgrade() else { return };
-        let Some(phase) = pairing::active_enrollment().or_else(|| pairing_store.pairing_action())
-        else {
+        let Some(phase) = pairing_store.pairing_action() else {
             return;
         };
         let result = pairing::open_from_main(window.get_chinese(), start.clone(), phase);
@@ -307,17 +303,7 @@ fn registered_window(
             eprintln!("Could not open Settings: {error}");
         }
     });
-    if let Some(snapshot) = snapshot {
-        refresh_main(&window, snapshot);
-    } else if window.get_sender_devices().row_count() == 0
-        && !window.get_receiver_revoked()
-        && !matches!(
-            delivery_status(),
-            DeliveryStatus::RegistrationUnavailable | DeliveryStatus::Ready
-        )
-    {
-        window.set_receiver_credential_missing(true);
-    }
+    refresh_main(&window, snapshot);
     register_sender_actions(&window, store.clone());
     Ok(Some(window))
 }
@@ -333,9 +319,8 @@ fn refresh_visible_main() {
     MAIN.with_borrow(|main| {
         if let Some((window, receiver)) = main
             && window.window().is_visible()
-            && let Ok(snapshot) = receiver.store.snapshot()
         {
-            refresh_main(window, snapshot);
+            refresh_main(window, receiver.store.snapshot());
         }
     });
 }
@@ -344,6 +329,8 @@ fn refresh_main(window: &MainWindow, snapshot: RegistrationSnapshot) {
     window.set_receiver_revoked(snapshot.status == RegistrationStatus::Revoked);
     window
         .set_receiver_credential_missing(snapshot.status == RegistrationStatus::MissingCredential);
+    window.set_registration_malformed(snapshot.status == RegistrationStatus::Malformed);
+    window.set_registration_unavailable(snapshot.status == RegistrationStatus::Unavailable);
     let devices = if snapshot.status == RegistrationStatus::Registered {
         snapshot.pairings
     } else {

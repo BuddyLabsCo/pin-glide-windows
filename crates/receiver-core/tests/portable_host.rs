@@ -7,11 +7,10 @@ use std::{
 
 use native_tls::TlsAcceptor;
 use receiver_core::{
-    Command, Core, DeliveryStatus, Event, PairingOperation, PairingOutcome, PairingProgress,
-    PairingSettings, PairingStart, ReceptionStartup, RegistrationStatus, Service,
+    Command, Core, DeliveryStatus, Event, ExtractionState, PairingOperation, PairingOutcome,
+    PairingProgress, PairingSettings, PairingStart, ReceptionStartup, RegistrationStatus, Service,
 };
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
 
 #[path = "support/pairing_peer.rs"]
 mod peer;
@@ -23,13 +22,14 @@ use peer::*;
 const REPLACEMENT_TOKEN: &str = "synthetic-replacement-r";
 const ORIGINAL: &str = "Private synthetic SMS 581020";
 const CUSTOM_KEY: &str = "synthetic-private-model-key";
-const CUSTOM_ORIGIN: &str = "https://localhost:1";
+const OTP: &str = "581020";
 
 #[test]
 fn portable_host_pairs_adds_restarts_recovers_and_stops() {
     let directory = tempfile::tempdir().unwrap();
     let mut storage = platform::storage(&directory);
     let (listener, service) = listen();
+    let model = TcpListener::bind("127.0.0.1:0").unwrap();
     let peer = ServicePeer {
         listener,
         tls: acceptor(),
@@ -47,8 +47,13 @@ fn portable_host_pairs_adds_restarts_recovers_and_stops() {
     core.set_model_source(receiver_core::ModelSource::Custom)
         .unwrap();
     core.set_extraction_enabled(true).unwrap();
-    core.save_custom_model(CUSTOM_ORIGIN, "synthetic-model", "", Some(CUSTOM_KEY))
-        .unwrap();
+    core.save_custom_model(
+        &custom_origin(&model),
+        "synthetic-model",
+        "",
+        Some(CUSTOM_KEY),
+    )
+    .unwrap();
     core.set_extraction_enabled(false).unwrap();
     let enrollment = peer.begin(&core, &settings, PairingStart::PairOrResume);
     let (mut events, state, first_key) = peer.scan(
@@ -83,24 +88,17 @@ fn portable_host_pairs_adds_restarts_recovers_and_stops() {
     let canceled = peer.begin(&core, &settings, add);
     let (mut events, mut state, _) =
         peer.scan(&canceled, "cancel", "add_sender", "discarded", "sender-2");
-    let _report = accept_completion(peer.request(), "cancel").into_inner();
-    core.commands.submit(Command::CancelPairing).unwrap();
-    assert_delete(peer.request(), "cancel");
+    let _report = accept_completion(peer.request(), "cancel");
+    // The milestone is on the wire while the authenticated HTTP report is still awaiting its reply.
     state["state"] = json!("completed");
     state["receiverConfirmed"] = json!(true);
     state["senderConfirmed"] = json!(true);
-    let _ = events.send(Message::text(
-        json!({"type":"pairing_state","version":2,"session":state}).to_string(),
-    ));
+    send_state(&mut events, state);
+    core.commands.submit(Command::CancelPairing).unwrap();
+    assert_delete(peer.request(), "cancel");
+    assert_peer_left(&mut events);
     wait_for(|| canceled.progress() == PairingProgress::Finished(PairingOutcome::Canceled));
-    assert_eq!(
-        core.receiver_registration()
-            .snapshot()
-            .unwrap()
-            .pairings
-            .len(),
-        1
-    );
+    assert_eq!(core.receiver_registration().snapshot().pairings.len(), 1);
 
     let added = peer.begin(&core, &settings, add);
     let (mut events, mut state, second_key) =
@@ -164,13 +162,14 @@ fn portable_host_pairs_adds_restarts_recovers_and_stops() {
         core.receiver_registration().pairing_action(),
         Some(PairingStart::RecoverReceiver)
     );
-    assert_recovery(&core, &settings, &peer, &second_key);
+    assert_recovery(&core, &settings, &peer, &model, &second_key);
 }
 
 fn assert_recovery(
     core: &Core,
     settings: &PairingSettings,
     peer: &ServicePeer,
+    model: &TcpListener,
     second_key: &[u8; 32],
 ) {
     let recovery = peer.begin(core, settings, PairingStart::RecoverReceiver);
@@ -210,7 +209,22 @@ fn assert_recovery(
     peer.reconcile(REPLACEMENT_TOKEN, &pairings(true));
     wait_for(|| core.snapshot().delivery == DeliveryStatus::Ready);
     assert_eq!(recovery.progress(), PairingProgress::RecoveryConnected);
+    assert!(!core.settings().enabled);
+    core.set_extraction_enabled(true).unwrap();
     let original = deliver(core, &mut delivery, "pairing-2", "sender-2", second_key, 4);
+    respond_with_otp(model);
+    let order = original.original.arrival.order;
+    wait_for(|| {
+        std::iter::from_fn(|| core.next_event()).any(|event| {
+            matches!(event, Event::PopupUpdate(update) if update.source.order() == order
+            && matches!(update.state, ExtractionState::Finished(Some(ref code)) if code == OTP))
+        })
+    });
+    let latest = core
+        .latest_otp()
+        .expect("Custom provider made an OTP available");
+    assert_eq!(latest.code(), OTP);
+    assert_private_views(core);
     send_event(
         &mut delivery,
         json!({"type":"device_revoked","version":2,"receiverId":"receiver-1"}),
@@ -218,23 +232,16 @@ fn assert_recovery(
     wait_for(|| core.snapshot().delivery == DeliveryStatus::Revoked);
     assert!(!original.source.is_active());
     assert_eq!(
-        core.receiver_registration().snapshot().unwrap().status,
+        core.receiver_registration().snapshot().status,
         RegistrationStatus::Revoked
     );
-    assert!(
-        core.receiver_registration()
-            .snapshot()
-            .unwrap()
-            .pairings
-            .is_empty()
-    );
+    assert!(core.receiver_registration().snapshot().pairings.is_empty());
     assert!(core.latest_otp().is_none());
-    assert!(!core.settings().enabled);
-    core.set_model_source(receiver_core::ModelSource::Custom)
-        .unwrap();
-    core.set_extraction_enabled(true).unwrap();
+    assert!(!latest.is_current());
     assert_eq!(
-        core.reveal_custom_key(CUSTOM_ORIGIN).unwrap().as_str(),
+        core.reveal_custom_key(&custom_origin(model))
+            .unwrap()
+            .as_str(),
         CUSTOM_KEY
     );
     core.set_extraction_enabled(false).unwrap();
@@ -362,22 +369,39 @@ fn deliver(
     let original = original.unwrap();
     assert_eq!(original.original.body, ORIGINAL);
     assert_eq!(original.original.pairing_id, pairing);
+    assert_private_views(core);
+    original
+}
+
+fn assert_private_views(core: &Core) {
     let views = format!(
         "{:?} {:?} {:?}",
         core.snapshot(),
         core.settings(),
-        core.receiver_registration().snapshot().unwrap()
+        core.receiver_registration().snapshot()
     );
-    for secret in [
-        ORIGINAL,
-        "581020",
-        RECEIVER_TOKEN,
-        REPLACEMENT_TOKEN,
-        CUSTOM_KEY,
-    ] {
+    for secret in [ORIGINAL, OTP, RECEIVER_TOKEN, REPLACEMENT_TOKEN, CUSTOM_KEY] {
         assert!(!views.contains(secret));
     }
-    original
+}
+
+fn custom_origin(model: &TcpListener) -> String {
+    format!("http://{}/v1", model.local_addr().unwrap())
+}
+
+fn respond_with_otp(model: &TcpListener) {
+    let mut stream = BufReader::new(tls::accept_loopback(model));
+    let (request, headers, body) = read_request_parts(&mut stream);
+    assert_eq!(request, "POST /v1/chat/completions HTTP/1.1\r\n");
+    assert_bearer(&headers, CUSTOM_KEY);
+    assert!(String::from_utf8(body).unwrap().contains(ORIGINAL));
+    write_response(
+        stream.get_mut(),
+        "200 OK",
+        &json!({
+            "choices": [{"finish_reason":"stop", "message":{"content":json!({"otp":OTP}).to_string()}}]
+        }),
+    );
 }
 
 #[track_caller]

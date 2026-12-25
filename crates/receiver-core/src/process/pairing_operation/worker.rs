@@ -2,8 +2,7 @@ use std::{io, sync::Arc};
 
 use super::{
     DeliveryStatus, PairingAttempt, PairingOperation, PairingOutcome, PairingProgress,
-    PairingSettings, PairingStart, PairingStatus, PairingWork, ProgressUpdates, ReceptionStartup,
-    Service,
+    PairingSettings, PairingStart, PairingStatus, PairingWork, ProgressUpdates, Service,
     enrollment::{EnrollmentStart, finish_enrollment},
 };
 use crate::{
@@ -134,7 +133,7 @@ async fn receive_registered(
     let owner = &work.reception;
     let task = {
         let mut active = owner.active.lock().unwrap();
-        let Ok(ReceptionAdmission::Inspect(startup, observer)) = owner.admit_startup(&active)
+        let Ok(ReceptionAdmission::Inspect(startup, observer)) = owner.admit_startup(&active, None)
         else {
             return;
         };
@@ -184,7 +183,7 @@ async fn receive_registered(
 }
 
 impl crate::Core {
-    /// Reattach startup to enrollment already in progress.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn enrollment_operation(&self) -> Option<super::PairingOperation> {
         self.pairing_operation().filter(|operation| {
             operation
@@ -212,25 +211,9 @@ impl crate::Core {
             .ok_or(io::ErrorKind::InvalidInput)?;
         let intent = match (previous.intent, outcome) {
             (_, PairingOutcome::EnrollmentUnavailable) => {
-                match PairingStart::stored_startup(Some(&self.registration)) {
-                    ReceptionStartup::Registered => {
-                        if !Arc::ptr_eq(&observer.commands, &self.commands)
-                            || observer.status().is_none()
-                        {
-                            return Err(io::ErrorKind::BrokenPipe.into());
-                        }
-                        self.start_reception(
-                            service,
-                            &settings.connectivity,
-                            settings.unlocked_epoch,
-                            settings.test_code,
-                        )?;
-                        return Ok(None);
-                    }
-                    ReceptionStartup::PendingEnrollment { .. } => PairingStart::ResumePending,
-                    ReceptionStartup::Unavailable => PairingStart::StartupUnavailable,
-                    ReceptionStartup::Unregistered => PairingStart::PairOrResume,
-                }
+                return self
+                    .start_receiver_from(service, settings, Some(observer))
+                    .map(|(_, operation)| operation);
             }
             (PairingStart::StartupUnavailable, _) => PairingStart::PairOrResume,
             (PairingStart::ResumePending, _) if previous.recovering_receiver => {
@@ -239,8 +222,15 @@ impl crate::Core {
             (PairingStart::ResumePending, _) => PairingStart::Fresh,
             (intent, _) => intent,
         };
-        self.launch_pairing(|| service, intent, settings, None, false, Some(observer))
-            .map(Some)
+        self.launch_pairing(
+            || service,
+            super::launch::PairingRequest::Explicit(intent),
+            settings,
+            None,
+            false,
+            Some(observer),
+        )
+        .map(Some)
     }
 
     pub(super) fn spawn_pairing_worker(

@@ -7,6 +7,8 @@ export component MainWindow inherits Window {
     in property <bool> chinese;
     in property <bool> receiver-revoked;
     in property <bool> receiver-credential-missing;
+    in property <bool> registration-malformed;
+    in property <bool> registration-unavailable;
     in property <[SenderRowData]> sender-devices;
     private property <int> editor: -1;
     private property <string> editor-error;
@@ -204,7 +206,9 @@ export component MainWindow inherits Window {
                 width: parent.width - 32px;
                 height: 40px;
                 border-radius: 6px;
-                property <string> label: root.chinese ? "配对新设备" : "Pair a new device";
+                property <string> label: root.registration-unavailable
+                    ? (root.chinese ? "重试" : "Retry")
+                    : (root.chinese ? "配对新设备" : "Pair a new device");
                 background: #006b60;
                 accessible-role: button;
                 accessible-label: self.label;
@@ -285,6 +289,8 @@ export component MainWindow inherits Window {
                                 ? (root.chinese ? "此接收端已被移除。" : "This Receiver has been removed.")
                                 : root.receiver-credential-missing
                                 ? (root.chinese ? "无法读取本地接收凭据。" : "Could not read the local Receiver credential.")
+                                : root.registration-malformed || root.registration-unavailable
+                                ? (root.chinese ? "无法读取本地接收端注册信息。" : "Could not read the local Receiver registration.")
                                 : (root.chinese ? "还没有已配对的设备。" : "No devices paired yet.");
                             font-size: 13px;
                             color: #65716e;

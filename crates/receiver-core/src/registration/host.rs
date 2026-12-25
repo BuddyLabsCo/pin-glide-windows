@@ -26,29 +26,63 @@ impl ReceiverRegistration {
         }
     }
 
-    pub fn snapshot(&self) -> io::Result<RegistrationSnapshot> {
+    pub fn snapshot(&self) -> RegistrationSnapshot {
         if self
             .commands
             .as_ref()
             .is_some_and(|commands| commands.delivery_status() == DeliveryStatus::Revoked)
         {
-            return Ok(RegistrationSnapshot {
-                status: RegistrationStatus::Revoked,
-                pairings: Vec::new(),
-            });
+            return Self::empty_snapshot(RegistrationStatus::Revoked);
         }
-        self.store.snapshot()
+        self.store.snapshot().unwrap_or_else(|_| {
+            let malformed = RegistrationStore::read_file(self.store.path()).is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                )
+            });
+            let status = if malformed && self.store.enrollment().is_ok() {
+                RegistrationStatus::Malformed
+            } else {
+                RegistrationStatus::Unavailable
+            };
+            Self::empty_snapshot(status)
+        })
+    }
+
+    fn empty_snapshot(status: RegistrationStatus) -> RegistrationSnapshot {
+        RegistrationSnapshot {
+            status,
+            pairings: Vec::new(),
+        }
     }
 
     pub fn pairing_action(&self) -> Option<PairingStart> {
-        let status = self.snapshot().ok()?.status;
-        match status {
+        if self
+            .commands
+            .as_ref()
+            .is_some_and(|commands| commands.enrollment_active())
+        {
+            return Some(PairingStart::PairOrResume);
+        }
+        match self.snapshot().status {
             RegistrationStatus::Registered => self.reconciled().then_some(PairingStart::AddSender),
             RegistrationStatus::MissingCredential if self.store.recovery_target().is_ok() => {
                 Some(PairingStart::RecoverReceiver)
             }
             RegistrationStatus::Unregistered => Some(PairingStart::PairOrResume),
-            _ => Some(PairingStart::Fresh),
+            RegistrationStatus::Unavailable => Some(PairingStart::StartupUnavailable),
+            RegistrationStatus::Malformed
+                if matches!(
+                    self.store.startup(),
+                    super::ReceiverStartup::PendingEnrollment { .. }
+                ) =>
+            {
+                Some(PairingStart::PairOrResume)
+            }
+            RegistrationStatus::MissingCredential
+            | RegistrationStatus::Malformed
+            | RegistrationStatus::Revoked => Some(PairingStart::Fresh),
         }
     }
 
@@ -91,15 +125,29 @@ impl ReceiverRegistration {
     }
 
     pub fn rename_sender(&self, pairing_id: &str, name: &[u16]) -> Result<String, SenderNameError> {
+        let _admitted = self
+            .commands
+            .as_ref()
+            .map(|commands| commands.lock_sender_edits())
+            .transpose()?;
         self.store.rename_sender(pairing_id, name)
     }
 
     pub fn delete_unreadable_pairing(&self, pairing_id: &str) -> io::Result<()> {
+        let _admitted = self
+            .commands
+            .as_ref()
+            .map(|commands| commands.lock_sender_edits())
+            .transpose()?;
         self.store.delete_unreadable_pairing(pairing_id)
     }
 
     #[cfg(feature = "test-support")]
-    pub fn stored_startup(&self) -> crate::ReceptionStartup {
-        PairingStart::stored_startup(Some(&self.store))
+    pub fn stored_startup(&self) -> (crate::ReceptionStartup, Option<PairingStart>) {
+        let startup = PairingStart::stored_startup(Some(&self.store));
+        (
+            startup,
+            PairingStart::enrollment_startup(startup).map(|(start, _)| start),
+        )
     }
 }

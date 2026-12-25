@@ -42,8 +42,7 @@ impl PairingStart {
         }
     }
 
-    #[doc(hidden)]
-    pub fn enrollment_startup(startup: ReceptionStartup) -> Option<(Self, bool)> {
+    pub(crate) fn enrollment_startup(startup: ReceptionStartup) -> Option<(Self, bool)> {
         Some(match startup {
             ReceptionStartup::PendingEnrollment {
                 recovering_receiver,
@@ -141,28 +140,44 @@ impl Core {
         service: Option<Service>,
         settings: super::PairingSettings,
     ) -> io::Result<(ReceptionStartup, Option<super::PairingOperation>)> {
-        let _startup = self.startup.lock().unwrap();
-        let startup = self.start_reception(
+        self.start_receiver_from(service, settings, None)
+    }
+
+    pub(super) fn start_receiver_from(
+        &self,
+        service: Option<Service>,
+        settings: super::PairingSettings,
+        previous: Option<&PairingObserver>,
+    ) -> io::Result<(ReceptionStartup, Option<super::PairingOperation>)> {
+        use super::pairing_operation::launch::PairingRequest;
+        let (startup, status) = self.prepare_reception(
             service.clone(),
             &settings.connectivity,
             settings.unlocked_epoch,
             settings.test_code,
+            previous,
         )?;
-        let operation = super::PairingStart::enrollment_startup(startup)
-            .map(|(start, _)| {
-                if start == PairingStart::ResumePending
-                    && let Some(operation) = self.enrollment_operation()
-                {
-                    return Ok(operation);
-                }
-                self.start_pairing(service, start, settings)
+        let intent = PairingStart::enrollment_startup(startup).or_else(|| {
+            (previous.is_some() && startup == ReceptionStartup::Unregistered)
+                .then_some((PairingStart::PairOrResume, false))
+        });
+        let operation = intent
+            .map(|(start, recovering)| {
+                self.launch_pairing(
+                    || service,
+                    PairingRequest::Startup(start, recovering),
+                    settings,
+                    None,
+                    false,
+                    previous,
+                )
             })
             .transpose()?;
+        self.publish_startup_status(status);
         Ok((startup, operation))
     }
 
-    /// Start registered reception once per process. Report pending enrollment
-    /// so the host can request resumption through the pairing operation.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_reception(
         &self,
         service: Option<Service>,
@@ -171,7 +186,12 @@ impl Core {
         test_code: fn() -> Option<&'static str>,
     ) -> io::Result<ReceptionStartup> {
         let (decision, status) =
-            self.prepare_reception(service, connectivity, unlocked_epoch, test_code)?;
+            self.prepare_reception(service, connectivity, unlocked_epoch, test_code, None)?;
+        self.publish_startup_status(status);
+        Ok(decision)
+    }
+
+    fn publish_startup_status(&self, status: Option<StartupStatus>) {
         if let Some((observer, status)) = status {
             #[cfg(test)]
             if let Some(pause) = &self.before_startup_status {
@@ -179,7 +199,6 @@ impl Core {
             }
             observer.publish(status);
         }
-        Ok(decision)
     }
 
     fn prepare_reception(
@@ -188,9 +207,10 @@ impl Core {
         connectivity: &ConnectivitySource,
         unlocked_epoch: fn() -> Option<u64>,
         test_code: fn() -> Option<&'static str>,
+        previous: Option<&PairingObserver>,
     ) -> io::Result<(ReceptionStartup, Option<StartupStatus>)> {
         let mut task = self.reception.active.lock().unwrap();
-        let (startup, observer) = match self.reception.admit_startup(&task)? {
+        let (startup, observer) = match self.reception.admit_startup(&task, previous)? {
             ReceptionAdmission::Existing(decision) => return Ok((decision, None)),
             ReceptionAdmission::Inspect(startup, observer) => (startup, observer),
         };
@@ -260,34 +280,34 @@ impl ReceptionOwner {
     pub(super) fn admit_startup(
         &self,
         active: &Option<ReceptionTask>,
+        previous: Option<&PairingObserver>,
     ) -> io::Result<ReceptionAdmission> {
-        if *self.commands.stopping.borrow() {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
-        if let Some(startup) = self.commands.state.lock().unwrap().enrollment_startup() {
-            return Ok(ReceptionAdmission::Existing(startup));
+        {
+            let state = self.commands.state.lock().unwrap();
+            self.check_startup(&state, previous)?;
+            if let Some(startup) = state.enrollment_startup() {
+                return Ok(ReceptionAdmission::Existing(startup));
+            }
         }
         if active.is_some() {
             return Ok(ReceptionAdmission::Existing(ReceptionStartup::Registered));
         }
         let startup = self.registration.startup();
-        if let ReceiverStartup::PendingEnrollment {
-            recovering_receiver,
-        } = startup
-        {
-            return Ok(ReceptionAdmission::Existing(
-                ReceptionStartup::PendingEnrollment {
-                    recovering_receiver,
-                },
-            ));
-        }
         let observer = {
             let mut state = self.commands.state.lock().unwrap();
-            if *self.commands.stopping.borrow() {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
+            self.check_startup(&state, previous)?;
             if let Some(startup) = state.enrollment_startup() {
                 return Ok(ReceptionAdmission::Existing(startup));
+            }
+            if let ReceiverStartup::PendingEnrollment {
+                recovering_receiver,
+            } = startup
+            {
+                return Ok(ReceptionAdmission::Existing(
+                    ReceptionStartup::PendingEnrollment {
+                        recovering_receiver,
+                    },
+                ));
             }
             if matches!(startup, ReceiverStartup::Unavailable) {
                 self.commands.observe_delivery(&state)
@@ -296,6 +316,20 @@ impl ReceptionOwner {
             }
         };
         Ok(ReceptionAdmission::Inspect(startup, observer))
+    }
+
+    fn check_startup(&self, state: &State, previous: Option<&PairingObserver>) -> io::Result<()> {
+        if *self.commands.stopping.borrow()
+            || previous.is_some_and(|observer| {
+                !state
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &observer.cancel))
+            })
+        {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
     }
 
     /// Take ownership of the authenticated socket after enrollment is promoted.

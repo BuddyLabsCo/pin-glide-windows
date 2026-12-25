@@ -18,12 +18,14 @@ pub(super) fn retry_startup() -> bool {
     let (startup, operation) = if _standalone {
         PAIRING.with_borrow(|pairing| {
             let view = pairing.as_ref().unwrap();
-            let startup = view.operation.registration().map_or(
-                ReceptionStartup::Unavailable,
+            let (startup, action) = view.operation.registration().map_or(
+                (
+                    ReceptionStartup::Unavailable,
+                    Some(PairingStart::StartupUnavailable),
+                ),
                 receiver_core::ReceiverRegistration::stored_startup,
             );
-            let operation = PairingStart::enrollment_startup(startup)
-                .map(|(start, _)| (view.start)(super::super::notify_progress, start));
+            let operation = action.map(|start| (view.start)(super::super::notify_progress, start));
             (startup, operation)
         })
     } else {

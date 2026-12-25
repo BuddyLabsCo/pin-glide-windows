@@ -42,7 +42,7 @@ pub struct PairingOperation {
     pub(crate) recovering_receiver: bool,
     failure: PairingOutcome,
     #[cfg(windows)]
-    start: PairingStart,
+    retry_start: Option<PairingStart>,
     delivery: DeliveryStatus,
 }
 
@@ -116,7 +116,7 @@ impl PairingOperation {
         let mut adapter = Self::from_core(
             None,
             Some(core.receiver_registration()),
-            start,
+            Some(start),
             core.start_host_pairing(connect, start, pairing_settings(unlocked_epoch), None)
                 .ok(),
         );
@@ -127,25 +127,25 @@ impl PairingOperation {
     #[cfg(windows)]
     #[cfg(not(feature = "test-support"))]
     pub(crate) fn failed(start: PairingStart) -> Self {
-        Self::from_core(None, None, start, None)
+        Self::from_core(None, None, Some(start), None)
     }
 
     #[cfg(windows)]
     pub(crate) fn managed(core: &Core, service: Option<Service>, start: PairingStart) -> Self {
-        let operation = if start == PairingStart::ResumePending {
-            core.enrollment_operation()
-        } else {
-            None
-        };
-        let operation = operation.or_else(|| {
-            core.start_pairing(
+        let operation = core
+            .start_pairing(
                 service,
                 start,
                 pairing_settings(crate::platform::popup_epoch),
             )
-            .ok()
-        });
-        Self::from_core(None, Some(core.receiver_registration()), start, operation)
+            .ok();
+        let retry_start = operation.is_none().then_some(start);
+        Self::from_core(
+            None,
+            Some(core.receiver_registration()),
+            retry_start,
+            operation,
+        )
     }
 
     #[cfg(windows)]
@@ -163,15 +163,10 @@ impl PairingOperation {
         let (startup, operation) =
             core.start_receiver(service, pairing_settings(crate::platform::popup_epoch))?;
         let operation = operation.map(|operation| {
-            let start = if startup == receiver_core::ReceptionStartup::Unavailable {
-                PairingStart::StartupUnavailable
-            } else {
-                PairingStart::ResumePending
-            };
             Self::from_core(
                 None,
                 Some(core.receiver_registration()),
-                start,
+                None,
                 Some(operation),
             )
         });
@@ -201,7 +196,7 @@ impl PairingOperation {
     #[cfg(windows)]
     pub(crate) fn refresh(&self, core: &Core, service: Option<Service>) -> Option<Self> {
         let Some(previous) = &self.operation else {
-            return Some(Self::managed(core, service, self.start));
+            return Some(Self::managed(core, service, self.retry_start?));
         };
         let operation = core
             .refresh_pairing(
@@ -213,7 +208,7 @@ impl PairingOperation {
         Some(Self::from_core(
             None,
             self.store.clone(),
-            self.start,
+            None,
             Some(operation),
         ))
     }
@@ -268,25 +263,25 @@ impl PairingOperation {
             .as_ref()
             .map(|core| core.receiver_registration())
             .or_else(|| store.map(ReceiverRegistration::for_test));
-        Self::from_core(core, registration, start, operation)
+        Self::from_core(core, registration, Some(start), operation)
     }
 
     fn from_core(
         _core: Option<Arc<Core>>,
         store: Option<ReceiverRegistration>,
-        start: PairingStart,
+        retry_start: Option<PairingStart>,
         operation: Option<receiver_core::PairingOperation>,
     ) -> Self {
         let failure = if matches!(
-            start,
-            PairingStart::ResumePending | PairingStart::StartupUnavailable
+            retry_start,
+            Some(PairingStart::ResumePending | PairingStart::StartupUnavailable)
         ) {
             PairingOutcome::EnrollmentUnavailable
         } else {
             PairingOutcome::CreateFailed
         };
         #[cfg(feature = "test-support")]
-        let delivery = if start == PairingStart::Registered && store.is_none() {
+        let delivery = if retry_start == Some(PairingStart::Registered) && store.is_none() {
             DeliveryStatus::MissingCredential
         } else {
             DeliveryStatus::Unconfigured
@@ -295,13 +290,12 @@ impl PairingOperation {
         let delivery = DeliveryStatus::Unconfigured;
         Self {
             #[cfg(windows)]
-            recovering_receiver: operation
-                .as_ref()
-                .map_or(start == PairingStart::RecoverReceiver, |operation| {
-                    operation.recovering_receiver
-                }),
+            recovering_receiver: operation.as_ref().map_or(
+                retry_start == Some(PairingStart::RecoverReceiver),
+                |operation| operation.recovering_receiver,
+            ),
             #[cfg(windows)]
-            start,
+            retry_start,
             operation,
             #[cfg(feature = "test-support")]
             standalone_core: _core,

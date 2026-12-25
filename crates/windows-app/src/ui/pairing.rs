@@ -66,17 +66,10 @@ pub fn visible_pairing() -> Option<PairingWindow> {
     })
 }
 
-pub(super) fn active_enrollment() -> Option<PairingStart> {
+pub(super) fn has_enrollment_view() -> bool {
     PAIRING.with_borrow(|view| {
-        let view = view.as_ref()?;
-        if !view.operation.enrollment_active() {
-            return None;
-        }
-        Some(if view.window.get_recovering_receiver() {
-            PairingStart::RecoverReceiver
-        } else {
-            PairingStart::ResumePending
-        })
+        view.as_ref()
+            .is_some_and(|view| view.operation.enrollment_active())
     })
 }
 
@@ -88,10 +81,12 @@ pub(super) fn open_from_main(
     let resumable = PAIRING.with_borrow_mut(|view| {
         view.as_mut().is_some_and(|view| {
             view.render();
-            view.window.get_adding_device() == matches!(phase, PairingStart::AddSender)
-                && view.window.get_recovering_receiver()
-                    == matches!(phase, PairingStart::RecoverReceiver)
-                && !view.named
+            !view.named
+                && ((phase == PairingStart::PairOrResume && view.operation.enrollment_active())
+                    || (view.window.get_adding_device()
+                        == matches!(phase, PairingStart::AddSender)
+                        && view.window.get_recovering_receiver()
+                            == matches!(phase, PairingStart::RecoverReceiver)))
         })
     });
     if resumable && reopen()? {

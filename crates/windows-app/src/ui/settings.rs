@@ -204,9 +204,7 @@ pub(super) fn show(
     let store = store.clone();
     window.on_back(move || {
         let Some(main) = weak.upgrade() else { return };
-        if let Ok(snapshot) = store.snapshot() {
-            super::refresh_main(&main, snapshot);
-        }
+        super::refresh_main(&main, store.snapshot());
         if let Err(error) = super::show_main(&main).and_then(|()| hide()) {
             eprintln!("Could not return to Main: {error}");
         }

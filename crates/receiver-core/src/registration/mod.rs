@@ -102,6 +102,8 @@ pub enum RegistrationStatus {
     Unregistered,
     Registered,
     MissingCredential,
+    Malformed,
+    Unavailable,
     Revoked,
 }
 

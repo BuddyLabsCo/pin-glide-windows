@@ -180,7 +180,6 @@ fn registered_entry_points_share_the_socket_and_inbox_until_replacement() {
         "replacement creation failed",
     );
     assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
-    assert_eq!(core.snapshot().delivery, DeliveryStatus::Unregistered);
     assert_eq!(
         compatibility.delivery_status(),
         DeliveryStatus::Unregistered
