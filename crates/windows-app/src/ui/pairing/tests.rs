@@ -330,7 +330,7 @@ fn retry_unreadable_pending_enrollment(explicit_start: Option<crate::service::Pa
         );
         window.hide().unwrap();
         ui::open();
-        assert!(window.window().is_visible());
+        assert!(ui::visible_pairing().is_some());
         assert!(
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );

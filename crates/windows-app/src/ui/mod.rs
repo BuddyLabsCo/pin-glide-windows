@@ -40,7 +40,7 @@ pub(crate) fn start_receiver() -> bool {
     if pairing::has_enrollment_view() {
         return false;
     }
-    if REGISTERED.with_borrow(|registered| {
+    if REGISTERED_OPERATION.with_borrow(|registered| {
         registered
             .as_ref()
             .is_some_and(PairingOperation::enrollment_active)
@@ -77,7 +77,7 @@ fn current_receiver() -> Option<Receiver> {
 thread_local! {
     static HOST: RefCell<Option<ReceiverWindow>> = const { RefCell::new(None) };
     static REGISTERED_RECEIVER: RefCell<Option<Receiver>> = const { RefCell::new(None) };
-    static REGISTERED: RefCell<Option<PairingOperation>> = const { RefCell::new(None) };
+    static REGISTERED_OPERATION: RefCell<Option<PairingOperation>> = const { RefCell::new(None) };
 }
 
 pub fn open() {
@@ -87,12 +87,12 @@ pub fn open() {
 }
 
 pub fn open_settings() {
-    if let Err(error) = open_settings_with() {
+    if let Err(error) = try_open_settings() {
         eprintln!("Could not open Settings: {error}");
     }
 }
 
-fn open_settings_with() -> Result<(), PlatformError> {
+fn try_open_settings() -> Result<(), PlatformError> {
     if let Some(receiver) = current_receiver()
         && let Some(main) = registered_window(&receiver, platform::chinese())?
     {
@@ -106,7 +106,7 @@ fn open_settings_with() -> Result<(), PlatformError> {
 
 pub fn close() {
     pairing::shutdown();
-    if let Some(operation) = REGISTERED.take() {
+    if let Some(operation) = REGISTERED_OPERATION.take() {
         operation.shutdown();
     }
     close_sms();
@@ -125,7 +125,7 @@ pub(crate) fn update_delivery_status() {
     if crate::application::current_core().is_some() {
         return;
     }
-    let status = REGISTERED
+    let status = REGISTERED_OPERATION
         .with_borrow(|operation| operation.as_ref().map(PairingOperation::delivery_status))
         .or_else(pairing::delivery_status)
         .unwrap_or(DeliveryStatus::Unregistered);
@@ -143,7 +143,7 @@ fn refresh_delivery_ui() {
 }
 
 fn replace_registered(next: Option<PairingOperation>) {
-    let previous = REGISTERED.replace(next);
+    let previous = REGISTERED_OPERATION.replace(next);
     if let Some(operation) = previous {
         operation.shutdown();
     }

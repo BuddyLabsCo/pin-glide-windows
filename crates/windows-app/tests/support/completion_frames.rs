@@ -9,20 +9,24 @@ use windows_app::{PairingStage, ReceiverPage, ReceiverWindow, ui};
 
 pub(super) fn reopen_during_confirmation(window: &ReceiverWindow) {
     window.hide().unwrap();
-    windows_app::ui::open();
-    assert!(window.window().is_visible());
+    ui::open();
+    assert!(ui::visible_pairing().is_some());
     assert_eq!(window.get_stage(), PairingStage::Confirming);
     assert!(window.get_qr().to_rgb8().is_none());
 }
 
 pub(super) fn verify_pending_name_route(window: &ReceiverWindow) {
+    let chinese = window.get_chinese();
     window.set_sender_name("Draft".into());
     window.hide().unwrap();
     ui::open_settings();
     assert!(ui::settings_visible());
+    // Exercise the detour with an English host even on a Chinese desktop.
+    window.set_chinese(false);
     ui::open();
     assert!(ui::visible_pairing().is_some() && super::main_capture::main_window().is_none());
     assert_eq!(window.get_sender_name(), "Draft");
+    window.set_chinese(chinese);
 }
 
 fn transition_window() -> ReceiverWindow {

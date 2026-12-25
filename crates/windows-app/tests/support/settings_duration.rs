@@ -118,13 +118,13 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     edit("4294967296");
     click(settings, 35, 36);
     super::wait_for(
-        || window_size::client_size(main, 400, 576).is_some(),
+        || visible(main) && window_size::client_size(main, 400, 576).is_some(),
         "Back must show Main",
     );
     assert_duration(&path, 4294967296);
     click(main, 360, 40);
     super::wait_for(
-        || window_size::client_size(settings, 420, 392).is_some(),
+        || visible(settings) && window_size::client_size(settings, 420, 392).is_some(),
         "Main must reopen Settings",
     );
     edit("90");
@@ -143,11 +143,11 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
 
 fn open_settings(child: &AppProcess) -> (HWND, HWND) {
     let main = wait_for_window(child.0.id(), |window| {
-        window_size::client_size(window, 400, 576).is_some()
+        visible(window) && window_size::client_size(window, 400, 576).is_some()
     });
     click(main, 360, 40);
     let settings = wait_for_window(child.0.id(), |window| {
-        window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 392).is_some()
     });
     (main, settings)
 }

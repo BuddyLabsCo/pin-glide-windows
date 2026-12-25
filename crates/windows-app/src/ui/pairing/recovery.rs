@@ -66,7 +66,7 @@ pub(super) fn retry_startup() -> bool {
 }
 
 pub(super) fn retire_previous() {
-    if let Some(operation) = super::super::REGISTERED.take() {
+    if let Some(operation) = super::super::REGISTERED_OPERATION.take() {
         operation.shutdown();
     }
     if let Some(view) = PAIRING.take() {

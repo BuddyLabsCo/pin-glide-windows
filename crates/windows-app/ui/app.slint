@@ -15,12 +15,14 @@ export component ReceiverWindow inherits Window {
     in property <ReceiverPage> page;
     in property <bool> chinese;
 
-    private property <length> target-width: page == ReceiverPage.Settings ? 420px : page == ReceiverPage.Devices ? 400px : 440px;
-    private property <length> target-height: page == ReceiverPage.Settings ? 392px : page == ReceiverPage.Devices ? 576px : 560px;
-    min-width: target-width;
-    max-width: target-width;
-    min-height: target-height;
-    max-height: target-height;
+    private property <{ width: length, height: length }> target-size: page == ReceiverPage.Settings
+        ? { width: 420px, height: 392px }
+        : page == ReceiverPage.Devices ? { width: 400px, height: 576px }
+        : { width: 440px, height: 560px };
+    min-width: target-size.width;
+    max-width: target-size.width;
+    min-height: target-size.height;
+    max-height: target-size.height;
     title: page == ReceiverPage.Settings ? (chinese ? "鹊信 · 设置" : "Pin Glide · Settings") : (chinese ? "鹊信" : "Pin Glide");
     icon: @image-url("assets/app-icon.png");
     background: page == ReceiverPage.Welcome || page == ReceiverPage.Pairing ? #fafcfb : #f1f8f5;

@@ -59,12 +59,50 @@ pub(super) fn fixture_window(width: i32, height: i32) -> Option<HWND> {
     (!search.2.is_null()).then_some(search.2)
 }
 
+pub(super) fn move_pairing_window() -> Option<(HWND, (i32, i32))> {
+    let window = fixture_window(440, 560)?;
+    Some((window, move_window(window)))
+}
+
+pub(super) fn move_window(window: HWND) -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    let (x, y) = window_origin(window);
+    // SAFETY: move only the fixture's HWND, as a title-bar drag would.
+    let moved = unsafe {
+        SetWindowPos(
+            window,
+            ptr::null_mut(),
+            x + 37,
+            y - 29,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+        )
+    };
+    assert_ne!(moved, 0);
+    let moved = window_origin(window);
+    assert_ne!(moved, (x, y));
+    moved
+}
+
+pub(super) fn window_origin(window: HWND) -> (i32, i32) {
+    use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
+
+    let mut bounds = RECT::default();
+    // SAFETY: the fixture owns this live HWND and the output pointer is writable.
+    assert_ne!(unsafe { GetWindowRect(window, &raw mut bounds) }, 0);
+    (bounds.left, bounds.top)
+}
+
 pub(super) fn check_main(
     opened_at: Instant,
     label: &mut Option<mpsc::Receiver<bool>>,
     expected: &str,
     evidence: Option<&Path>,
-    host: usize,
+    host: (HWND, (i32, i32)),
 ) {
     if let Some(label) = label {
         match label.try_recv() {
@@ -80,9 +118,13 @@ pub(super) fn check_main(
     }
 }
 
-fn verify_main(expected: &str, evidence: Option<&Path>, host: usize) -> mpsc::Receiver<bool> {
+fn verify_main(
+    expected: &str,
+    evidence: Option<&Path>,
+    host: (HWND, (i32, i32)),
+) -> mpsc::Receiver<bool> {
     let main = main_window().expect("a visible 400 × 576 Main window");
-    assert_eq!(main as usize, host);
+    assert_eq!((main, window_origin(main)), host);
     if let Some(directory) = evidence {
         capture_main(main, &directory.join("main-ready.ppm"));
     }

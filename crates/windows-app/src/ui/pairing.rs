@@ -128,7 +128,7 @@ fn create_view(
     let resumed = if visible {
         None
     } else {
-        super::REGISTERED.take()
+        super::REGISTERED_OPERATION.take()
     };
     let operation = resumed.unwrap_or_else(|| start(super::notify_progress, phase));
     if operation.recovering_receiver {

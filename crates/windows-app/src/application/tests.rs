@@ -26,7 +26,6 @@ mod recovery;
 #[test]
 fn main_retry_starts_reception_after_storage_is_restored_without_creating_a_pairing() {
     in_test_process(|directory| {
-        use slint::ComponentHandle;
         crate::startup_tests::select_test_backend().unwrap();
         let path = directory.join("registration.json");
         std::fs::write(&path, br#"{"version":99}"#).unwrap();
@@ -38,7 +37,7 @@ fn main_retry_starts_reception_after_storage_is_restored_without_creating_a_pair
 
         register(directory, "Restored");
         main.invoke_open_pairing();
-        assert!(main.window().is_visible());
+        assert!(ui::visible_main().is_some());
         assert!(!main.get_registration_unavailable());
         let tls = acceptor();
         let items = json!({"items":[{"pairingId":"pairing-1","senderId":"sender-1"}]});

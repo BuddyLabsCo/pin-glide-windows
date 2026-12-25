@@ -164,8 +164,8 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
     let mut frame = None;
     let mut host = None;
     let mut completed_at = None;
-    let mut main_expected_at: Option<Instant> = None;
-    let mut main_label: Option<mpsc::Receiver<bool>> = None;
+    let mut main_expected_at = None;
+    let mut main_label = None;
     let expected = if hidden {
         "未命名设备-3"
     } else {
@@ -215,7 +215,7 @@ fn pairing_window_tracks_claim_terminal_states_and_credential_readiness() {
             }
         }
         assert!(window.window().is_visible());
-        host = host.or_else(|| main_capture::fixture_window(440, 560).map(|hwnd| hwnd as usize));
+        host = host.or_else(main_capture::move_pairing_window);
         if matches!(step, Step::Scan) {
             let image = window.get_qr().to_rgb8().unwrap();
             let pixels: Vec<_> = image.as_slice().iter().map(|pixel| pixel.r).collect();

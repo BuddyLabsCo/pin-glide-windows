@@ -445,7 +445,11 @@ async fn exercise() {
     evidence(add.window(), "revocation-before");
     advance.send(()).unwrap();
     wait_for(
-        || main.get_receiver_revoked() && main.get_page() == windows_app::ReceiverPage::Devices,
+        || {
+            main.get_receiver_revoked()
+                && main.get_page() == windows_app::ReceiverPage::Devices
+                && main.window().is_visible()
+        },
         "revocation closes Add a device and shows the reason on Main",
     )
     .await;

@@ -128,7 +128,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     click(settings, 35, 32);
     click(settings, 35, 36);
     wait_for(
-        || window_size::client_size(main, 400, 576).is_some(),
+        || visible(main) && window_size::client_size(main, 400, 576).is_some(),
         "Back must show Main",
     );
     exit_from_tray(&mut child);
@@ -250,11 +250,11 @@ fn check_custom_configuration(
 
 fn open_settings(child: &AppProcess) -> (HWND, HWND) {
     let main = wait_for_window(child.0.id(), |window| {
-        window_size::client_size(window, 400, 576).is_some()
+        visible(window) && window_size::client_size(window, 400, 576).is_some()
     });
     click(main, 360, 40);
     let settings = wait_for_window(child.0.id(), |window| {
-        window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 392).is_some()
     });
     (main, settings)
 }

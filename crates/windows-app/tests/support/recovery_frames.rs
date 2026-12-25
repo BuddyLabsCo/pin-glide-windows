@@ -304,6 +304,7 @@ async fn reopen_pending_replacement(
     pending: &std::path::Path,
 ) {
     let staged = fs::read(pending).unwrap();
+    let host = crate::main_capture::fixture_window(440, 560).expect("visible replacement window");
     ui::open_settings();
     assert!(ui::settings_visible());
 
@@ -314,13 +315,15 @@ async fn reopen_pending_replacement(
     .await;
     click_settings_back();
     wait_for(
-        || main.get_page() == windows_app::ReceiverPage::Devices,
+        || main.get_page() == windows_app::ReceiverPage::Devices && main.window().is_visible(),
         "Settings Back returned to Main",
     )
     .await;
     main.invoke_open_pairing();
-    assert!(
-        ui::visible_pairing().is_some(),
+    assert!(ui::visible_pairing().is_some());
+    assert_eq!(
+        crate::main_capture::fixture_window(440, 560),
+        Some(host),
         "Main reopened the original replacement window"
     );
     assert_eq!(replacement.get_stage(), PairingStage::Connecting);
