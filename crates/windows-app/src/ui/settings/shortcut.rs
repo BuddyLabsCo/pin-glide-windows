@@ -56,7 +56,6 @@ pub(super) fn connect(window: &ReceiverWindow) {
     window.window().on_winit_window_event(move |_, event| {
         if matches!(event, WindowEvent::Focused(false))
             && let Some(window) = weak.upgrade()
-            && window.get_capturing_shortcut()
         {
             cancel(&window);
         }
