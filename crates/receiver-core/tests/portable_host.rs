@@ -282,6 +282,21 @@ impl ServicePeer {
         accept(&self.tls, &self.listener)
     }
 
+    fn awaiting_scan(
+        &self,
+        operation: &PairingOperation,
+        session: &str,
+        mode: &str,
+    ) -> (Socket, Value) {
+        let mut state = snapshot(session, "awaiting_authorization", 30);
+        state["mode"] = json!(mode);
+        accept_creation(self.request(), &state);
+        let mut events = accept_events(self.request(), session);
+        send_state(&mut events, &state);
+        wait_for(|| operation.qr().is_some());
+        (events, state)
+    }
+
     fn scan(
         &self,
         operation: &PairingOperation,
@@ -290,14 +305,9 @@ impl ServicePeer {
         pairing: &str,
         sender: &str,
     ) -> (Socket, Value, [u8; 32]) {
-        let mut state = snapshot(session, "awaiting_authorization", 30);
-        state["mode"] = json!(mode);
-        accept_creation(self.request(), &state);
-        let mut events = accept_events(self.request(), session);
-        send_state(&mut events, &state);
-        wait_for(|| operation.qr().is_some());
+        let (mut events, state) = self.awaiting_scan(operation, session, mode);
         let code = decode_qr(&operation.qr().unwrap().0);
-        state = claim(state);
+        let mut state = claim(state);
         state["pairingId"] = json!(pairing);
         state["senderId"] = json!(sender);
         send_state(&mut events, &state);

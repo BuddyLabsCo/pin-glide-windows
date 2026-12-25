@@ -7,6 +7,10 @@ use std::sync::{
 
 use super::*;
 
+#[cfg(feature = "test-support")]
+#[path = "retirement/revocation.rs"]
+mod revocation;
+
 enum RetirementEvent {
     Original,
     Finished(PairingOutcome, Value),

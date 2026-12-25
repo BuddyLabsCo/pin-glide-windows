@@ -25,9 +25,7 @@ fn revocation_cancels_a_waiting_add_sender_without_host_dispatch() {
     assert_delete(peer.request(), "waiting");
     assert_peer_left(&mut pairing);
 
-    assert!(std::iter::from_fn(|| core.next_event()).all(|event| {
-        !matches!(event, Event::State(state) if matches!(state.pairing, Some(receiver_core::PairingStatus::Waiting { .. })))
-    }));
+    assert_revoked_events(&core);
     assert!(core.pairing_operation().unwrap().qr().is_none());
     assert_eq!(
         operation.progress(),
@@ -83,9 +81,7 @@ fn revocation_during_confirmation_retires_staged_work_before_a_late_success() {
     wait_for(|| operation.progress() == PairingProgress::Finished(PairingOutcome::Canceled));
     assert_delete(peer.request(), "confirming");
     assert_peer_left(&mut delivery);
-    assert!(
-        std::iter::from_fn(|| core.next_event()).all(|event| !matches!(event, Event::Original(_)))
-    );
+    assert_revoked_events(&core);
     drop(core);
 
     let reopened = Core::start(platform::storage(&directory), true, || {}).unwrap();
@@ -97,6 +93,30 @@ fn revocation_during_confirmation_retires_staged_work_before_a_late_success() {
         reopened.settings().source,
         receiver_core::ModelSource::Custom
     );
+}
+
+fn assert_revoked_events(core: &Core) {
+    let mut readiness = Vec::new();
+    let mut canceled = false;
+    for event in std::iter::from_fn(|| core.next_event()) {
+        match event {
+            Event::State(state) => {
+                readiness.push(state.delivery);
+                if let Some(status) = state.pairing {
+                    assert_eq!(
+                        status,
+                        receiver_core::PairingStatus::Finished(PairingOutcome::Canceled)
+                    );
+                    canceled = true;
+                }
+            }
+            Event::Original(_) => panic!("a held message became visible after revocation"),
+            _ => {}
+        }
+    }
+    assert!(canceled);
+    assert!(readiness.contains(&DeliveryStatus::Ready));
+    assert_eq!(readiness.last(), Some(&DeliveryStatus::Revoked));
 }
 
 #[test]
@@ -167,11 +187,6 @@ fn waiting_add(
     session: &str,
 ) -> (PairingOperation, Socket) {
     let operation = peer.begin(core, settings, PairingStart::AddSender);
-    let mut state = snapshot(session, "awaiting_authorization", 30);
-    state["mode"] = json!("add_sender");
-    accept_creation(peer.request(), &state);
-    let mut events = accept_events(peer.request(), session);
-    send_state(&mut events, state);
-    wait_for(|| operation.qr().is_some());
+    let (events, _) = peer.awaiting_scan(&operation, session, "add_sender");
     (operation, events)
 }

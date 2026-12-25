@@ -154,9 +154,7 @@ impl Commands {
         }
         let event = match command {
             Command::CancelPairing => {
-                if let Some(cancel) = &state.pairing {
-                    cancel.send_replace(true);
-                }
+                state.cancel_pairing();
                 return Ok(());
             }
             Command::SessionLocked => {

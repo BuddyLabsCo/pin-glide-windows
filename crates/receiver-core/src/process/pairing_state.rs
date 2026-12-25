@@ -7,6 +7,14 @@ use super::{DeliveryObserver, DeliveryStatus, Event, PairingObserver, PairingSta
 use crate::pairing::{PairingOutcome, SessionState};
 
 impl State {
+    pub(super) fn cancel_pairing(&self) {
+        if !matches!(self.snapshot.pairing, Some(PairingStatus::Finished(_)))
+            && let Some(cancel) = &self.pairing
+        {
+            cancel.send_replace(true);
+        }
+    }
+
     pub(super) fn end_enrollment(&mut self) {
         if let Some(enrollment) = self.enrollment.take()
             && enrollment.generation == Some(self.delivery_generation)
@@ -24,11 +32,10 @@ impl PairingObserver {
     }
 
     pub(super) fn cancel_current(&self) {
-        if let Some(state) = self.current()
-            && !matches!(state.snapshot.pairing, Some(PairingStatus::Finished(_)))
-        {
-            self.cancel.send_replace(true);
-        }
+        let Some(state) = self.current() else {
+            return;
+        };
+        state.cancel_pairing();
     }
 
     pub(super) fn refresh_current(&self) {
@@ -89,8 +96,18 @@ impl PairingObserver {
         } else {
             status
         };
-        if canceled || status == PairingStatus::Finished(PairingOutcome::Canceled) {
+        if status == PairingStatus::Finished(PairingOutcome::Canceled) {
             state.end_enrollment();
+            // Preserve queued Delivery transitions while retiring this attempt's progress.
+            for event in &mut state.pending {
+                if let Event::State(snapshot) = event
+                    && snapshot
+                        .pairing
+                        .is_some_and(|pairing| !matches!(pairing, PairingStatus::Finished(_)))
+                {
+                    snapshot.pairing = None;
+                }
+            }
         } else if matches!(status, PairingStatus::Finished(_)) {
             state.enrollment = None;
         }

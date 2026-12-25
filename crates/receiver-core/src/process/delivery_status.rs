@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use zeroize::Zeroizing;
 
-use super::{Commands, Core, Event, PairingObserver, PairingStatus, State};
+use super::{Commands, Core, Event, PairingObserver, State};
 use crate::delivery::Inbox;
 
 pub struct DeliveryObserver {
@@ -87,11 +87,8 @@ impl DeliveryObserver {
         }
         // Accept revocation and cancel under the same lock used to promote or replace an attempt.
         revoke();
-        if state.add_sender_receiver.as_deref() == Some(receiver_id)
-            && !matches!(state.snapshot.pairing, Some(PairingStatus::Finished(_)))
-            && let Some(cancel) = &state.pairing
-        {
-            cancel.send_replace(true);
+        if state.add_sender_receiver.as_deref() == Some(receiver_id) {
+            state.cancel_pairing();
         }
         true
     }
