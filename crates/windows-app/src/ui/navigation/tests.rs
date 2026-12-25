@@ -1,19 +1,32 @@
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, PhysicalPosition, winit_030::WinitWindowAccessor};
-use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+};
 
 use super::{ReceiverPage, ReceiverWindow, platform, rect_coordinates, show_page};
-use crate::ui::{host_window, test_windows::pause};
+use crate::{
+    registration_fixture::register,
+    storage::settings::Language,
+    ui::{self, test_windows::pause},
+};
 use platform::window_geometry::{window_bounds, with_hwnd, work_area};
+
+mod displays;
 
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn visible_navigation_resizes_through_intermediate_native_frames() {
     crate::startup_tests::select_test_backend().unwrap();
     platform::set_animation_preference_override(Some(true));
-    let window = host_window().unwrap();
-    show_page(&window, ReceiverPage::Devices).unwrap();
+    platform::set_language(Language::English);
+    let directory = tempfile::tempdir().unwrap();
+    let registration = register(directory.path(), "Fixture Sender");
+    let window = ui::open_registered(false, registration, || None)
+        .unwrap()
+        .unwrap();
     slint::spawn_local(async move {
         pause(10).await;
         let hwnd = with_hwnd(window.window(), |hwnd| hwnd).unwrap();
@@ -21,6 +34,11 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
         let origin = (work.left + 64, work.top + 64);
         move_to(&window, origin);
         assert_eq!(client_size(&window), (400, 576));
+        assert!(heading_ink(&window, 66, 150), "Devices must draw its title");
+        assert!(
+            heading_ink(&window, 350, 374),
+            "Devices must draw its Settings button"
+        );
 
         show_page(&window, ReceiverPage::Settings).unwrap();
         assert_eq!(client_size(&window), (400, 576));
@@ -28,7 +46,7 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
         wait_until_settled(&window, || {
             let bounds = window_bounds(hwnd).unwrap();
             assert_eq!((bounds.left, bounds.top), origin);
-            if !sampled_shrink && (393..576).contains(&client_size(&window).1) {
+            if (393..576).contains(&client_size(&window).1) {
                 let frame = window.window().take_snapshot().unwrap();
                 assert!(
                     frame
@@ -46,37 +64,16 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
             "the native window must resize across multiple frames"
         );
         assert_eq!(client_size(&window), (420, 392));
-
-        let settings = window_bounds(hwnd).unwrap();
-        let edge = (
-            work.right - (settings.right - settings.left),
-            work.bottom - (settings.bottom - settings.top),
-        );
-        move_to(&window, edge);
-        show_page(&window, ReceiverPage::Pairing).unwrap();
-        let mut moved_and_resized = false;
-        wait_until_settled(&window, || {
-            let bounds = window_bounds(hwnd).unwrap();
-            assert!(bounds.right <= work.right && bounds.bottom <= work.bottom);
-            moved_and_resized |= bounds.left < edge.0
-                && bounds.top < edge.1
-                && (393..560).contains(&client_size(&window).1);
-        })
-        .await;
         assert!(
-            moved_and_resized,
-            "the same frame must move and grow at the corner"
+            heading_ink(&window, 65, 150),
+            "Settings must draw its title"
         );
-        assert_eq!(client_size(&window), (440, 560));
-        let grown = window_bounds(hwnd).unwrap();
-        assert_eq!((grown.right, grown.bottom), (work.right, work.bottom));
+        assert!(
+            !heading_ink(&window, 350, 374),
+            "Settings must replace the Devices header"
+        );
 
-        show_page(&window, ReceiverPage::Settings).unwrap();
-        wait_until_settled(&window, || {}).await;
-        let returned = window_bounds(hwnd).unwrap();
-        assert_eq!((returned.left, returned.top), (grown.left, grown.top));
-        assert_eq!(client_size(&window), (420, 392));
-
+        let (edge, grown) = check_corner(&window, hwnd, work).await;
         move_to(&window, edge);
         platform::set_animation_preference_override(Some(false));
         show_page(&window, ReceiverPage::Pairing).unwrap();
@@ -87,11 +84,119 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
         );
         assert_eq!(window.get_content_opacity(), 1.);
         assert_eq!(with_hwnd(window.window(), |handle| handle), Some(hwnd));
-        window.hide().unwrap();
+
+        platform::set_animation_preference_override(Some(true));
+        check_ai_departure(&window).await;
+        displays::check_secondary(&window, hwnd).await;
+        ui::close();
         slint::quit_event_loop().unwrap();
     })
     .unwrap();
     slint::run_event_loop_until_quit().unwrap();
+}
+
+async fn check_corner(window: &ReceiverWindow, hwnd: HWND, work: RECT) -> ((i32, i32), RECT) {
+    let settings = window_bounds(hwnd).unwrap();
+    let edge = (
+        work.right - (settings.right - settings.left),
+        work.bottom - (settings.bottom - settings.top),
+    );
+    move_to(window, edge);
+    show_page(window, ReceiverPage::Pairing).unwrap();
+    let mut moving = Vec::new();
+    wait_until_settled(window, || {
+        let bounds = window_bounds(hwnd).unwrap();
+        assert!((bounds.right - work.right).abs() <= 1);
+        assert!((bounds.bottom - work.bottom).abs() <= 1);
+        if (393..560).contains(&client_size(window).1) {
+            moving.push((bounds.left, bounds.top));
+        }
+    })
+    .await;
+    assert_eq!(client_size(window), (440, 560));
+    let grown = window_bounds(hwnd).unwrap();
+    assert_eq!((grown.right, grown.bottom), (work.right, work.bottom));
+    assert!(
+        moving
+            .into_iter()
+            .any(|(x, y)| { grown.left < x && x < edge.0 && grown.top < y && y < edge.1 }),
+        "an intermediate size must have both coordinates between the start and end"
+    );
+    check_return(window, hwnd, grown).await;
+    (edge, grown)
+}
+
+async fn check_return(window: &ReceiverWindow, hwnd: HWND, grown: RECT) {
+    show_page(window, ReceiverPage::Settings).unwrap();
+    wait_until_settled(window, || {}).await;
+    let returned = window_bounds(hwnd).unwrap();
+    assert_eq!((returned.left, returned.top), (grown.left, grown.top));
+    assert_eq!(client_size(window), (420, 392));
+}
+
+async fn check_ai_departure(window: &ReceiverWindow) {
+    ui::open_settings();
+    wait_until_settled(window, || {}).await;
+    check_general_heading(window);
+    window.invoke_open_ai();
+    assert!(heading_ink(window, 170, 225));
+    window.set_ai_api_key("fixture draft".into());
+    window.set_ai_key_revealed(true);
+
+    ui::open();
+    assert_eq!(window.get_page(), ReceiverPage::Devices);
+    assert!(window.get_ai_api_key().is_empty());
+    assert!(!window.get_ai_key_revealed());
+    let check_outgoing = || {
+        assert!(
+            heading_ink(window, 170, 225),
+            "the outgoing header must still show AI code extraction"
+        );
+    };
+    check_outgoing();
+    wait_until_settled(window, || {
+        if window.get_show_outgoing() && window.get_content_opacity() >= 0.25 {
+            check_outgoing();
+        }
+    })
+    .await;
+    ui::open_settings();
+    wait_until_settled(window, || {}).await;
+    check_general_heading(window);
+
+    window.invoke_open_ai();
+    ui::open();
+    show_page(window, ReceiverPage::Pairing).unwrap();
+    check_outgoing();
+    platform::set_animation_preference_override(Some(false));
+    ui::update_motion();
+    assert!(!window.get_show_outgoing());
+    ui::open_settings();
+    check_general_heading(window);
+    platform::set_animation_preference_override(Some(true));
+}
+
+fn check_general_heading(window: &ReceiverWindow) {
+    assert_eq!(window.get_page(), ReceiverPage::Settings);
+    assert!(!window.get_ai_page());
+    assert!(heading_ink(window, 65, 150));
+    assert!(!heading_ink(window, 170, 225));
+}
+
+fn heading_ink(window: &ReceiverWindow, left: i32, right: i32) -> bool {
+    let frame = window.window().take_snapshot().unwrap();
+    let scale = window.window().scale_factor();
+    let pixels = |coordinate| (coordinate as f32 * scale).round() as usize;
+    frame
+        .as_slice()
+        .chunks_exact(frame.width() as usize)
+        .take(pixels(52))
+        .skip(pixels(23))
+        .any(|row| {
+            row[pixels(left)..pixels(right)]
+                .iter()
+                .any(|pixel| pixel.r < 210)
+        })
 }
 
 async fn wait_until_settled(window: &ReceiverWindow, mut inspect: impl FnMut()) {

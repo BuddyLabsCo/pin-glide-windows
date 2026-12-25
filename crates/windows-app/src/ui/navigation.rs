@@ -59,41 +59,43 @@ fn navigate(window: &ReceiverWindow, page: ReceiverPage) {
     let previous = window.get_page();
     let inner = WindowInner::from_pub(window.window());
     inner.close_all_popups();
-    if previous == ReceiverPage::Settings {
-        settings::leave(window);
-    }
     let previous_size = window.invoke_page_size(previous);
     let size = window.invoke_page_size(page);
     let interrupted = TRANSITION.take().is_some();
     let placement = (interrupted || previous_size != size)
         .then(|| resize_target(window.window(), size.width, size.height))
         .flatten();
-
-    if let Some((from, to)) = placement {
-        let show_outgoing = !window.get_hold_size() || window.get_show_outgoing();
-        if !window.get_hold_size() {
-            window.set_outgoing_page(previous);
-        }
-        window.set_hold_size(true);
-        if window.window().is_visible()
+    let animation = placement.filter(|&(from, to)| {
+        window.window().is_visible()
             && platform::animations_enabled()
             && rect_coordinates(from) != rect_coordinates(to)
-        {
-            window.set_show_outgoing(show_outgoing);
-            window.set_page(page);
-            window.invoke_reset_focus();
-            let phase = if show_outgoing {
-                Phase::Out(window.get_content_opacity())
-            } else {
-                Phase::Resize
-            };
-            start(window, from, to, phase);
-            return;
+    });
+    let show_outgoing = !window.get_hold_size() || window.get_show_outgoing();
+    if placement.is_some() {
+        if !window.get_hold_size() {
+            window.set_outgoing_page(previous);
+            window.set_outgoing_ai_page(window.get_ai_page());
         }
-        place(window.window(), to);
+        window.set_hold_size(true);
+    }
+    window.set_show_outgoing(animation.is_some() && show_outgoing);
+    if previous == ReceiverPage::Settings {
+        settings::leave(window);
     }
     window.set_page(page);
     window.invoke_reset_focus();
+    if let Some((from, to)) = animation {
+        let phase = if show_outgoing {
+            Phase::Out(window.get_content_opacity())
+        } else {
+            Phase::Resize
+        };
+        start(window, from, to, phase);
+        return;
+    }
+    if let Some((_, to)) = placement {
+        place(window.window(), to);
+    }
     settle(window);
 }
 
@@ -127,6 +129,8 @@ fn start(window: &ReceiverWindow, from: RECT, to: RECT, phase: Phase) {
 pub(super) fn finish(window: &ReceiverWindow) {
     if let Some(motion) = TRANSITION.take() {
         if window.get_hold_size() {
+            window.set_content_opacity(0.);
+            window.set_show_outgoing(false);
             place(window.window(), motion.to);
         }
         settle(window);

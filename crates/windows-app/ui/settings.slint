@@ -24,6 +24,7 @@ export component SettingsPage inherits Rectangle {
     callback clear-shortcut();
     callback apply-popup-duration(string);
     in-out property <bool> ai-page;
+    in property <bool> presented-ai-page: ai-page;
     in-out property <bool> ai-enabled;
     in-out property <bool> ai-custom;
     in property <bool> ai-switch-failed;
@@ -52,7 +53,7 @@ export component SettingsPage inherits Rectangle {
     callback reveal-ai-key();
     callback leave-ai();
     private property <string> ai-label: root.chinese ? "AI 提取验证码" : "AI code extraction";
-    private property <string> heading: root.ai-page ? root.ai-label : root.chinese ? "设置" : "Settings";
+    private property <string> heading: root.presented-ai-page ? root.ai-label : root.chinese ? "设置" : "Settings";
     private property <string> ai-status: !root.ai-committed-enabled ? (root.chinese ? "已关闭" : "Off")
         : !root.ai-committed-custom ? (root.chinese ? "内置 · 百炼" : "Built-in · Bailian")
         : root.ai-configured ? (root.chinese ? "自定义" : "Custom")
@@ -64,7 +65,7 @@ export component SettingsPage inherits Rectangle {
         ? (root.chinese ? "无法保存弹窗显示时长，请重试。" : "Could not save the duration. Try again.")
         : "";
 
-    changed ai-page => { scroll.content-y = 0px; }
+    changed presented-ai-page => { scroll.content-y = 0px; }
 
     public function focus-page() {
         page-focus.focus();
@@ -82,16 +83,16 @@ export component SettingsPage inherits Rectangle {
 
     VerticalLayout {
         padding: 20px;
-        padding-top: root.ai-page ? 16px : 20px;
-        padding-bottom: root.ai-page ? 10px : 20px;
-        spacing: root.ai-page ? 8px : 12px;
+        padding-top: root.presented-ai-page ? 16px : 20px;
+        padding-bottom: root.presented-ai-page ? 10px : 20px;
+        spacing: root.presented-ai-page ? 8px : 12px;
 
         HorizontalLayout {
             height: 32px;
             spacing: 10px;
 
             BackButton {
-                label: root.ai-page ? (root.chinese ? "返回设置" : "Back to Settings") : (root.chinese ? "返回主窗口" : "Back to Main");
+                label: root.presented-ai-page ? (root.chinese ? "返回设置" : "Back to Settings") : (root.chinese ? "返回主窗口" : "Back to Main");
                 clicked => {
                     if root.ai-page {
                         root.leave-ai();
@@ -116,7 +117,7 @@ export component SettingsPage inherits Rectangle {
 
         scroll := ScrollView {
             vertical-stretch: 1;
-            if root.ai-page: AiSettings {
+            if root.presented-ai-page: AiSettings {
                 width: parent.width;
                 chinese: root.chinese;
                 enabled <=> root.ai-enabled;
@@ -148,7 +149,7 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            if !root.ai-page: GeneralSettings {
+            if !root.presented-ai-page: GeneralSettings {
                 width: parent.width;
                 window-width: root.width;
                 chinese: root.chinese;
