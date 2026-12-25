@@ -38,7 +38,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     assert_label(settings, LABEL);
     let handle = settings as usize;
     let edit = |value| {
-        click(settings, 330, 270);
+        click(settings, 330, 290);
         edit_value(handle, LABEL, Some(value));
         super::wait_for(
             || edit_value(handle, LABEL, None) == value,
@@ -46,7 +46,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         );
     };
     assert_eq!(edit_value(handle, LABEL, None), "30");
-    click(settings, 80, 270);
+    click(settings, 80, 290);
     capture_client(settings, 420, 392, "settings-duration-focused");
     key(settings, VK_END);
     key(settings, b'1'.into());

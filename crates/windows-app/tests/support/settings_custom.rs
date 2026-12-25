@@ -177,7 +177,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     let committed = fs::read(&path).unwrap();
     click(settings, 35, 32);
     assert_label(settings, "弹窗显示时长（秒）");
-    click(settings, 330, 270);
+    click(settings, 330, 290);
     edit(settings, "弹窗显示时长（秒）", "45");
     click(settings, 210, 35);
     wait_for(

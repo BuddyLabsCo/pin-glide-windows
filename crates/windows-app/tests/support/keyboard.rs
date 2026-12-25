@@ -1,5 +1,5 @@
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, POINT, RECT},
     Graphics::Gdi::ClientToScreen,
     System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::{
@@ -11,18 +11,14 @@ use windows_sys::Win32::{
             VK_LBUTTON, VK_NEXT,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetClientRect, GetCursorPos,
-            GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, HC_ACTION, HHOOK,
-            HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
-            PeekMessageW, SMTO_ABORTIFHUNG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos,
-            SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_NCHITTEST,
-            WindowFromPoint,
+            GA_ROOT, GUITHREADINFO, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+            GetGUIThreadInfo, GetWindowThreadProcessId, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST,
+            SMTO_ABORTIFHUNG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
+            WM_NCHITTEST, WindowFromPoint,
         },
     },
 };
-
-const FIXTURE_INPUT: usize = 0x5047_5445;
 
 pub(super) fn foreground() -> HWND {
     // SAFETY: Windows returns the active HWND without modifying it.
@@ -277,7 +273,7 @@ fn send(window: HWND, events: impl IntoIterator<Item = (u16, u32)>) {
             input.Anonymous.ki = KEYBDINPUT {
                 wVk: if unicode { 0 } else { key },
                 wScan: if unicode { key } else { 0 },
-                dwExtraInfo: FIXTURE_INPUT,
+                dwExtraInfo: 0,
                 dwFlags: flags
                     | if !unicode && key == VK_NEXT {
                         KEYEVENTF_EXTENDEDKEY
@@ -301,53 +297,5 @@ fn send(window: HWND, events: impl IntoIterator<Item = (u16, u32)>) {
         sent as usize,
         input.len(),
         "could not insert Windows keyboard input"
-    );
-}
-
-pub(super) fn press_captured(window: HWND, keys: &[u16]) {
-    let events: Vec<_> = chord(keys).collect();
-    send_captured(window, &events);
-}
-
-pub(super) fn send_captured(window: HWND, events: &[(u16, u32)]) {
-    use std::cell::Cell;
-    thread_local! { static COUNT: Cell<usize> = const { Cell::new(0) }; }
-
-    struct InputObserver(HHOOK);
-
-    impl Drop for InputObserver {
-        fn drop(&mut self) {
-            // SAFETY: this scope owns the observer hook on the current thread.
-            unsafe { UnhookWindowsHookEx(self.0) };
-        }
-    }
-
-    unsafe extern "system" fn key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-        // SAFETY: forward the unchanged event to the application's capture hook.
-        let result = unsafe { CallNextHookEx(std::ptr::null_mut(), code, message, data) };
-        // SAFETY: HC_ACTION supplies a live keyboard event.
-        if unsafe {
-            code == HC_ACTION as i32
-                && (*(data as *const KBDLLHOOKSTRUCT)).dwExtraInfo == FIXTURE_INPUT
-        } {
-            COUNT.set(COUNT.get() + 1);
-        }
-        result
-    }
-
-    COUNT.set(0);
-    // SAFETY: the callback stays live until the scoped observer is unhooked.
-    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(key), std::ptr::null_mut(), 0) };
-    assert!(!hook.is_null());
-    let _observer = InputObserver(hook);
-    send(window, events.iter().copied());
-    super::support::wait_for(
-        || {
-            let mut message = MSG::default();
-            // SAFETY: pump sent hook callbacks without dispatching unrelated posted messages.
-            unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-            COUNT.get() >= events.len()
-        },
-        "the keyboard hook must receive the injected key presses and releases",
     );
 }
