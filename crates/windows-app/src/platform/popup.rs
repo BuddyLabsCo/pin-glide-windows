@@ -10,19 +10,24 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM},
-    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, MONITOR_DEFAULTTOPRIMARY, SetWindowRgn},
+    Graphics::Gdi::{
+        CreateRoundRectRgn, DeleteObject, GetWindowRgnBox, MONITOR_DEFAULTTOPRIMARY, SetWindowRgn,
+    },
     System::RemoteDesktop::{
         WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
         WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
         WTSSessionInfoEx,
     },
     UI::{
+        HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, STYLESTRUCT, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
-            SetWindowPos, WM_DPICHANGED, WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WS_EX_LAYERED,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, STYLESTRUCT,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_DPICHANGED,
+            WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            WS_OVERLAPPEDWINDOW, WS_POPUP,
         },
     },
 };
@@ -70,13 +75,26 @@ pub(crate) fn prepare_popup(window: &Window) -> io::Result<HWND> {
     unsafe {
         super::win32_result(SetWindowSubclass(hwnd, Some(popup_window_proc), 0, 0))?;
     }
-    add_popup_style(hwnd, POPUP_STYLES)?;
+    add_popup_style(hwnd, GWL_STYLE, WS_POPUP)?;
+    add_popup_style(hwnd, GWL_EXSTYLE, POPUP_STYLES)?;
+    // SAFETY: refresh the cached frame before the popup becomes visible.
+    unsafe {
+        super::win32_result(SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        ))?;
+    }
     fade_popup(hwnd, 0)?;
     Ok(hwnd)
 }
 
 pub(crate) fn prepare_popup_exit(hwnd: HWND) -> io::Result<()> {
-    add_popup_style(hwnd, WS_EX_TRANSPARENT)?;
+    add_popup_style(hwnd, GWL_EXSTYLE, WS_EX_TRANSPARENT)?;
     order_popup(hwnd, HWND_TOPMOST)
 }
 
@@ -84,6 +102,14 @@ pub(crate) fn round_popup(hwnd: HWND, width: i32, height: i32, scale: f32) -> io
     let diameter = (24.0 * scale).round() as i32;
     // SAFETY: the live popup takes ownership of the region only when SetWindowRgn succeeds.
     unsafe {
+        // SetWindowRgn sends nested position messages and layout can revisit this same size.
+        let mut bounds = RECT::default();
+        if GetWindowRgnBox(hwnd, &raw mut bounds) != 0
+            && bounds.right == width
+            && bounds.bottom == height
+        {
+            return Ok(());
+        }
         let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
         if region.is_null() {
             return Err(io::Error::last_os_error());
@@ -111,12 +137,12 @@ pub(crate) fn order_popup(hwnd: HWND, insert_after: HWND) -> io::Result<()> {
     }
 }
 
-fn add_popup_style(hwnd: HWND, style: u32) -> io::Result<()> {
+fn add_popup_style(hwnd: HWND, index: i32, style: u32) -> io::Result<()> {
     // SAFETY: callers own the live window on this thread.
     unsafe {
-        let old_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let old_style = GetWindowLongPtrW(hwnd, index);
         SetLastError(0);
-        if SetWindowLongPtrW(hwnd, GWL_EXSTYLE, old_style | style as isize) == 0
+        if SetWindowLongPtrW(hwnd, index, old_style | style as isize) == 0
             && io::Error::last_os_error().raw_os_error() != Some(0)
         {
             return Err(io::Error::last_os_error());
@@ -133,15 +159,40 @@ unsafe extern "system" fn popup_window_proc(
     id: usize,
     _data: usize,
 ) -> LRESULT {
-    // SAFETY: WM_STYLECHANGING supplies a writable STYLESTRUCT for this call.
+    // SAFETY: Windows supplies writable STYLESTRUCT and WINDOWPOS pointers for these messages.
     unsafe {
-        if message == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
-            (*(lparam as *mut STYLESTRUCT)).styleNew |= POPUP_STYLES;
+        if message == WM_STYLECHANGING {
+            let style = &mut (*(lparam as *mut STYLESTRUCT)).styleNew;
+            match wparam as i32 {
+                // Winit keeps a caption even without decorations and can restore it on show.
+                GWL_STYLE => *style = (*style & !WS_OVERLAPPEDWINDOW) | WS_POPUP,
+                GWL_EXSTYLE => *style |= POPUP_STYLES,
+                _ => {}
+            }
+        } else if message == WM_WINDOWPOSCHANGED {
+            let pos = &*(lparam as *const WINDOWPOS);
+            // Update the clip before WM_SIZE, including for popups about to leave the stack.
+            if pos.flags & SWP_NOSIZE == 0 {
+                let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+                let _ = round_popup(hwnd, pos.cx, pos.cy, scale);
+            }
         } else if message == WM_NCDESTROY {
             RemoveWindowSubclass(hwnd, Some(popup_window_proc), id);
         }
         let result = DefSubclassProc(hwnd, message, wparam, lparam);
-        if matches!(message, WM_SIZE | WM_DPICHANGED) {
+        if message == WM_WINDOWPOSCHANGING {
+            let pos = &mut *(lparam as *mut WINDOWPOS);
+            // Anchor height-only changes before Windows presents a frame at the old top.
+            if pos.flags & (SWP_NOMOVE | SWP_NOSIZE) == SWP_NOMOVE
+                && let Ok(bounds) = super::window_bounds(hwnd)
+                && pos.cx == bounds.right - bounds.left
+                && pos.cy != bounds.bottom - bounds.top
+            {
+                pos.flags &= !SWP_NOMOVE;
+                pos.x = bounds.left;
+                pos.y = bounds.bottom - pos.cy;
+            }
+        } else if matches!(message, WM_SIZE | WM_DPICHANGED) {
             queue_popup_resize();
         }
         result

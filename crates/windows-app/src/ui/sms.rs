@@ -269,6 +269,13 @@ impl Stack {
             };
             bottom -= gap;
             if matches!(motion, LayoutMotion::Resize)
+                && popup.motion.is_none()
+                && bounds.left == to.position.x
+                && bounds.top == to.position.y
+            {
+                continue;
+            }
+            if matches!(motion, LayoutMotion::Resize)
                 && self.area == Some(area)
                 && let Some(mut active) = popup.motion.take()
             {

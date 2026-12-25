@@ -17,6 +17,7 @@ mod extraction;
 mod extraction_lifetime;
 #[path = "../../../tests/support/sms.rs"]
 mod gallery;
+mod native;
 #[cfg(debug_assertions)]
 mod original;
 mod screenshots;
@@ -70,6 +71,7 @@ fn sms_stack_matches_the_reference_timeline() {
         platform::set_animation_preference_override(Some(false));
         let probe = show(&samples[0]).await;
         let area = STACK.with_borrow(|stack| stack.area.unwrap());
+        native::check_reveal(&probe).await;
         probe.invoke_dismiss();
         check_native_work_area_notification(&samples[0], handle).await;
         TIME.set(Some(Instant::now()));
@@ -128,8 +130,9 @@ async fn check_middle(samples: &[Sample]) {
     let area = STACK.with_borrow(|stack| stack.area.unwrap());
     let gap = (8.0 * area.scale).round() as i32;
     let distance = middle_before.bottom - middle_before.top + gap;
-    middle.invoke_dismiss();
+    native::click_to_dismiss(&middle).await;
     advance(SAMPLE_TIME);
+    native::assert_frame(&middle);
     assert_eq!(bounds(&bottom).top, bottom_before.top);
     assert_eq!(
         bounds(&top).top,
