@@ -70,7 +70,7 @@ pub(super) fn move_window(window: HWND) -> (i32, i32) {
     };
 
     let (x, y) = window_origin(window);
-    // SAFETY: move only the fixture's HWND, as a title-bar drag would.
+    // SAFETY: reposition only the fixture's HWND on its Slint event-loop thread.
     let moved = unsafe {
         SetWindowPos(
             window,

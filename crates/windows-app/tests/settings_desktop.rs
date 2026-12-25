@@ -83,7 +83,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     let system_chinese = unsafe { GetUserDefaultUILanguage() & 0x03ff == 4 };
     assert_label(main, if system_chinese { "设置" } else { "Settings" });
     capture_client(main, 400, 576, "main-ready");
-    let moved = main_capture::move_window(main);
+    let moved = keyboard::drag_caption(main);
     click(main, 360, 40);
     let settings = wait_for_window(process, |window| {
         visible(window) && window_size::client_size(window, 420, 392).is_some()
@@ -118,11 +118,11 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     click(settings, 210, 35);
     capture_client(settings, 420, 392, "settings-language-en");
     click(settings, 35, 36);
-    wait_for(
-        || visible(main) && window_size::client_size(main, 400, 576).is_some(),
-        "Back must show Main",
-    );
-    assert_eq!(main_capture::window_origin(main), moved);
+    let returned = wait_for_window(process, |window| {
+        visible(window) && window_size::client_size(window, 400, 576).is_some()
+    });
+    assert_eq!(returned, main);
+    assert_eq!(main_capture::window_origin(returned), moved);
     assert_label(main, "我的设备");
     assert_label(main, "Paired devices");
 
