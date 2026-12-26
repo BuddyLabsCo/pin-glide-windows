@@ -195,7 +195,7 @@ export async function recoverCandidate(api, directory, identity, runId, download
 }
 
 export async function runPublication(command, { env, commit, packageInfo, changelog, api, directory, download }) {
-  if (env.GITHUB_EVENT_NAME !== "pull_request" ||
+  if (env.GITHUB_EVENT_NAME !== "push" || env.GITHUB_REF !== "refs/heads/main" ||
       commit !== env.AUTHORIZED_COMMIT || commit !== env.GITHUB_SHA) {
     throw new Error("Unauthorized release event or checkout");
   }

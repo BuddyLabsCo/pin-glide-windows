@@ -1,31 +1,28 @@
 name: Production release
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
-
-permissions:
-  contents: read
 
 jobs:
   configuration:
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.ref == 'auto-release' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == 'main'
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       eligible: ${{ steps.release.outputs.eligible }}
       commit: ${{ steps.release.outputs.commit }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Check exact release eligibility
         id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: ./packaging/windows/production-eligibility.ps1
       - name: Reject repository or organization production variables

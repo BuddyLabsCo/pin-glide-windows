@@ -11,38 +11,18 @@ function Assert-Rejected([scriptblock] $action, [string] $message) {
     throw "Expected rejection: $message"
 }
 
-$commit = '0123456789abcdef0123456789abcdef01234567'
 $repository = 'BuddyLabsCo/pin-glide-windows'
-$event = @{
-    action = 'closed'
-    pull_request = @{
-        merged = $true
-        merge_commit_sha = $commit
-        head = @{ ref = 'auto-release'; repo = @{ full_name = $repository } }
-        base = @{ ref = 'main'; repo = @{ full_name = $repository } }
-    }
+$pull = @{
+    merged_at = '2026-12-26T15:35:38Z'
+    head = @{ ref = 'auto-release'; repo = @{ full_name = $repository } }
+    base = @{ ref = 'main'; repo = @{ full_name = $repository } }
 }
 
-function Authorize($event, $checkout = $commit, $githubSha = $commit, $eventName = 'pull_request') {
-    Get-AuthorizedReleaseCommit $event $eventName $repository $githubSha $checkout
+function gh {
+    $json = $pull | ConvertTo-Json -Depth 5 -Compress
+    if ($args[1] -ceq "repos/$repository/commits/$head/pulls") { return "[[$json]]" }
+    throw "Unexpected GitHub request: $args"
 }
-
-if ((Authorize $event) -ne $commit) { throw 'Authorized merge SHA was not retained.' }
-$event.pull_request.merged = $false
-Assert-Rejected { Authorize $event } 'Unauthorized release event'
-$event.pull_request.merged = $true
-$event.pull_request.head.ref = 'ordinary-change'
-Assert-Rejected { Authorize $event } 'Unauthorized release event'
-$event.pull_request.head.ref = 'auto-release'
-$event.pull_request.head.repo.full_name = 'fork/pin-glide-windows'
-Assert-Rejected { Authorize $event } 'Unauthorized release event'
-$event.pull_request.head.repo.full_name = $repository
-$event.pull_request.base.ref = 'other'
-Assert-Rejected { Authorize $event } 'Unauthorized release event'
-$event.pull_request.base.ref = 'main'
-Assert-Rejected { Authorize $event -eventName 'workflow_dispatch' } 'Unauthorized release event'
-Assert-Rejected { Authorize $event -checkout ('a' * 40) } 'Merge SHA mismatch'
-Assert-Rejected { Authorize $event -githubSha ('b' * 40) } 'Merge SHA mismatch'
 
 if ((Get-ProductionSigningMode '' '') -ne 'unsigned') { throw 'Expected unsigned packaging.' }
 if ((Get-ProductionSigningMode ('a' * 40) 'https://timestamp.example.com') -ne 'signed') {
@@ -57,15 +37,15 @@ Assert-Rejected { Get-ProductionSigningMode ('a' * 40) 'https://timestamp.exampl
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $target = (New-Item -ItemType Directory -Force (Join-Path $root 'target')).FullName
-$fixture = Join-Path $target "release-event-$([guid]::NewGuid()).json"
-$workflowOutput = "$fixture.output"
+$workflowOutput = Join-Path $target "release-$([guid]::NewGuid()).output"
 $head = & git -C $root rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Git checkout is unavailable.' }
-$event.pull_request.merge_commit_sha = $head
+$pull.merge_commit_sha = $head
 $previous = @{}
 $environment = @{
-    GITHUB_EVENT_PATH = $fixture
-    GITHUB_EVENT_NAME = 'pull_request'
+    GITHUB_EVENT_NAME = 'push'
+    GITHUB_REF = 'refs/heads/main'
+    AUTHORIZED_COMMIT = $head
     GITHUB_REPOSITORY = $repository
     GITHUB_SHA = $head
     GITHUB_OUTPUT = $workflowOutput
@@ -79,21 +59,37 @@ try {
         [Environment]::SetEnvironmentVariable($name, $environment[$name])
     }
     $eligibility = Join-Path $PSScriptRoot 'production-eligibility.ps1'
-    $event.pull_request.head.ref = 'Auto-Release'
-    [IO.File]::WriteAllText($fixture, ($event | ConvertTo-Json -Depth 5))
-    [IO.File]::WriteAllText($workflowOutput, '')
-    & $eligibility
-    if ((Get-Content -LiteralPath $workflowOutput -Raw).Trim() -cne 'eligible=false') {
-        throw 'A case-variant release branch must skip the production job.'
+    function Assert-Eligibility([string] $expected) {
+        [IO.File]::WriteAllText($workflowOutput, '')
+        & $eligibility
+        if ([IO.File]::ReadAllText($workflowOutput).Trim() -cne $expected) {
+            throw "Expected release eligibility output: $expected"
+        }
     }
-    $event.pull_request.head.ref = 'auto-release'
-    [IO.File]::WriteAllText($fixture, ($event | ConvertTo-Json -Depth 5))
-    [IO.File]::WriteAllText($workflowOutput, '')
-    & $eligibility
-    $outputs = Get-Content -LiteralPath $workflowOutput
-    if ($outputs -cnotcontains 'eligible=true' -or $outputs -cnotcontains "commit=$head") {
-        throw 'The exact release branch must authorize the merge commit.'
-    }
+    Assert-Eligibility "eligible=true`ncommit=$head"
+    $pull.head.ref = 'Auto-Release'
+    Assert-Eligibility 'eligible=false'
+    $pull.head.ref = 'auto-release'
+    $pull.head.repo.full_name = 'fork/pin-glide-windows'
+    Assert-Eligibility 'eligible=false'
+    $pull.head.repo.full_name = $repository
+    $pull.base.ref = 'other'
+    Assert-Eligibility 'eligible=false'
+    $pull.base.ref = 'main'
+    $pull.merge_commit_sha = 'a' * 40
+    Assert-Eligibility 'eligible=false'
+    $pull.merge_commit_sha = $head
+    $pull.merged_at = $null
+    Assert-Eligibility 'eligible=false'
+    Assert-Rejected { Get-AuthorizedReleaseCommit ('b' * 40) } 'Merge SHA mismatch'
+    $env:GITHUB_EVENT_NAME = 'pull_request'
+    Assert-Rejected { & $eligibility } 'Unauthorized release event'
+    Assert-Rejected { Get-AuthorizedReleaseCommit $head } 'Unauthorized release event'
+    $env:GITHUB_EVENT_NAME = 'push'
+    $env:GITHUB_REF = 'refs/heads/other'
+    Assert-Rejected { & $eligibility } 'Unauthorized release event'
+    Assert-Rejected { Get-AuthorizedReleaseCommit $head } 'Unauthorized release event'
+    $env:GITHUB_REF = 'refs/heads/main'
     [IO.File]::WriteAllText($workflowOutput, '')
     $candidate = Join-Path $PSScriptRoot 'production-candidate.ps1'
     $PSDefaultParameterValues = @{ '*:DevelopmentTransport' = $true }
@@ -124,7 +120,7 @@ try {
     foreach ($name in $previous.Keys) {
         [Environment]::SetEnvironmentVariable($name, $previous[$name])
     }
-    Remove-Item -LiteralPath $fixture, $workflowOutput -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $workflowOutput -ErrorAction SilentlyContinue
 }
 
 Write-Output 'Passed: production release authorization, exact checkout, signing policy, and fail-closed packaging.'

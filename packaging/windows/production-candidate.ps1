@@ -5,8 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $checkout = & git -C $root rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the checked-out commit.' }
-$event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-$commit = Get-AuthorizedReleaseCommit $event $env:GITHUB_EVENT_NAME $env:GITHUB_REPOSITORY $env:GITHUB_SHA $checkout
+$commit = Get-AuthorizedReleaseCommit $checkout
 $mode = Get-ProductionSigningMode $env:PINGLIDE_SIGNING_THUMBPRINT $env:PINGLIDE_TIMESTAMP_URL
 $installer = Get-WindowsInstallerPath $root -Unsigned:($mode -eq 'unsigned')
 $filename = Split-Path -Leaf $installer

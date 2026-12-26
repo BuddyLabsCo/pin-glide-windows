@@ -167,8 +167,10 @@ certificate with private-key access in the runner user's Personal store.
 The workflow does not provision signing credentials or fall back to unsigned
 on signing failure.
 
-Merging a same-repository `auto-release` PR into `main` authorizes the
-**Production release** workflow. It checks out the exact merge SHA,
+On a push to `main`, **Production release** looks up the pull requests
+associated with the pushed commit. Only a merged, same-repository
+`auto-release` PR targeting `main` with that exact merge SHA authorizes
+the production job. It checks out the exact merge SHA,
 builds with development transport explicitly disabled, and verifies the
 distributable's version and signature status and the isolated installer
 lifecycle. The lifecycle test builds isolated installers from the Receiver;
@@ -185,7 +187,8 @@ Release public only after checking the uploaded asset's SHA-256 digest.
 The Release Notes also carry a hidden verified-candidate identity for recovery;
 do not edit this record or move the tag.
 
-The configuration job needs `contents: read`; the production job needs
+The configuration job needs `contents: read` and `pull-requests: read`
+to verify the merge. The production job needs
 `contents: write` for tags and Releases and `actions: read` for downloading
 the original candidate. It uses the scoped `GITHUB_TOKEN`, not a separate
 PAT or GitHub App token. Repository tag rules must permit the authorized job

@@ -1,20 +1,17 @@
-function Test-ReleaseEvent($event, [string] $eventName, [string] $repository) {
-    $pr = $event.pull_request
-    return ($eventName -ceq 'pull_request' -and $event.action -ceq 'closed' -and
-        $pr.merged -is [bool] -and $pr.merged -and
+function Test-ReleasePullRequest($pr, [string] $repository) {
+    return ($pr.merged_at -and
         $pr.head.ref -ceq 'auto-release' -and $pr.base.ref -ceq 'main' -and
         $repository -and $pr.head.repo.full_name -ceq $repository -and
         $pr.base.repo.full_name -ceq $repository)
 }
 
-function Get-AuthorizedReleaseCommit($event, [string] $eventName, [string] $repository,
-    [string] $githubSha, [string] $checkout) {
-    if (!(Test-ReleaseEvent $event $eventName $repository)) {
+function Get-AuthorizedReleaseCommit([string] $checkout) {
+    if ($env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cne 'refs/heads/main') {
         throw 'Unauthorized release event.'
     }
-    $commit = $event.pull_request.merge_commit_sha
-    if ($commit -cnotmatch '\A[0-9a-f]{40}\z' -or $commit -cne $githubSha -or $commit -cne $checkout) {
-        throw 'Merge SHA mismatch: the event, workflow SHA and checkout must agree.'
+    $commit = $env:AUTHORIZED_COMMIT
+    if ($commit -cnotmatch '\A[0-9a-f]{40}\z' -or $commit -cne $checkout -or $commit -cne $env:GITHUB_SHA) {
+        throw 'Merge SHA mismatch: expected the authorized release checkout.'
     }
     return $commit
 }
