@@ -391,7 +391,7 @@ async fn check_overlapping_reveal(inbox: &Arc<Mutex<Inbox>>, sample: &gallery::S
     let (incoming, _) = queue(inbox, "Phone", "Entering during reveal");
     until(Duration::from_secs(2), || popup_count() == 2).await;
     let upper = window(incoming);
-    let area = super::STACK.with_borrow(|stack| stack.area.unwrap());
+    let area = super::STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
     let gap = (8.0 * area.scale).round() as i32;
     assert_eq!(super::alpha(&upper), 0);
     let entrance = super::bounds(&upper);

@@ -9,13 +9,15 @@ use windows_sys::Win32::Foundation::HWND;
 use crate::{SmsWindow, platform, service::ReceivedSms};
 
 use super::{
-    LayoutMotion, Popup, PopupClose, PopupSource, STACK, WorkArea, clear, dismiss, expiry, now,
+    LayoutMotion, Popup, PopupClose, PopupSource, STACK, WorkArea, clear, dismiss, expiry, layout,
+    now,
 };
 
 #[derive(Clone, Copy)]
 struct PopupDisplay {
     order: u64,
     epoch: Option<u64>,
+    display_number: i32,
 }
 
 #[cfg(feature = "test-support")]
@@ -27,8 +29,10 @@ pub(crate) fn show_original(message: ReceivedSms) {
     let identity = PopupDisplay {
         order: message.original.arrival.order,
         epoch: message.display_epoch,
+        display_number: crate::ui::settings::display::saved_number(),
     };
     let order = identity.order;
+    let pending = layout::PendingArrival::new(order);
     let source = message.source.clone();
     STACK.with_borrow_mut(|stack| stack.displaying.insert(order, None));
     let display = async move {
@@ -41,6 +45,7 @@ pub(crate) fn show_original(message: ReceivedSms) {
             platform::chinese(),
             identity,
             Some(message.source),
+            pending,
         )
         .await;
         let buffered = STACK.with_borrow_mut(|stack| stack.displaying.remove(&order).flatten());
@@ -113,7 +118,7 @@ pub(crate) fn show_update(update: PopupUpdate) {
                 }
             }
             if row_changed {
-                let _ = stack.layout(None, LayoutMotion::for_resize(animate), now());
+                let _ = stack.layout(LayoutMotion::for_resize(animate), now());
             }
             stack.schedule_frame(animate);
         }
@@ -175,6 +180,7 @@ pub(super) fn bind_actions(window: &SmsWindow, owner: HWND, id: u64) {
 
 pub(in crate::ui) fn close_invalid() {
     STACK.with_borrow_mut(|stack| {
+        stack.pending_changed.notify_waiters();
         let before = stack.visible.len();
         let retain = |popup: &Popup| {
             if popup.source.as_ref().is_none_or(PopupSource::is_paired) {
@@ -188,7 +194,7 @@ pub(in crate::ui) fn close_invalid() {
         stack.leaving.retain(retain);
         let animate = platform::animations_enabled();
         if before != stack.visible.len() {
-            let _ = stack.layout(None, LayoutMotion::for_stack(animate), now());
+            let _ = stack.layout(LayoutMotion::for_stack(animate), now());
         }
         stack.schedule_frame(animate);
     });
@@ -207,8 +213,10 @@ pub async fn show_sms(
         PopupDisplay {
             order: arrival.order,
             epoch: arrival.unlocked_epoch,
+            display_number: crate::ui::settings::display::saved_number(),
         },
         None,
+        layout::PendingArrival::new(arrival.order),
     )
     .await
 }
@@ -219,12 +227,13 @@ async fn show_sms_for_session(
     chinese: bool,
     identity: PopupDisplay,
     source: Option<PopupSource>,
+    pending: layout::PendingArrival,
 ) -> Result<Option<SmsWindow>, PlatformError> {
     let Some(epoch) = identity.epoch else {
         return Ok(None);
     };
     let id = identity.order;
-    let eligible = || eligible(epoch, source.as_ref());
+    let eligible = || pending.is_current() && eligible(epoch, source.as_ref());
     if !eligible() {
         return Ok(None);
     }
@@ -241,17 +250,13 @@ async fn show_sms_for_session(
         PlatformError::OtherError(format!("Could not configure the SMS popup: {error}").into())
     };
     let owner = platform::prepare_popup(&native).map_err(native_error)?;
-    if let Some(position) = STACK.with_borrow(|stack| {
-        stack
-            .visible
-            .first_key_value()
-            .map(|(_, popup)| popup.window.window().position())
-    }) {
-        platform::position_popup(owner, position).map_err(native_error)?;
-    }
-    WorkArea::read(owner, &window)
-        .map_err(native_error)?
-        .constrain(&window);
+    let Some(active) = pending.layout(eligible).await else {
+        return Ok(None);
+    };
+    let display = platform::displays::resolve(&active, identity.display_number)
+        .ok_or_else(|| native_error(std::io::Error::other("No active work area")))?;
+    WorkArea::for_display(display).constrain(&window);
+    platform::position_popup(owner, layout::entry_position(display)).map_err(native_error)?;
     window.show()?;
     if !eligible() {
         clear(&window);
@@ -274,6 +279,7 @@ async fn show_sms_for_session(
                 window: window.clone_strong(),
                 source,
                 hwnd: owner,
+                display: display.id,
                 expiry: Timer::default(),
                 motion: None,
                 reveal: None,
@@ -283,10 +289,10 @@ async fn show_sms_for_session(
         );
         let started = now();
         let motion = LayoutMotion::for_stack(animate);
-        let result = stack.layout(Some(id), motion, started);
+        let result = stack.layout_arrival(&active, id, motion, started);
         if result.is_err() {
             stack.remove(id, PopupClose::Evicted, false, started);
-            let _ = stack.layout(None, LayoutMotion::None, started);
+            let _ = stack.layout(LayoutMotion::None, started);
         }
         stack.schedule_frame(animate);
         result.map_err(native_error)?;

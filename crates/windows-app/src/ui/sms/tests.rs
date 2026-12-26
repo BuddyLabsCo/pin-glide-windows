@@ -1,12 +1,11 @@
 use std::{cell::Cell, process::Command};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_SETTINGCHANGE,
+    GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
 };
 
 use super::*;
-use crate::ui::test_windows::pause;
+use crate::ui::test_windows::{pause, simulate_dpi};
 use gallery::{Sample, samples};
 
 #[cfg(debug_assertions)]
@@ -23,6 +22,8 @@ mod original;
 mod screenshots;
 mod timeout;
 use screenshots::capture;
+#[cfg(debug_assertions)]
+pub(in crate::ui) use timeout::TimedPopup;
 
 thread_local! {
     pub(super) static TIME: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -70,7 +71,7 @@ fn sms_stack_matches_the_reference_timeline() {
         let samples = samples();
         platform::set_animation_preference_override(Some(false));
         let probe = show(&samples[0]).await;
-        let area = STACK.with_borrow(|stack| stack.area.unwrap());
+        let area = STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
         native::check_reveal(&probe).await;
         probe.invoke_dismiss();
         check_native_work_area_notification(&samples[0], handle).await;
@@ -127,7 +128,7 @@ async fn check_middle(samples: &[Sample]) {
     let bottom_before = bounds(&bottom);
     let middle_before = bounds(&middle);
     let top_before = bounds(&top);
-    let area = STACK.with_borrow(|stack| stack.area.unwrap());
+    let area = STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
     let gap = (8.0 * area.scale).round() as i32;
     let distance = middle_before.bottom - middle_before.top + gap;
     native::click_to_dismiss(&middle).await;
@@ -332,21 +333,7 @@ async fn check_dpi_change(samples: &[Sample], original: WorkArea, tray: HWND) {
     area.scale = if old_scale < 1.75 { 2.0 } else { 1.25 };
     WORK_AREA.set(Some(area));
     for popup in [&lower, &upper] {
-        let mut suggested = bounds(popup);
-        suggested.right = suggested.left
-            + ((suggested.right - suggested.left) as f32 * area.scale / old_scale).round() as i32;
-        suggested.bottom = suggested.top
-            + ((suggested.bottom - suggested.top) as f32 * area.scale / old_scale).round() as i32;
-        let dpi = (96.0 * area.scale) as usize;
-        // SAFETY: both HWNDs are owned by this fixture and the suggested rectangle lives through dispatch.
-        unsafe {
-            SendMessageW(
-                handle(popup),
-                WM_DPICHANGED,
-                dpi | (dpi << 16),
-                (&raw const suggested) as isize,
-            )
-        };
+        simulate_dpi(popup.window(), area.scale);
     }
     until(Duration::from_secs(2), || {
         lower.window().scale_factor() == area.scale
@@ -416,11 +403,11 @@ fn handle(popup: &SmsWindow) -> HWND {
         .unwrap()
 }
 
-fn bounds(popup: &SmsWindow) -> RECT {
+pub(in crate::ui) fn bounds(popup: &SmsWindow) -> RECT {
     platform::window_bounds(handle(popup)).unwrap()
 }
 
-fn alpha(popup: &SmsWindow) -> u8 {
+pub(in crate::ui) fn alpha(popup: &SmsWindow) -> u8 {
     let mut alpha = 0;
     // SAFETY: the fixture owns this window and alpha is writable.
     unsafe {
@@ -451,7 +438,7 @@ async fn show(sample: &Sample) -> SmsWindow {
         .unwrap()
 }
 
-async fn until(limit: Duration, ready: impl Fn() -> bool) {
+pub(in crate::ui) async fn until(limit: Duration, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !ready() {
         assert!(Instant::now() < deadline, "desktop state did not settle");

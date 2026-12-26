@@ -16,7 +16,7 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
     use std::{io::Write, process::Command};
 
     const CHILD: &str = "PINGLIDE_AI_ENTRY_HOVER_TEST_CHILD";
-    const AI_ENTRY_Y: f32 = 350.0;
+    const AI_ENTRY_Y: f32 = 410.0;
     if std::env::var_os(CHILD).is_none() {
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -45,7 +45,7 @@ fn ai_entry_hover_uses_the_approved_fill_and_clears_on_exit() {
         .and_then(|value| value.parse::<f32>().ok())
     {
         window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        window.set_size(LogicalSize::new(420., 392.).to_physical(scale_factor));
+        window.set_size(LogicalSize::new(420., 460.).to_physical(scale_factor));
     }
     settings.show().unwrap();
     let pixel = |frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
@@ -101,6 +101,8 @@ fn settings_keyboard_navigation_skips_the_page_focus_target() {
         (Key::Backtab, "Back to Main"),
         (Key::Backtab, "AI code extraction"),
         (Key::Backtab, "Popup duration (seconds)"),
+        (Key::Backtab, "Popup display"),
+        (Key::Tab, "Popup duration (seconds)"),
         (Key::Tab, "AI code extraction"),
         (Key::Tab, "Back to Main"),
     ] {

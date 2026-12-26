@@ -42,7 +42,7 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
         assert_label(settings, LABEL);
     }
     assert_label(settings, "未设置");
-    capture_client(settings, 420, 392, "settings-shortcut-default");
+    capture_client(settings, 420, 460, "settings-shortcut-default");
     begin(settings);
     send_keys(settings, &[VK_CONTROL, b'C'.into()]);
     assert_label(settings, "Ctrl + C，按Enter提交，按Esc取消。");
@@ -68,7 +68,7 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
     assert_label(settings, "此快捷键已被占用。");
     assert_label(settings, "未设置");
     assert!(read_settings(&path).get("shortcut").is_none());
-    capture_client(settings, 420, 392, "settings-shortcut-first-conflict");
+    capture_client(settings, 420, 460, "settings-shortcut-first-conflict");
     drop(occupied);
     begin(settings);
     send_keys(settings, &[VK_MENU, VK_CONTROL, VK_CONTROL, b'V'.into()]);
@@ -84,10 +84,10 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
     assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(read_settings(&path)["shortcut"]["key"], b'V');
     let saved = fs::read(&path).unwrap();
-    capture_client(settings, 420, 392, "settings-shortcut-assigned");
+    capture_client(settings, 420, 460, "settings-shortcut-assigned");
     click(settings, 170, 35);
     begin(settings);
-    capture_client(settings, 420, 392, "settings-shortcut-capture");
+    capture_client(settings, 420, 460, "settings-shortcut-capture");
     send_keys(settings, &[b'Q'.into()]);
     assert_label(settings, "Q，请继续输入");
     send_keys(settings, &[VK_ESCAPE]);
@@ -100,7 +100,7 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
     send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into(), VK_RETURN]);
     assert_label(settings, "此快捷键已被占用，原有快捷键保持不变。");
     drop(occupied);
-    capture_client(settings, 420, 392, "settings-shortcut-conflict");
+    capture_client(settings, 420, 460, "settings-shortcut-conflict");
     assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(fs::read(&path).unwrap(), saved);
 
@@ -112,7 +112,7 @@ fn shortcut_capture_shows_field_feedback_and_preserves_the_effective_registratio
     begin(settings);
     send_keys(settings, &[VK_CONTROL, VK_MENU, b'Q'.into(), VK_RETURN]);
     assert_label(settings, "无法保存快捷键，请重试。");
-    capture_client(settings, 420, 392, "settings-shortcut-save-failed");
+    capture_client(settings, 420, 460, "settings-shortcut-save-failed");
     assert_label(settings, "Ctrl + Alt + V");
     assert_eq!(fs::read(&path).unwrap(), saved);
     assert!(
@@ -176,7 +176,7 @@ fn unavailable_saved_shortcut_can_be_cleared() {
     let child = AppProcess(fixture.command().spawn().unwrap());
     let settings = open_settings(&child, false);
     assert_label(settings, "Ctrl + Alt + V");
-    capture_client(settings, 420, 392, "settings-shortcut-restored");
+    capture_client(settings, 420, 460, "settings-shortcut-restored");
     let locked = fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
@@ -184,7 +184,7 @@ fn unavailable_saved_shortcut_can_be_cleared() {
         .unwrap();
     click(settings, 354, 210);
     assert_label(settings, "无法保存快捷键，请重试。");
-    capture_client(settings, 420, 392, "settings-shortcut-clear-save-failed");
+    capture_client(settings, 420, 460, "settings-shortcut-clear-save-failed");
     assert_eq!(read_settings(&path), saved);
     assert!(!Occupied::available(MOD_CONTROL | MOD_ALT, b'V'.into()));
     drop(locked);
@@ -195,7 +195,7 @@ fn unavailable_saved_shortcut_can_be_cleared() {
     let settings = open_settings(&child, false);
     let feedback = "已保存的快捷键被占用，当前没有生效的快捷键。";
     assert_label(settings, feedback);
-    capture_client(settings, 420, 392, "settings-shortcut-restore-conflict");
+    capture_client(settings, 420, 460, "settings-shortcut-restore-conflict");
     assert_label(settings, "未设置");
     assert_eq!(read_settings(&path), saved);
     click(settings, 354, 210);
@@ -232,7 +232,7 @@ fn windows_registration_failure_is_shown_when_restoring_a_shortcut() {
     assert_label(settings, "无法在 Windows 中注册快捷键，请重试。");
     assert_label(settings, "未设置");
     assert_eq!(read_settings(&path), saved);
-    capture_client(settings, 420, 392, "settings-shortcut-register-failed");
+    capture_client(settings, 420, 460, "settings-shortcut-register-failed");
 }
 
 fn open_settings(child: &AppProcess, activate: bool) -> HWND {
@@ -244,7 +244,7 @@ fn open_settings(child: &AppProcess, activate: bool) -> HWND {
     }
     click(main, 360, 40);
     wait_for_window(child.0.id(), |window| {
-        visible(window) && window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 460).is_some()
     })
 }
 

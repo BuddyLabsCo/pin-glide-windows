@@ -10,9 +10,7 @@ use slint::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM},
-    Graphics::Gdi::{
-        CreateRoundRectRgn, DeleteObject, GetWindowRgnBox, MONITOR_DEFAULTTOPRIMARY, SetWindowRgn,
-    },
+    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn},
     System::RemoteDesktop::{
         WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
         WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
@@ -213,13 +211,6 @@ fn queue_popup_resize() {
     {
         RESIZE_QUEUED.set(false);
     }
-}
-
-pub(crate) fn popup_work_area(hwnd: HWND) -> io::Result<RECT> {
-    let work = super::window_geometry::work_area(hwnd, MONITOR_DEFAULTTOPRIMARY)?;
-    #[cfg(test)]
-    super::NATIVE_WORK_AREA_READS.set(super::NATIVE_WORK_AREA_READS.get() + 1);
-    Ok(work)
 }
 
 pub(crate) fn position_popup(hwnd: HWND, position: PhysicalPosition) -> io::Result<()> {

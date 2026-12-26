@@ -1,0 +1,257 @@
+component DisplayLabel inherits Rectangle {
+    in property <string> value;
+    accessible-role: none;
+
+    measure := Text {
+        visible: false;
+        text: root.value;
+        font-size: 14px;
+    }
+
+    Text {
+        width: root.width;
+        height: root.height;
+        text: root.value;
+        font-size: 14px * min(1, max(1px, self.width - 1px) / max(1px, measure.preferred-width));
+        color: #242424;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component PopupDisplay inherits Rectangle {
+    in property <string> label;
+    in property <bool> chinese;
+    in property <int> count;
+    in property <int> saved;
+    callback begin() -> bool;
+    callback end();
+    callback choose(int);
+    private property <bool> open: list.is-open;
+    private property <bool> available: root.saved > 0 && root.saved <= root.count;
+    private property <int> highlighted;
+    private property <length> row-height: 33px;
+    private property <length> rows-height: min(root.count, 3) * root.row-height;
+    private property <length> scroll-y;
+    private property <string> value: root.available ? root.display-label(root.saved)
+        : root.open ? (root.chinese ? "选择屏幕" : "Select display")
+        : (root.chinese ? "屏幕 " + root.saved + "（不可用）" : "Display " + root.saved + " (Unavailable)");
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-expand => { root.expand(); }
+    accessible-action-default => { root.expand(); }
+    forward-focus: control-focus;
+    border-width: 1px;
+    border-radius: 4px;
+    border-color: #ddd;
+    background: root.open || control-touch.pressed ? #f6f6f6 : control-touch.has-hover ? #f9f9f9 : #fdfdfd;
+
+    function display-label(number: int) -> string {
+        return root.chinese ? "屏幕 " + number + (number == 1 ? "（主屏幕）" : "")
+            : "Display " + number + (number == 1 ? " (Primary)" : "");
+    }
+
+    function expand() {
+        if !root.open && root.begin() {
+            root.highlighted = root.available ? root.saved : 1;
+            root.scroll-y = -max(0px, (root.highlighted - 3) * root.row-height);
+            list.show();
+        }
+    }
+
+    function highlight(number: int) {
+        root.highlighted = max(1, min(root.count, number));
+        root.scroll-y = clamp(root.scroll-y,
+            -(root.highlighted - 1) * root.row-height,
+            -max(0px, root.highlighted * root.row-height - root.rows-height));
+    }
+
+    changed open => {
+        if !root.open {
+            root.end();
+        }
+    }
+
+    DisplayLabel {
+        x: 11px;
+        width: parent.width - 35px;
+        height: parent.height;
+        value: root.value;
+    }
+
+    Path {
+        x: parent.width - 22px;
+        y: (parent.height - 6px) / 2 + 1px;
+        width: 11px;
+        height: 6px;
+        stroke: #686868;
+        stroke-width: 1px;
+        commands: "M 0.5 0.5 L 5.5 5.5 L 10.5 0.5";
+    }
+
+    if control-focus.has-focus && !root.open: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: #101010;
+    }
+
+    control-touch := TouchArea {
+        clicked => {
+            control-focus.focus();
+            root.expand();
+        }
+    }
+
+    control-focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space
+                || event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.expand();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    list := PopupWindow {
+        x: -12px;
+        y: root.height - 5px;
+        width: root.width + 24px;
+        height: root.rows-height + 30px;
+        close-policy: close-on-click-outside;
+        forward-focus: list-focus;
+
+        TouchArea {
+            clicked => { list.close(); }
+        }
+
+        list-focus := FocusScope {
+            x: 12px;
+            y: 8px;
+            width: root.width;
+            height: root.rows-height + 10px;
+
+            key-pressed(event) => {
+                if event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab {
+                    list.close();
+                    return event.text == Key.Escape ? accept : reject;
+                }
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.choose(root.highlighted);
+                    list.close();
+                    return accept;
+                }
+                if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                    root.highlight(root.highlighted + (event.text == Key.DownArrow ? 1 : -1));
+                    return accept;
+                }
+                if event.text == Key.Home || event.text == Key.End {
+                    root.highlight(event.text == Key.Home ? 1 : root.count);
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: #fafafa;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: #dadada;
+                drop-shadow-offset-y: 5px;
+                drop-shadow-blur: 10px;
+                drop-shadow-color: #0002;
+
+                viewport := Flickable {
+                    x: 4px;
+                    y: 5px;
+                    width: parent.width - (root.count > 3 ? 17px : 8px);
+                    height: root.rows-height;
+                    content-height: root.count * root.row-height;
+                    content-width: self.width;
+                    content-y <=> root.scroll-y;
+                    mouse-drag-pan-enabled: false;
+
+                    for index in root.count: Rectangle {
+                        y: index * root.row-height;
+                        width: viewport.width;
+                        height: root.row-height;
+                        border-radius: 4px;
+                        background: index + 1 == root.highlighted || row-touch.has-hover ? #e4e9e7 : transparent;
+                        accessible-role: list-item;
+                        accessible-label: root.display-label(index + 1);
+                        accessible-action-default => {
+                            root.choose(index + 1);
+                            list.close();
+                        }
+
+                        if index + 1 == root.saved: Rectangle {
+                            width: 3px;
+                            height: 16px;
+                            x: 0px;
+                            y: (parent.height - self.height) / 2;
+                            background: #0067c0;
+                            border-radius: 2px;
+                        }
+
+                        DisplayLabel {
+                            x: 11px;
+                            width: parent.width - 14px;
+                            height: parent.height;
+                            value: root.display-label(index + 1);
+                        }
+
+                        row-touch := TouchArea {
+                            clicked => {
+                                root.choose(index + 1);
+                                list.close();
+                            }
+                        }
+                    }
+                }
+
+                if root.count > 3: TouchArea {
+                    x: parent.width - 12px;
+                    y: 5px;
+                    width: 12px;
+                    height: root.rows-height;
+                    private property <length> thumb-height: max(16px, self.height * 3 / root.count);
+                    private property <length> max-offset: (root.count - 3) * root.row-height;
+                    private property <length> grab-offset;
+
+                    function drag() {
+                        root.scroll-y = -clamp((self.mouse-y - self.grab-offset)
+                            / (self.height - self.thumb-height), 0, 1) * self.max-offset;
+                    }
+
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            self.grab-offset = self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height
+                                ? self.mouse-y - thumb.y : thumb.height / 2;
+                            self.drag();
+                        }
+                    }
+
+                    moved => { if self.pressed { self.drag(); } }
+                    scroll-event(event) => {
+                        root.scroll-y = clamp(root.scroll-y + event.delta-y, -self.max-offset, 0px);
+                        return accept;
+                    }
+
+                    thumb := Rectangle {
+                        width: 4px;
+                        x: 3px;
+                        y: -root.scroll-y / parent.max-offset * (parent.height - self.height);
+                        height: parent.thumb-height;
+                        border-radius: 2px;
+                        background: #858d8b;
+                    }
+                }
+            }
+        }
+    }
+}

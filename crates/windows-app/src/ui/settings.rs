@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod ai;
+pub(super) mod display;
 mod shortcut;
 #[cfg(test)]
 mod tests;
@@ -63,18 +64,21 @@ impl Preferences {
     fn save_language(&mut self, language: Language) -> io::Result<()> {
         let mut next = self.settings.clone();
         next.language = language;
-        self.store.save(&next)?;
-        self.settings = next;
-        Ok(())
+        self.save(next)
     }
 
     fn save_popup_duration(&mut self, seconds: PopupDuration) -> io::Result<()> {
         if self.settings.popup_duration_seconds != seconds {
             let mut next = self.settings.clone();
             next.popup_duration_seconds = seconds;
-            self.store.save(&next)?;
-            self.settings = next;
+            self.save(next)?;
         }
+        Ok(())
+    }
+
+    fn save(&mut self, next: Settings) -> io::Result<()> {
+        self.store.save(&next)?;
+        self.settings = next;
         Ok(())
     }
 
@@ -166,6 +170,7 @@ pub(super) fn test_window(path: &std::path::Path) -> ReceiverWindow {
 
 pub(super) fn connect(window: &ReceiverWindow) {
     window.set_popup_duration(popup_duration().to_string().into());
+    display::connect(window);
     window.on_choose_language(choose_language);
     window.on_toggle_startup(toggle_startup);
     shortcut::connect(window);
@@ -191,12 +196,14 @@ pub(super) fn connect(window: &ReceiverWindow) {
 pub(super) fn show(window: &ReceiverWindow) -> Result<(), PlatformError> {
     refresh(platform::chinese());
     super::show_page(window, ReceiverPage::Settings)?;
+    display::refresh(window, false);
     window.invoke_focus_page();
     Ok(())
 }
 
 pub(super) fn leave(window: &ReceiverWindow) {
     shortcut::cancel(window);
+    display::close(window);
     window.invoke_leave_ai();
     window.set_ai_page(false);
 }

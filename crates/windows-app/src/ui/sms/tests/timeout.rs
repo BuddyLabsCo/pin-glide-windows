@@ -26,7 +26,7 @@ pub(super) async fn check(samples: &[Sample], animate: bool) {
     let top = TimedPopup::open(&samples[1]).await;
     advance(220);
     let before = bounds(&bottom.window);
-    let area = STACK.with_borrow(|stack| stack.area.unwrap());
+    let area = STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
 
     bottom.assert_expiry(2).await;
     if animate {
@@ -74,8 +74,8 @@ async fn check_rearm(sample: &Sample) {
     EXPIRY_INTERVAL.set(None);
 }
 
-pub(super) struct TimedPopup {
-    pub(super) window: SmsWindow,
+pub(in crate::ui) struct TimedPopup {
+    pub(in crate::ui) window: SmsWindow,
     id: u64,
     before_open: Instant,
     after_open: Instant,
@@ -87,7 +87,7 @@ impl TimedPopup {
         Self::displayed(show(sample).await, before_open)
     }
 
-    pub(super) fn displayed(window: SmsWindow, before_open: Instant) -> Self {
+    pub(in crate::ui) fn displayed(window: SmsWindow, before_open: Instant) -> Self {
         let hwnd = handle(&window);
         let id = STACK.with_borrow(|stack| {
             *stack
@@ -116,7 +116,7 @@ impl TimedPopup {
         })
     }
 
-    pub(super) async fn assert_expiry(&self, seconds: u64) {
+    pub(in crate::ui) async fn assert_expiry(&self, seconds: u64) {
         let duration = Duration::from_secs(seconds);
         let earliest = self.before_open + duration;
         let latest = self.after_open + duration + Duration::from_millis(150);

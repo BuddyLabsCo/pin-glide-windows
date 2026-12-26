@@ -1,4 +1,4 @@
-use super::{Language, PopupDuration, SettingsStore};
+use super::{Language, PopupDuration, Settings, SettingsStore};
 use std::{fs, io};
 
 #[test]
@@ -105,4 +105,26 @@ fn settings_keep_the_previous_commit_when_replacement_is_denied() {
     drop(locked);
     store.save(&next).unwrap();
     assert_eq!(store.read().unwrap(), Some(next));
+}
+#[test]
+fn popup_display_defaults_for_new_and_upgraded_settings_and_survives_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let store = SettingsStore::new(path.clone());
+    assert_eq!(Settings::default().popup_display, 1);
+    for version in 1..=3 {
+        fs::write(&path, format!(r#"{{"version":{version}}}"#)).unwrap();
+        assert_eq!(store.read().unwrap().unwrap().popup_display, 1);
+    }
+    let mut settings = store.read().unwrap().unwrap();
+    settings.popup_display = 3;
+    store.save(&settings).unwrap();
+    assert_eq!(
+        SettingsStore::new(path)
+            .read()
+            .unwrap()
+            .unwrap()
+            .popup_display,
+        3
+    );
 }

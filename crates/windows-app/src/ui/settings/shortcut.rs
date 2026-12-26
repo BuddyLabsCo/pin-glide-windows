@@ -58,6 +58,7 @@ pub(super) fn connect(window: &ReceiverWindow) {
             && let Some(window) = weak.upgrade()
         {
             cancel(&window);
+            super::display::close(&window);
         }
         EventResult::Propagate
     });

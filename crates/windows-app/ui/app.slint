@@ -23,7 +23,7 @@ export component ReceiverWindow inherits Window {
     in property <float> content-opacity: 1;
     private property <ReceiverPage> presented-page: show-outgoing ? outgoing-page : page;
     public pure function page-size(p: ReceiverPage) -> ReceiverPageSize {
-        return p == ReceiverPage.Settings ? { width: 420px, height: 392px }
+        return p == ReceiverPage.Settings ? { width: 420px, height: 460px }
             : p == ReceiverPage.Devices ? { width: 400px, height: 576px }
             : { width: 440px, height: 560px };
     }
@@ -91,6 +91,10 @@ export component ReceiverWindow inherits Window {
     in property shortcut-error <=> settings.shortcut-error;
     in property capturing-shortcut <=> settings.capturing-shortcut;
     in property popup-duration-error <=> settings.popup-duration-error;
+    in property popup-display <=> settings.popup-display;
+    in property popup-display-count <=> settings.popup-display-count;
+    in property popup-display-save-failed <=> settings.popup-display-save-failed;
+    in property popup-display-open-failed <=> settings.popup-display-open-failed;
     in-out property popup-duration <=> settings.popup-duration;
     in-out property language-index <=> settings.language-index;
     in-out property startup <=> settings.startup;
@@ -122,6 +126,9 @@ export component ReceiverWindow inherits Window {
     callback change-shortcut <=> settings.change-shortcut;
     callback clear-shortcut <=> settings.clear-shortcut;
     callback apply-popup-duration <=> settings.apply-popup-duration;
+    callback begin-popup-display <=> settings.begin-popup-display;
+    callback end-popup-display <=> settings.end-popup-display;
+    callback choose-popup-display <=> settings.choose-popup-display;
     callback open-ai <=> settings.open-ai;
     callback toggle-ai <=> settings.toggle-ai;
     callback choose-ai-source <=> settings.choose-ai-source;

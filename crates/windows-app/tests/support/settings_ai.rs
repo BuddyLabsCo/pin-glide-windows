@@ -61,22 +61,22 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_label(settings, ENTRY);
     assert_status(settings, "已关闭");
     move_pointer(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-entry");
+    capture_client(settings, 420, 460, "settings-ai-entry");
     open_ai_settings(settings);
     assert_label(settings, SWITCH);
     assert!(!main_capture::accessible_name(handle, SOURCE).unwrap());
-    capture_client(settings, 420, 392, "settings-ai-off");
+    capture_client(settings, 420, 460, "settings-ai-off");
     let previous_windows = fs::read(&windows_path).unwrap();
     click(settings, 105, 76);
     wait_saved(&path, true, "built_in");
     assert_label(settings, SOURCE);
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-builtin");
+    capture_client(settings, 420, 460, "settings-ai-builtin");
     click(settings, 35, 32);
     assert_label(settings, "弹窗显示时长（秒）");
     assert_status(settings, "内置 · 百炼");
     move_pointer(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-builtin-entry");
+    capture_client(settings, 420, 460, "settings-ai-builtin-entry");
     open_ai_settings(settings);
     assert_label(settings, SOURCE);
     click(settings, 325, 170);
@@ -85,12 +85,12 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     wait_saved(&path, true, "custom");
     assert_label(settings, "Base URL");
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-empty");
+    capture_client(settings, 420, 460, "settings-ai-custom-empty");
     click(settings, 35, 32);
     assert_label(settings, "弹窗显示时长（秒）");
     assert_status(settings, "自定义待配置");
     move_pointer(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-awaiting");
+    capture_client(settings, 420, 460, "settings-ai-custom-awaiting");
     open_ai_settings(settings);
     assert_label(settings, "Base URL");
 
@@ -106,7 +106,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert_eq!(read_settings(&path)["source"], "custom");
     assert!(!main_capture::accessible_name(handle, "Base URL").unwrap());
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-source-save-failed");
+    capture_client(settings, 420, 460, "settings-ai-source-save-failed");
     drop(locked);
     click(settings, 190, 170);
     wait_saved(&path, true, "built_in");
@@ -120,7 +120,7 @@ fn consent_and_model_source_survive_reopen_restart_and_failed_writes() {
     assert!(!main_capture::accessible_name(handle, SOURCE).unwrap());
     assert_eq!(read_settings(&path)["enabled"], true);
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-switch-save-failed");
+    capture_client(settings, 420, 460, "settings-ai-switch-save-failed");
     drop(locked);
     click(settings, 280, 76);
     wait_saved(&path, false, "built_in");
@@ -199,7 +199,7 @@ fn check_custom_configuration(
     assert_label(settings, ENTRY);
     assert_status(settings, "自定义");
     move_pointer(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-enabled");
+    capture_client(settings, 420, 460, "settings-ai-enabled");
     open_ai_settings(settings);
     assert_label(settings, SWITCH);
     let handle = settings as usize;
@@ -254,13 +254,13 @@ fn open_settings(child: &AppProcess) -> (HWND, HWND) {
     });
     click(main, 360, 40);
     let settings = wait_for_window(child.0.id(), |window| {
-        visible(window) && window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 460).is_some()
     });
     (main, settings)
 }
 
 fn open_ai_settings(settings: HWND) {
-    click(settings, 210, 350);
+    click(settings, 210, 410);
 }
 
 fn assert_status(settings: HWND, expected: &str) {

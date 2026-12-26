@@ -309,7 +309,7 @@ async fn reopen_pending_replacement(
     assert!(ui::settings_visible());
 
     wait_for(
-        || crate::main_capture::fixture_window(420, 392).is_some(),
+        || crate::main_capture::fixture_window(420, 460).is_some(),
         "the native Settings window appeared",
     )
     .await;
@@ -334,7 +334,7 @@ fn click_settings_back() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     };
-    let window = crate::main_capture::fixture_window(420, 392).expect("visible Settings window");
+    let window = crate::main_capture::fixture_window(420, 460).expect("visible Settings window");
     // SAFETY: the handle belongs to this fixture's visible Settings window.
     unsafe {
         let point = (36 * crate::window_size::logical_dpi(window) / 96) as isize;

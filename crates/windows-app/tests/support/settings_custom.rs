@@ -35,19 +35,19 @@ fn custom_edits_commit_mask_retry_and_restore() {
     }
     let windows_before = fs::read(&preferences).unwrap();
     assert_status(settings, "自定义待配置");
-    click(settings, 210, 330);
+    click(settings, 210, 410);
     assert_label(settings, "Base URL");
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-empty");
+    capture_client(settings, 420, 460, "settings-ai-custom-empty");
 
     edit(settings, "Base URL", URL);
     click(settings, 80, 206);
     assert_field_focus(settings, 206, false);
-    capture_client(settings, 420, 392, "settings-ai-custom-focused-valid");
+    capture_client(settings, 420, 460, "settings-ai-custom-focused-valid");
     edit(settings, "Model name", "demo-chat");
     assert!(read_settings(&path).get("custom").is_none());
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-edit");
+    capture_client(settings, 420, 460, "settings-ai-custom-edit");
     edit(settings, "Reasoning Effort", "low");
     super::super::keyboard::activate(settings);
     click(settings, 80, 276);
@@ -69,12 +69,12 @@ fn custom_edits_commit_mask_retry_and_restore() {
         b"demo-key"
     );
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-saved");
+    capture_client(settings, 420, 460, "settings-ai-custom-saved");
     click(settings, 362, 277);
     assert_label(settings, "隐藏");
     assert_eq!(value(settings, "API Key"), "demo-key");
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-revealed");
+    capture_client(settings, 420, 460, "settings-ai-custom-revealed");
     assert_key_hover(settings, "settings-ai-custom-hide-hover");
     click(settings, 362, 277);
     assert_label(settings, "显示");
@@ -99,13 +99,13 @@ fn custom_edits_commit_mask_retry_and_restore() {
     assert_eq!(read_settings(&path), committed);
     click(settings, 80, 206);
     assert_field_focus(settings, 206, true);
-    capture_client(settings, 420, 392, "settings-ai-custom-focused-invalid");
+    capture_client(settings, 420, 460, "settings-ai-custom-focused-invalid");
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-invalid");
+    capture_client(settings, 420, 460, "settings-ai-custom-invalid");
     click(settings, 35, 32);
     assert_status(settings, "自定义");
-    capture_client(settings, 420, 392, "settings-ai-enabled");
-    click(settings, 210, 330);
+    capture_client(settings, 420, 460, "settings-ai-enabled");
+    click(settings, 210, 410);
     assert_label(settings, "Base URL");
     assert_eq!(value(settings, "Base URL"), URL);
     assert_eq!(value(settings, "Model name"), "demo-chat");
@@ -128,7 +128,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     assert_eq!(read_settings(&path), committed);
     assert_effort_tab_to_back(settings);
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-ai-custom-save-failed");
+    capture_client(settings, 420, 460, "settings-ai-custom-save-failed");
     drop(locked);
     edit(settings, "Model name", "demo-chat-2");
     wait_custom(&path, "model_name", "demo-chat-2");
@@ -153,7 +153,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     click(settings, 362, 277);
     assert_label(settings, "隐藏");
     click(settings, 35, 32);
-    click(settings, 210, 330);
+    click(settings, 210, 410);
     assert_label(settings, "显示");
     assert_masked(settings);
     edit(settings, "Model name", "");
@@ -177,7 +177,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     let committed = fs::read(&path).unwrap();
     click(settings, 35, 32);
     assert_label(settings, "弹窗显示时长（秒）");
-    click(settings, 330, 290);
+    click(settings, 330, 350);
     edit(settings, "弹窗显示时长（秒）", "45");
     click(settings, 210, 35);
     wait_for(
@@ -188,7 +188,7 @@ fn custom_edits_commit_mask_retry_and_restore() {
     exit_from_tray(&mut child);
     let mut restarted = AppProcess(fixture.command().spawn().unwrap());
     let (_, settings) = open_settings(&restarted);
-    click(settings, 210, 330);
+    click(settings, 210, 410);
     assert_label(settings, "API Key");
     assert_saved_key(settings, "demo-key");
     exit_from_tray(&mut restarted);
@@ -349,7 +349,7 @@ fn assert_key_hover(settings: HWND, state: &str) {
                 },
                 "hover fill must preserve both key field borders",
             );
-            capture_client(settings, 420, 392, state);
+            capture_client(settings, 420, 460, state);
         });
         wait_for(
             exited,

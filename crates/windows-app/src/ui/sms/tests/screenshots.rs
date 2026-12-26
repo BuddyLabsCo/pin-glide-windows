@@ -6,7 +6,7 @@ use super::{STACK, Stack, alpha, bounds};
 
 pub(super) fn capture(name: &str, elapsed: u64) {
     capture_stack(name, elapsed, |stack| {
-        let area = stack.area.unwrap();
+        let area = *stack.areas.values().next().unwrap();
         let [_, top, right, bottom] = area.edges;
         [
             right - (404.0 * area.scale).round() as i32,
@@ -70,7 +70,7 @@ fn capture_stack(name: &str, elapsed: u64, frame: impl FnOnce(&Stack) -> [i32; 4
         let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
         ppm.extend(canvas.into_iter().flatten());
         fs::write(directory.join(format!("stack-{name}.ppm")), ppm).unwrap();
-        let scale = stack.area.unwrap().scale;
+        let scale = stack.areas.values().next().unwrap().scale;
         fs::write(
             directory.join(format!("stack-{name}.txt")),
             format!("{width} {height} {scale} {elapsed}"),

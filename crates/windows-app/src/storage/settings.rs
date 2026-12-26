@@ -43,6 +43,11 @@ pub(crate) struct Settings {
     pub(crate) launch_at_login: bool,
     #[serde(default)]
     pub(crate) popup_duration_seconds: PopupDuration,
+    #[serde(
+        default = "primary_display",
+        skip_serializing_if = "is_primary_display"
+    )]
+    pub(crate) popup_display: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) shortcut: Option<Shortcut>,
 }
@@ -115,6 +120,14 @@ fn default_launch_at_login() -> bool {
     true
 }
 
+fn primary_display() -> i32 {
+    1
+}
+
+fn is_primary_display(number: &i32) -> bool {
+    *number == primary_display()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -122,6 +135,7 @@ impl Default for Settings {
             language: Language::System,
             launch_at_login: default_launch_at_login(),
             popup_duration_seconds: PopupDuration::default(),
+            popup_display: primary_display(),
             shortcut: None,
         }
     }

@@ -355,9 +355,8 @@ unsafe extern "system" fn window_proc(
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
             if !without_ui() {
-                let _ = slint::invoke_from_event_loop(|| {
-                    crate::ui::update_motion();
-                    crate::ui::refresh_preferences();
+                let _ = slint::invoke_from_event_loop(move || {
+                    crate::ui::display_environment_changed(message == WM_DISPLAYCHANGE);
                 });
             }
             0

@@ -1,4 +1,5 @@
 mod clipboard;
+pub(crate) mod displays;
 mod instance;
 pub(crate) mod launch_at_login;
 mod popup;
@@ -16,8 +17,8 @@ pub use instance::{ActivationListener, Instance};
 #[cfg(test)]
 pub(crate) use popup::SESSION_QUERY_OVERRIDE;
 pub(crate) use popup::{
-    fade_popup, new_popup, order_popup, popup_attributes, popup_work_area, position_popup,
-    prepare_popup, prepare_popup_exit, round_popup,
+    fade_popup, new_popup, order_popup, popup_attributes, position_popup, prepare_popup,
+    prepare_popup_exit, round_popup,
 };
 pub(crate) use session::{popup_epoch, synchronize_session, unlocked_epoch};
 pub(crate) use shell_metadata::configure_taskbar;
