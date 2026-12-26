@@ -75,13 +75,22 @@ async function inspectTag(api, identity) {
   return tag;
 }
 
-async function inspect(api, identity, candidate) {
+async function inspect(api, identity, candidate, releaseId) {
   const tag = await inspectTag(api, identity);
   const releases = (await list(api, "/releases")).filter(release =>
     release.tag_name === identity.tag || release.name === identity.tag);
   if (releases.length > 1) throw new Error("Conflicting releases for version");
-  const release = releases[0];
-  if (!release) return { tag };
+  // Use the list for discovery and conflicts only. Its draft status can be stale.
+  const listed = releases[0];
+  if (!listed && releaseId === undefined) return { tag };
+  const id = releaseId ?? listed.id;
+  if (listed && listed.id !== id) throw new Error("Conflicting Release ID");
+  const release = await api("GET", `/releases/${id}`);
+  return validateRelease(identity, candidate, tag, id, release);
+}
+
+function validateRelease(identity, candidate, tag, id, release) {
+  if (release.id !== id) throw new Error("Conflicting Release ID");
   if (!tag || release.name !== identity.tag || release.tag_name !== identity.tag ||
       release.prerelease !== false || typeof release.draft !== "boolean") {
     throw new Error("Conflicting Release identity");
@@ -94,8 +103,8 @@ async function inspect(api, identity, candidate) {
   if (candidate && JSON.stringify(validateManifest(candidate, identity)) !== JSON.stringify(recorded)) {
     throw new Error("Existing Release conflicts with verified candidate");
   }
-  const assets = await list(api, `/releases/${release.id}/assets`);
-  if (assets.length > 1 || (assets.length === 1 && assets[0].name !== recorded.filename)) {
+  const { assets } = release;
+  if (!Array.isArray(assets) || assets.length > 1 || (assets.length === 1 && assets[0].name !== recorded.filename)) {
     throw new Error("Conflicting Release asset identity");
   }
   const asset = assets[0];
@@ -127,37 +136,35 @@ export async function publishRelease(api, identity, directory, runId, download) 
     const verified = existsSync(join(directory, manifestName))
       ? readCandidate(directory, identity)
       : await recoverCandidate(api, directory, identity, runId, download);
-    return finalizeRelease(api, identity, verified?.manifest);
+    return finalizeRelease(api, identity, verified?.manifest, state.release.id);
   }
   const { manifest: candidate, bytes } = readCandidate(directory, identity);
-  state = await inspect(api, identity, candidate);
+  state = await inspect(api, identity, candidate, state.release?.id);
   if (!state.tag) {
     await api("POST", "/git/refs", { ref: `refs/tags/${identity.tag}`, sha: identity.commit });
   }
   if (!state.release) {
-    await api("POST", "/releases", {
+    state.release = await api("POST", "/releases", {
       tag_name: identity.tag, target_commitish: identity.commit, name: identity.tag,
       body: releaseBody(identity, validateManifest(candidate, identity)), draft: true, prerelease: false,
     });
   }
-  state = await inspect(api, identity, candidate);
-  if (state.release && !state.release.draft) return;
+  state = await inspect(api, identity, candidate, state.release.id);
+  if (!state.release.draft) return;
   if (!state.uploaded) {
     if (state.starter) await api("DELETE", `/releases/assets/${state.starter.id}`);
     await api("UPLOAD", `/releases/${state.release.id}/assets`, { filename: candidate.filename, bytes });
   }
-  await finalizeRelease(api, identity, candidate);
+  await finalizeRelease(api, identity, candidate, state.release.id);
 }
 
-async function finalizeRelease(api, identity, candidate) {
-  const state = await inspect(api, identity, candidate);
+async function finalizeRelease(api, identity, candidate, releaseId) {
+  const state = await inspect(api, identity, candidate, releaseId);
   if (!state.uploaded) throw new Error("Installer upload was not verified");
-  if (state.release.draft) {
-    await api("PATCH", `/releases/${state.release.id}`, { draft: false });
-  }
-  if ((await inspect(api, identity, candidate)).release.draft) {
-    throw new Error("Release remains a draft");
-  }
+  if (!state.release.draft) return;
+  const published = await api("PATCH", `/releases/${releaseId}`, { draft: false });
+  if (published.draft !== false) throw new Error("Release remains a draft");
+  validateRelease(identity, candidate, await inspectTag(api, identity), releaseId, published);
 }
 
 function githubApi(repository, token) {
