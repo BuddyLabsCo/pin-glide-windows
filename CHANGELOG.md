@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Rename the Windows Receiver to pin-glide.exe and migrate startup on upgrade (#139)
+- Verify production releases by ID and confirm publication from the GitHub response (#137)
+
 ## 0.1.1
 
 - Publish Windows releases from main when an auto-release PR merges (#135)
