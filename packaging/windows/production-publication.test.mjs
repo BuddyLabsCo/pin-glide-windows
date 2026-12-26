@@ -47,8 +47,7 @@ function repository() {
       if (path === "/git/ref/tags/v0.1.0") return state.tag;
       if (path === `/git/tags/${annotatedSha}`) return state.annotated;
       if (path.startsWith("/releases?")) return state.release ? [state.release] : [];
-      if (path === "/releases/1") return state.release;
-      if (path.startsWith("/releases/1/assets?")) return state.assets;
+      if (path === "/releases/1") return { ...state.release, assets: state.assets };
       if (path === "/actions/runs/123/artifacts?per_page=100&page=1") return { artifacts: state.artifacts };
       throw new Error(`Unexpected read ${path}`);
     }
@@ -76,7 +75,7 @@ function repository() {
     }
     if (method === "PATCH" && path === "/releases/1") {
       Object.assign(state.release, body);
-      return state.release;
+      return { ...state.release, assets: state.assets };
     }
     if (method === "DELETE" && path === "/releases/assets/2") {
       state.assets = [];
@@ -168,6 +167,28 @@ test("publish the created draft even when the release list lags behind", async (
   await publishRelease(delayedList, identity, fixture(t));
   assert.equal(state.release.draft, false);
   assert.deepEqual(state.writes.map(([method]) => method), ["POST", "POST", "UPLOAD", "PATCH"]);
+});
+
+test("confirm publication from PATCH even if reads still show a draft", async (t) => {
+  const { api, state } = repository();
+  const staleReads = async (method, path, body) => {
+    const result = await api(method, path, body);
+    if (path.startsWith("/releases?")) return result.map(release => ({ ...release, draft: true }));
+    if (method === "GET" && path === "/releases/1") return { ...result, draft: true };
+    return result;
+  };
+  await publishRelease(staleReads, identity, fixture(t));
+  assert.equal(state.release.draft, false);
+  assert.equal(state.writes.filter(([method]) => method === "PATCH").length, 1);
+});
+
+test("reject a published response missing its verified installer", async (t) => {
+  const { api } = repository();
+  const missingAsset = async (method, path, body) => {
+    const result = await api(method, path, body);
+    return method === "PATCH" ? { ...result, assets: [] } : result;
+  };
+  await assert.rejects(publishRelease(missingAsset, identity, fixture(t)), /asset/i);
 });
 
 test("stop before upload if the listed draft differs from the one just created", async (t) => {

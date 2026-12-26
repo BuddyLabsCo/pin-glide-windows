@@ -80,14 +80,17 @@ async function inspect(api, identity, candidate, releaseId) {
   const releases = (await list(api, "/releases")).filter(release =>
     release.tag_name === identity.tag || release.name === identity.tag);
   if (releases.length > 1) throw new Error("Conflicting releases for version");
-  // The release list can lag behind a successful draft creation.
-  let release = releases[0];
-  if (releaseId !== undefined) {
-    release ??= await api("GET", `/releases/${releaseId}`);
-    if (release.id !== releaseId) throw new Error("Conflicting Release ID");
-  } else if (!release) {
-    return { tag };
-  }
+  // Use the list for discovery and conflicts only. Its draft status can be stale.
+  const listed = releases[0];
+  if (!listed && releaseId === undefined) return { tag };
+  const id = releaseId ?? listed.id;
+  if (listed && listed.id !== id) throw new Error("Conflicting Release ID");
+  const release = await api("GET", `/releases/${id}`);
+  return validateRelease(identity, candidate, tag, id, release);
+}
+
+function validateRelease(identity, candidate, tag, id, release) {
+  if (release.id !== id) throw new Error("Conflicting Release ID");
   if (!tag || release.name !== identity.tag || release.tag_name !== identity.tag ||
       release.prerelease !== false || typeof release.draft !== "boolean") {
     throw new Error("Conflicting Release identity");
@@ -100,8 +103,8 @@ async function inspect(api, identity, candidate, releaseId) {
   if (candidate && JSON.stringify(validateManifest(candidate, identity)) !== JSON.stringify(recorded)) {
     throw new Error("Existing Release conflicts with verified candidate");
   }
-  const assets = await list(api, `/releases/${release.id}/assets`);
-  if (assets.length > 1 || (assets.length === 1 && assets[0].name !== recorded.filename)) {
+  const { assets } = release;
+  if (!Array.isArray(assets) || assets.length > 1 || (assets.length === 1 && assets[0].name !== recorded.filename)) {
     throw new Error("Conflicting Release asset identity");
   }
   const asset = assets[0];
@@ -158,12 +161,10 @@ export async function publishRelease(api, identity, directory, runId, download) 
 async function finalizeRelease(api, identity, candidate, releaseId) {
   const state = await inspect(api, identity, candidate, releaseId);
   if (!state.uploaded) throw new Error("Installer upload was not verified");
-  if (state.release.draft) {
-    await api("PATCH", `/releases/${state.release.id}`, { draft: false });
-  }
-  if ((await inspect(api, identity, candidate, releaseId)).release.draft) {
-    throw new Error("Release remains a draft");
-  }
+  if (!state.release.draft) return;
+  const published = await api("PATCH", `/releases/${releaseId}`, { draft: false });
+  if (published.draft !== false) throw new Error("Release remains a draft");
+  validateRelease(identity, candidate, await inspectTag(api, identity), releaseId, published);
 }
 
 function githubApi(repository, token) {
