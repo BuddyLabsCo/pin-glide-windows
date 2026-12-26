@@ -1,12 +1,11 @@
 use std::{cell::Cell, process::Command};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_SETTINGCHANGE,
+    GetLayeredWindowAttributes, SPI_SETWORKAREA, SendMessageW, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
 };
 
 use super::*;
-use crate::ui::test_windows::pause;
+use crate::ui::test_windows::{pause, simulate_dpi};
 use gallery::{Sample, samples};
 
 #[cfg(debug_assertions)]
@@ -23,6 +22,8 @@ mod original;
 mod screenshots;
 mod timeout;
 use screenshots::capture;
+#[cfg(debug_assertions)]
+pub(in crate::ui) use timeout::TimedPopup;
 
 thread_local! {
     pub(super) static TIME: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -332,7 +333,7 @@ async fn check_dpi_change(samples: &[Sample], original: WorkArea, tray: HWND) {
     area.scale = if old_scale < 1.75 { 2.0 } else { 1.25 };
     WORK_AREA.set(Some(area));
     for popup in [&lower, &upper] {
-        simulate_dpi(popup, area.scale);
+        simulate_dpi(popup.window(), area.scale);
     }
     until(Duration::from_secs(2), || {
         lower.window().scale_factor() == area.scale
@@ -423,23 +424,6 @@ pub(in crate::ui) fn alpha(popup: &SmsWindow) -> u8 {
     alpha
 }
 
-pub(in crate::ui) fn simulate_dpi(popup: &SmsWindow, scale: f32) {
-    let ratio = scale / popup.window().scale_factor();
-    let mut suggested = bounds(popup);
-    let [width, height] = extent(suggested);
-    suggested.right = suggested.left + (width as f32 * ratio).round() as i32;
-    suggested.bottom = suggested.top + (height as f32 * ratio).round() as i32;
-    let dpi = (96.0 * scale) as usize;
-    // SAFETY: the fixture owns the HWND and the suggested rectangle lives through dispatch.
-    unsafe {
-        SendMessageW(
-            handle(popup),
-            WM_DPICHANGED,
-            dpi | (dpi << 16),
-            (&raw const suggested) as isize,
-        )
-    };
-}
 fn sms(sample: &Sample) -> Sms {
     Sms {
         body: sample.sms.clone(),

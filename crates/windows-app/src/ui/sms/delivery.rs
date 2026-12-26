@@ -32,6 +32,7 @@ pub(crate) fn show_original(message: ReceivedSms) {
         display_number: crate::ui::settings::display::saved_number(),
     };
     let order = identity.order;
+    let pending = layout::PendingArrival::new(order);
     let source = message.source.clone();
     STACK.with_borrow_mut(|stack| stack.displaying.insert(order, None));
     let display = async move {
@@ -44,6 +45,7 @@ pub(crate) fn show_original(message: ReceivedSms) {
             platform::chinese(),
             identity,
             Some(message.source),
+            pending,
         )
         .await;
         let buffered = STACK.with_borrow_mut(|stack| stack.displaying.remove(&order).flatten());
@@ -178,6 +180,7 @@ pub(super) fn bind_actions(window: &SmsWindow, owner: HWND, id: u64) {
 
 pub(in crate::ui) fn close_invalid() {
     STACK.with_borrow_mut(|stack| {
+        stack.pending_changed.notify_waiters();
         let before = stack.visible.len();
         let retain = |popup: &Popup| {
             if popup.source.as_ref().is_none_or(PopupSource::is_paired) {
@@ -213,6 +216,7 @@ pub async fn show_sms(
             display_number: crate::ui::settings::display::saved_number(),
         },
         None,
+        layout::PendingArrival::new(arrival.order),
     )
     .await
 }
@@ -223,12 +227,13 @@ async fn show_sms_for_session(
     chinese: bool,
     identity: PopupDisplay,
     source: Option<PopupSource>,
+    pending: layout::PendingArrival,
 ) -> Result<Option<SmsWindow>, PlatformError> {
     let Some(epoch) = identity.epoch else {
         return Ok(None);
     };
     let id = identity.order;
-    let eligible = || eligible(epoch, source.as_ref());
+    let eligible = || pending.is_current() && eligible(epoch, source.as_ref());
     if !eligible() {
         return Ok(None);
     }
@@ -245,10 +250,9 @@ async fn show_sms_for_session(
         PlatformError::OtherError(format!("Could not configure the SMS popup: {error}").into())
     };
     let owner = platform::prepare_popup(&native).map_err(native_error)?;
-    let active = layout::arrival_layout().await.map_err(native_error)?;
-    if !eligible() {
+    let Some(active) = pending.layout(eligible).await else {
         return Ok(None);
-    }
+    };
     let display = platform::displays::resolve(&active, identity.display_number)
         .ok_or_else(|| native_error(std::io::Error::other("No active work area")))?;
     WorkArea::for_display(display).constrain(&window);

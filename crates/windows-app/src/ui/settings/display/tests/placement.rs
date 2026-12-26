@@ -9,7 +9,10 @@ use windows_sys::Win32::{
 use crate::{
     SmsWindow,
     platform::displays::FAILED_MONITOR,
-    ui::sms::{alpha, bounds, sample_motion_at, simulate_dpi, until},
+    ui::{
+        sms::{TimedPopup, alpha, bounds, sample_motion_at, until},
+        test_windows::{display_scale_override, simulate_dpi},
+    },
 };
 
 use super::{desktop::Desktop, *};
@@ -22,17 +25,29 @@ pub(super) async fn verify(
     physical: Display,
 ) {
     let desktop = Desktop::show(physical).await;
-    let layout = desktop
-        .as_ref()
-        .map_or_else(|| displays_at(2), |desktop| desktop.areas.to_vec());
+    let layout = desktop.as_ref().map_or_else(
+        || {
+            let scale = display_scale_override().unwrap_or(physical.scale);
+            displays_at(2)
+                .into_iter()
+                .map(|display| Display { scale, ..display })
+                .collect()
+        },
+        |desktop| desktop.areas.to_vec(),
+    );
     SIMULATED.replace(Some(layout.clone()));
     let window = settings.window();
     let [left, top, _, _] = layout[0].bounds;
-    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
-    window.set_size(LogicalSize::new(420.0, 460.0).to_physical(1.5));
+    let scale = layout[0].scale;
+    window.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
+    window.set_size(LogicalSize::new(420.0, 460.0).to_physical(scale));
     window.set_position(PhysicalPosition::new(left + 42, top + 105));
     focus(window).await;
     verify_global_limit(settings, store, &layout, desktop.as_ref()).await;
+    verify_pending_arrivals(&layout).await;
+    verify_retry_gap_motion(layout[1]).await;
     verify_native_migration(settings, tray, &layout).await;
     verify_fallback(settings, path, store, tray, &layout, desktop.as_ref()).await;
 }
@@ -56,7 +71,7 @@ async fn verify_global_limit(
 
     let mut primary = Vec::new();
     for _ in 0..5 {
-        let popup = sms(false).await;
+        let popup = sms_at(false, layout[0]).await;
         assert_target(&popup, layout[0]);
         primary.push(popup);
     }
@@ -79,7 +94,7 @@ async fn verify_global_limit(
         desktop.capture("five", false).await;
     }
     ui::close_sms();
-    assert_target(&sms(true).await, layout[1]);
+    assert_bottom(&sms_at(true, layout[1]).await, layout[1]);
     if let Some(desktop) = desktop {
         desktop.capture("H", false).await;
     }
@@ -103,17 +118,92 @@ async fn animate_cross_display_eviction(primary: &[SmsWindow], layout: &[Display
     assert_eq!(exiting.top, old_exit.top);
     assert!(exiting.left > old_exit.left && (1..255).contains(&alpha(oldest)));
     let survivor = bounds(first_survivor);
-    assert!(survivor.top > old_survivor.top && survivor.bottom < layout[0].work[3] - 18);
+    assert!(
+        survivor.top > old_survivor.top
+            && survivor.bottom < layout[0].work[3] - scaled(12.0, layout[0])
+    );
     assert!(bounds(&arrival).left >= layout[1].work[0] && (1..255).contains(&alpha(&arrival)));
     sample_motion_at(Some(start + Duration::from_millis(221)));
     assert!(!oldest.window().is_visible());
     for card in &primary[1..] {
         assert_target(card, layout[0]);
     }
-    assert_eq!(bounds(first_survivor).bottom, layout[0].work[3] - 18);
-    assert_target(&arrival, layout[1]);
+    assert_bottom(first_survivor, layout[0]);
     sample_motion_at(None);
     platform::set_animation_preference_override(Some(false));
+    settle_dpi(&arrival, layout[1]).await;
+    assert_bottom(&arrival, layout[1]);
+}
+
+async fn verify_pending_arrivals(layout: &[Display]) {
+    let mut three = layout.to_vec();
+    three.push(Display {
+        scale: layout[0].scale,
+        ..displays_at(3)[2]
+    });
+    SIMULATED.replace(Some(three));
+    FAILED_MONITOR.set(Some((layout[1].id, 100)));
+    let cancelled = slint::spawn_local(pending_sms("Cancelled")).unwrap();
+    pause(30).await;
+    ui::close_sms();
+    until(Duration::from_secs(1), || cancelled.is_finished()).await;
+    assert!(cancelled.await.is_none());
+
+    let first = slint::spawn_local(pending_sms("First pending SMS")).unwrap();
+    pause(30).await;
+    let second = slint::spawn_local(pending_sms("Second pending SMS")).unwrap();
+    pause(190).await;
+    assert_eq!(
+        ui::popup_count(),
+        0,
+        "an incomplete layout cannot place an arrival"
+    );
+    FAILED_MONITOR.set(None);
+    until(Duration::from_secs(2), || {
+        first.is_finished() && second.is_finished()
+    })
+    .await;
+    let first = first.await.expect("first pending SMS must appear");
+    let second = second.await.expect("second pending SMS must appear");
+    for popup in [&first, &second] {
+        settle_dpi(popup, layout[1]).await;
+        assert_target(popup, layout[1]);
+    }
+    assert_eq!(ui::popup_count(), 2);
+    assert_eq!(first.get_sms(), "First pending SMS");
+    assert_eq!(second.get_sms(), "Second pending SMS");
+    assert!(anchored(&first, &second, layout[1]));
+    ui::close_sms();
+    SIMULATED.replace(Some(layout.to_vec()));
+}
+
+async fn verify_retry_gap_motion(display: Display) {
+    let lower = sms_at(false, display).await;
+    let upper = sms_at(false, display).await;
+    let before = bounds(&upper);
+    platform::set_animation_preference_override(Some(true));
+    let start = Instant::now();
+    sample_motion_at(Some(start));
+    FAILED_MONITOR.set(Some((display.id, 100)));
+    lower.invoke_dismiss();
+    pause(120).await;
+    assert_eq!(bounds(&upper).top, before.top);
+    FAILED_MONITOR.set(None);
+    pause(140).await;
+    assert_eq!(
+        bounds(&upper).top,
+        before.top,
+        "gap motion must start from the old position"
+    );
+    sample_motion_at(Some(start + Duration::from_millis(65)));
+    assert!(bounds(&upper).top > before.top);
+    assert!(bounds(&upper).bottom < display.work[3] - scaled(12.0, display));
+    assert!((1..255).contains(&alpha(&lower)));
+    sample_motion_at(Some(start + Duration::from_millis(221)));
+    assert_bottom(&upper, display);
+    sample_motion_at(None);
+    platform::set_animation_preference_override(Some(false));
+    ui::close_sms();
 }
 
 async fn verify_native_migration(settings: &ReceiverWindow, tray: HWND, layout: &[Display]) {
@@ -124,19 +214,27 @@ async fn verify_native_migration(settings: &ReceiverWindow, tray: HWND, layout: 
     mixed[1].work[3] = mixed[1].work[1] + 1150;
     SIMULATED.replace(Some(mixed.clone()));
     settings.invoke_apply_popup_duration("3".into());
-    let started = Instant::now();
-    let lower = sms(true).await;
-    simulate_dpi(&lower, 2.0);
+    let lower_start = Instant::now();
+    let lower = TimedPopup::displayed(sms(true).await, lower_start);
+    simulate_dpi(lower.window.window(), 2.0);
     pause(470).await;
-    let upper = sms(true).await;
-    simulate_dpi(&upper, 2.0);
+    let upper_start = Instant::now();
+    let upper = TimedPopup::displayed(sms(true).await, upper_start);
+    simulate_dpi(upper.window.window(), 2.0);
+    verify_disconnect(&lower.window, &upper.window, tray, &mixed).await;
+    lower.assert_expiry(3).await;
+    upper.assert_expiry(3).await;
+    settings.invoke_apply_popup_duration("30".into());
+}
+
+async fn verify_disconnect(lower: &SmsWindow, upper: &SmsWindow, tray: HWND, mixed: &[Display]) {
     until(Duration::from_secs(1), || {
         lower.window().scale_factor() == 2.0
             && upper.window().scale_factor() == 2.0
-            && anchored(&lower, &upper, mixed[1])
+            && anchored(lower, upper, mixed[1])
     })
     .await;
-    let before = [bounds(&lower), bounds(&upper)];
+    let before = [bounds(lower), bounds(upper)];
     assert!(
         before
             .iter()
@@ -148,7 +246,7 @@ async fn verify_native_migration(settings: &ReceiverWindow, tray: HWND, layout: 
     FAILED_MONITOR.set(Some((mixed[1].id, 100)));
     display_change(tray);
     pause(170).await;
-    for (popup, rect) in [&lower, &upper].into_iter().zip(before) {
+    for (popup, rect) in [lower, upper].into_iter().zip(before) {
         assert!(popup.window().is_visible());
         assert_eq!(coordinates(bounds(popup)), coordinates(rect));
     }
@@ -156,26 +254,18 @@ async fn verify_native_migration(settings: &ReceiverWindow, tray: HWND, layout: 
     SIMULATED.replace(Some(vec![mixed[0]]));
     FAILED_MONITOR.set(None);
     until(Duration::from_secs(1), || {
-        bounds(&lower).left < mixed[0].work[2]
+        bounds(lower).left < mixed[0].work[2]
     })
     .await;
     assert!(lower.window().is_visible() && upper.window().is_visible());
-    simulate_dpi(&lower, 1.0);
-    simulate_dpi(&upper, 1.0);
+    simulate_dpi(lower.window(), 1.0);
+    simulate_dpi(upper.window(), 1.0);
     until(Duration::from_secs(1), || {
         lower.window().scale_factor() == 1.0
             && upper.window().scale_factor() == 1.0
-            && anchored(&lower, &upper, mixed[0])
+            && anchored(lower, upper, mixed[0])
     })
     .await;
-    until(Duration::from_secs(3), || !lower.window().is_visible()).await;
-    assert!(upper.window().is_visible());
-    assert!(
-        started.elapsed().as_millis() < 3_430,
-        "migration restarted the lower deadline"
-    );
-    until(Duration::from_millis(650), || !upper.window().is_visible()).await;
-    settings.invoke_apply_popup_duration("30".into());
 }
 
 async fn verify_fallback(
@@ -187,7 +277,10 @@ async fn verify_fallback(
     desktop: Option<&Desktop>,
 ) {
     let mut three = layout.to_vec();
-    three.push(displays_at(3)[2]);
+    three.push(Display {
+        scale: layout[0].scale,
+        ..displays_at(3)[2]
+    });
     SIMULATED.replace(Some(three.clone()));
     let window = settings.window();
     focus(window).await;
@@ -201,7 +294,7 @@ async fn verify_fallback(
     display_change(tray);
     settings.invoke_focus_page();
     pause(60).await;
-    assert_target(&sms(true).await, layout[0]);
+    assert_bottom(&sms_at(true, layout[0]).await, layout[0]);
     if let Some(desktop) = desktop {
         desktop.capture("I", false).await;
     }
@@ -209,7 +302,7 @@ async fn verify_fallback(
     assert_eq!(restarted.get_popup_display(), 3);
     three[2].id = [77; 32];
     SIMULATED.replace(Some(three.clone()));
-    assert_target(&sms(true).await, three[2]);
+    assert_bottom(&sms_at(true, three[2]).await, three[2]);
 }
 
 async fn focus(window: &Window) {
@@ -249,6 +342,45 @@ async fn sms(with_code: bool) -> SmsWindow {
     .await
     .unwrap()
     .unwrap()
+}
+
+async fn pending_sms(body: &str) -> Option<SmsWindow> {
+    ui::show_sms(
+        receiver_core::Sms {
+            body: body.into(),
+            otp: String::new(),
+        },
+        "Fixture".into(),
+        false,
+    )
+    .await
+    .unwrap()
+}
+
+async fn sms_at(with_code: bool, display: Display) -> SmsWindow {
+    let popup = sms(with_code).await;
+    settle_dpi(&popup, display).await;
+    popup
+}
+
+async fn settle_dpi(popup: &SmsWindow, display: Display) {
+    if popup.window().scale_factor() != display.scale {
+        simulate_dpi(popup.window(), display.scale);
+        until(Duration::from_secs(1), || {
+            popup.window().scale_factor() == display.scale
+                && bounds(popup).right == display.work[2] - scaled(12.0, display)
+        })
+        .await;
+    }
+}
+
+fn assert_bottom(popup: &SmsWindow, display: Display) {
+    assert!(popup.window().is_visible());
+    assert_target(popup, display);
+    assert_eq!(
+        bounds(popup).bottom,
+        display.work[3] - scaled(12.0, display)
+    );
 }
 
 fn assert_target(popup: &SmsWindow, display: Display) {

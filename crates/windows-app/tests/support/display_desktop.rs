@@ -4,7 +4,7 @@ use slint::{ComponentHandle, PhysicalPosition, PhysicalSize};
 
 use super::{Display, pause};
 
-#[path = "../../../../../tests/support/desktop_pixels.rs"]
+#[path = "desktop_pixels.rs"]
 mod desktop_pixels;
 use desktop_pixels::{capture_rgb, write_ppm};
 

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, PhysicalPosition, winit_030::WinitWindowAccessor};
+use slint::{ComponentHandle, LogicalSize, PhysicalPosition, winit_030::WinitWindowAccessor};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
@@ -15,7 +15,10 @@ use super::{
 use crate::{
     registration_fixture::register,
     storage::settings::Language,
-    ui::{self, test_windows::pause},
+    ui::{
+        self,
+        test_windows::{display_scale_override, pause, simulate_dpi},
+    },
 };
 use platform::window_geometry::{window_bounds, with_hwnd, work_area};
 
@@ -35,6 +38,14 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
         .unwrap();
     slint::spawn_local(async move {
         pause(10).await;
+        if let Some(scale) = display_scale_override() {
+            simulate_dpi(window.window(), scale);
+            window
+                .window()
+                .set_size(LogicalSize::new(400.0, 576.0).to_physical(scale));
+            pause(60).await;
+            assert_eq!(window.window().scale_factor(), scale);
+        }
         let hwnd = with_hwnd(window.window(), |hwnd| hwnd).unwrap();
         let work = work_area(hwnd, MONITOR_DEFAULTTONEAREST).unwrap();
         let origin = (work.left + 64, work.top + 64);
@@ -215,7 +226,7 @@ fn check_outgoing_ai(window: &ReceiverWindow) {
 }
 
 fn ai_disclosure_is_visible(window: &ReceiverWindow) -> bool {
-    has_ink(window, 165..235, 94..115)
+    has_ink(window, 190..235, 94..115)
 }
 
 fn sample_half_fade(window: &ReceiverWindow) {

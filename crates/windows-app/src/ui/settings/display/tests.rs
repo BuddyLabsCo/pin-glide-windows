@@ -13,6 +13,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 
 use super::*;
 
+#[path = "../../../../tests/support/display_desktop.rs"]
 mod desktop;
 mod placement;
 use crate::{
@@ -168,6 +169,7 @@ async fn verify_failed_overlay_and_shortcut_capture(
 ) {
     use crate::platform::displays::{FAILED_NUMBER, LAST_NUMBER};
     let window = settings.window();
+    LAST_NUMBER.set(std::ptr::null_mut());
     FAILED_NUMBER.set(Some(2));
     click(window, 355.0, 290.0);
     assert_closed().await;

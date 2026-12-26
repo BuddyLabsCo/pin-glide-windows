@@ -1,7 +1,8 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -30,7 +31,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::popup_count;
 #[cfg(all(test, debug_assertions))]
-pub(super) use tests::{alpha, bounds, simulate_dpi, until};
+pub(super) use tests::{TimedPopup, alpha, bounds, until};
 
 #[cfg(all(test, debug_assertions))]
 pub(super) fn sample_motion_at(time: Option<Instant>) {
@@ -82,9 +83,12 @@ impl LayoutMotion {
 struct Stack {
     visible: BTreeMap<u64, Popup>,
     displaying: BTreeMap<u64, Option<PopupUpdate>>,
+    pending: BTreeSet<u64>,
+    pending_changed: Rc<tokio::sync::Notify>,
     leaving: Vec<Popup>,
     animation: Timer,
     layout_retry: Timer,
+    retry_stack_motion: bool,
     areas: BTreeMap<DisplayId, WorkArea>,
 }
 
@@ -325,6 +329,7 @@ pub(super) fn update_language(chinese: bool) {
 
 pub(super) fn close_all() {
     let stack = STACK.take();
+    stack.pending_changed.notify_waiters();
     for popup in stack.visible.into_values().chain(stack.leaving) {
         clear(&popup.window);
     }

@@ -18,16 +18,48 @@ fn active() -> io::Result<Vec<Display>> {
     Ok(displays)
 }
 
-pub(super) async fn arrival_layout() -> io::Result<Vec<Display>> {
-    if let Ok(layout) = active() {
-        return Ok(layout);
+pub(super) struct PendingArrival(u64);
+
+impl PendingArrival {
+    pub(super) fn new(id: u64) -> Self {
+        STACK.with_borrow_mut(|stack| stack.pending.insert(id));
+        Self(id)
     }
-    let (send, receive) = tokio::sync::oneshot::channel();
-    Timer::single_shot(LAYOUT_RETRY, move || {
-        let _ = send.send(());
-    });
-    let _ = receive.await;
-    active()
+
+    pub(super) fn is_current(&self) -> bool {
+        STACK.with_borrow(|stack| stack.pending.contains(&self.0))
+    }
+
+    pub(super) async fn layout(&self, eligible: impl Fn() -> bool) -> Option<Vec<Display>> {
+        let changed = STACK.with_borrow(|stack| stack.pending_changed.clone());
+        while eligible() {
+            if STACK.with_borrow(|stack| stack.pending.first() == Some(&self.0))
+                && let Ok(layout) = active()
+            {
+                return Some(layout);
+            }
+            let (send, receive) = tokio::sync::oneshot::channel();
+            Timer::single_shot(LAYOUT_RETRY, move || {
+                let _ = send.send(());
+            });
+            tokio::select! {
+                _ = changed.notified() => {}
+                _ = receive => {}
+            }
+        }
+        None
+    }
+}
+
+impl Drop for PendingArrival {
+    fn drop(&mut self) {
+        let _ = STACK.try_with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.pending.remove(&self.0) {
+                stack.pending_changed.notify_waiters();
+            }
+        });
+    }
 }
 
 pub(super) fn entry_position(display: &Display) -> PhysicalPosition {
@@ -100,14 +132,13 @@ impl Stack {
         if self.visible.is_empty() && self.leaving.is_empty() {
             self.areas.clear();
             self.layout_retry.stop();
+            self.retry_stack_motion = false;
             return Ok(());
         }
         match active() {
-            Ok(active) => {
-                self.layout_retry.stop();
-                self.layout_displays(&active, None, motion, started, update)
-            }
+            Ok(active) => self.layout_displays(&active, None, motion, started, update),
             Err(error) => {
+                self.retry_stack_motion |= matches!(motion, LayoutMotion::Stack);
                 if !self.layout_retry.running() {
                     self.layout_retry
                         .start(TimerMode::SingleShot, LAYOUT_RETRY, || {
@@ -131,6 +162,13 @@ impl Stack {
         started: Instant,
         update: Option<bool>,
     ) -> io::Result<()> {
+        self.layout_retry.stop();
+        let pending_gap = std::mem::take(&mut self.retry_stack_motion);
+        let motion = if pending_gap && motion.exits() {
+            LayoutMotion::Stack
+        } else {
+            motion
+        };
         let migrated = self.restore_displays(active, active[0].id);
         let incoming = arrival.as_ref().map(|arrival| arrival.id);
         self.areas
@@ -149,14 +187,18 @@ impl Stack {
             let previous = self.areas.get(&display.id);
             let moved = display.primary && migrated;
             let unchanged = previous == Some(&area) && !moved;
-            if unchanged && update.is_some_and(|resized| !(resized && self.size_changed(&ids))) {
+            if unchanged
+                && !pending_gap
+                && update.is_some_and(|resized| !(resized && self.size_changed(&ids)))
+            {
                 continue;
             }
             let prepares_dpi =
                 moved || previous.is_some_and(|previous| previous.scale != area.scale);
-            let affected = arrival.as_ref().is_none_or(|arrival| {
-                ids.contains(&arrival.id) || arrival.evicted_from == Some(display.id)
-            });
+            let affected = pending_gap
+                || arrival.as_ref().is_none_or(|arrival| {
+                    ids.contains(&arrival.id) || arrival.evicted_from == Some(display.id)
+                });
             let motion = if matches!(motion, LayoutMotion::Stack)
                 && ((!unchanged && previous.is_some()) || moved || !affected)
             {
