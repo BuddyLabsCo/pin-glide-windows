@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "pin-glide"
+path = "src/main.rs"
+
 [features]
 test-support = ["receiver-core/test-support"]
 development-transport = ["receiver-core/development-transport"]

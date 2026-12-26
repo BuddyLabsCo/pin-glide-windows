@@ -194,7 +194,7 @@ mod tests {
             let window = TestWindow(hwnd);
             CLEANUP_OBSERVED.set(false);
             assert_ne!(SetWindowSubclass(hwnd.0, Some(observe_cleanup), 0, 0), 0);
-            let path = r"C:\Program Files\Pin Glide\windows-app.exe";
+            let path = r"C:\Program Files\Pin Glide\pin-glide.exe";
             set_properties(hwnd, OsStr::new(r"C:\Previous Receiver\windows-app.exe")).unwrap();
             set_properties(hwnd, OsStr::new(path)).unwrap();
             let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).unwrap();

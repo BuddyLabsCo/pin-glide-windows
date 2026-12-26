@@ -12,7 +12,8 @@ $product = "PinGlidePackageTest-$([guid]::NewGuid().ToString('N'))"
 $fixture = (New-Item -ItemType Directory (Join-Path $target $product)).FullName
 $installation = Join-Path $fixture "Programs/$product"
 $data = Join-Path $fixture $product
-$binary = Join-Path $installation 'windows-app.exe'
+$binary = Join-Path $installation 'pin-glide.exe'
+$legacyBinary = Join-Path $installation 'windows-app.exe'
 $uninstaller = Join-Path $installation 'Uninstall.exe'
 $shortcut = Join-Path $fixture "$product.lnk"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
@@ -53,7 +54,7 @@ function Assert-RejectedOrigin($origin, [switch] $DevelopmentTransport, [switch]
 
 function Build-Installer($payload, $output, $version, $language = 1033) {
     & makensis /V2 /WX "/DPRODUCT_NAME=$product" "/DUSER_FILES=$fixture" "/DMENU_DIR=$fixture" `
-        "/DRUN_KEY=$testRegistry\Run" "/DAPPROVAL_KEY=$testRegistry\StartupApproved" `
+        "/DRUN_KEY=$testRegistry\Run" "/DAPPROVAL_KEY=$testRegistry\StartupApproved" "/DINSTANCE_NAME=$product" `
         "/DPRODUCT_VERSION=$version" "/DFILE_VERSION=$version.0" `
         "/DTEST_UI_LANGUAGE=$language" `
         "/DRECEIVER=$payload" "/DOUTPUT=$output" (Join-Path $PSScriptRoot 'installer.nsi')
@@ -162,6 +163,7 @@ try {
     $cargoVersion = ($metadata | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'windows-app' } | Select-Object -ExpandProperty version
     Assert-InstallerVersion $Installer $cargoVersion
     Assert-InstallerVersion $receiverPath $cargoVersion
+    Assert ((Get-Item -LiteralPath $receiverPath).VersionInfo.OriginalFilename -ceq 'pin-glide.exe') 'Wrong Receiver filename resource'
     Assert-BrandResources $receiverPath Receiver
     Assert-BrandResources $Installer Setup
     $canonicalInstaller = Join-Path $target 'packaging/windows/Pin-Glide-Setup-x64-unsigned.exe'
@@ -217,7 +219,7 @@ try {
     Remove-Item -LiteralPath $shortcut
     $shell = New-Object -ComObject WScript.Shell
     $oldLink = $shell.CreateShortcut($shortcut)
-    $oldLink.TargetPath = 'C:\Previous Receiver\windows-app.exe'
+    $oldLink.TargetPath = $legacyBinary
     $oldLink.Save()
     $legacyShortcutHash = (Get-FileHash -LiteralPath $shortcut).Hash
     if (!(Test-Path -LiteralPath $approvalKey)) {
@@ -228,9 +230,9 @@ try {
 
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $created = $false
-    $mutex = [Threading.Mutex]::new($false, "Global\BuddyLabsCo.PinGlide.$sid.Instance", [ref] $created)
+    $mutex = [Threading.Mutex]::new($false, "Global\$product.$sid.Instance", [ref] $created)
     try {
-        Assert $created 'Exit the running Pin Glide Receiver before running the packaging test'
+        Assert $created 'The test instance mutex is already in use'
         Assert ((Invoke-Installer $second) -ne 0) 'Upgrade ran while the Receiver owned its instance'
         $failure = Join-Path $fixture 'failure.txt'
         $chineseName = [string][char]0x9e4a + [char]0x4fe1
@@ -244,7 +246,7 @@ try {
     Assert-Version '1.2.3'
     Assert-Data
 
-    $oldRun = '"C:\Previous Receiver\windows-app.exe" --startup'
+    $oldRun = "`"$legacyBinary`" --startup"
     New-ItemProperty -LiteralPath $runKey -Name $product -Value $oldRun | Out-Null
     [IO.File]::AppendAllText($uninstaller, 'synthetic previous uninstaller marker')
     $oldUninstallerHash = (Get-FileHash -LiteralPath $uninstaller).Hash
@@ -296,6 +298,7 @@ try {
     Assert-Data
     Assert-LegacyMetadata
 
+    Copy-Item -LiteralPath $binary -Destination $legacyBinary
     $locked = [IO.File]::Open($binary, 'Open', 'Read', 'Read')
     try {
         Assert ((Invoke-Installer $second) -ne 0) 'Upgrade reported success with a locked Receiver file'
@@ -303,6 +306,7 @@ try {
         $locked.Dispose()
     }
     Assert ((Get-FileHash -LiteralPath $binary).Hash -eq $firstHash) 'Failed replacement damaged the existing Receiver'
+    Assert ((Get-FileHash -LiteralPath $legacyBinary).Hash -eq $firstHash) 'Failed replacement did not restore the legacy Receiver'
     Assert ((Get-FileHash -LiteralPath $uninstaller).Hash -eq $oldUninstallerHash) 'Failed replacement changed the uninstaller'
     Assert ((Get-ItemPropertyValue -LiteralPath $runKey -Name $product) -eq $oldRun) 'Failed replacement changed the previous startup command'
     Assert-Version '1.2.3'
@@ -310,7 +314,7 @@ try {
     Assert-LegacyMetadata
 
     Remove-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion
-    $locked = [IO.File]::Open($binary, 'Open', 'Read', 'Read')
+    $locked = [IO.File]::Open($legacyBinary, 'Open', 'Read', 'Read')
     try {
         Assert ((Invoke-Installer $second) -ne 0) 'Upgrade reported success with a locked legacy Receiver'
     } finally {
@@ -345,7 +349,10 @@ try {
         Assert-Data
     }
 
+    Remove-Item -LiteralPath $binary
     Assert ((Invoke-Installer $second) -eq 0) 'Upgrade failed'
+    Assert (!(Test-Path -LiteralPath $legacyBinary)) 'Upgrade left the legacy Receiver'
+    Assert (!(Test-Path -LiteralPath (Join-Path $installation 'receiver.previous'))) 'Upgrade left the legacy backup'
     Assert ((Get-FileHash -LiteralPath $binary).Hash -eq $secondHash) 'Upgrade did not replace the Receiver'
     Assert ((Get-FileHash -LiteralPath $uninstaller).Hash -ne $oldUninstallerHash) 'Upgrade did not replace the uninstaller'
     Assert ((Get-ItemPropertyValue -LiteralPath $runKey -Name $product) -eq "`"$binary`" --startup") 'Upgrade did not migrate startup'
@@ -398,7 +405,7 @@ try {
     Assert ([BrandResources]::ShortcutResource($shortcut) -eq "$binary,101") 'Blocked localized cleanup lost the original resource'
 
     New-ItemProperty -LiteralPath $runKey -Name $product -Value "`"$binary`" --startup" | Out-Null
-    foreach ($name in 'receiver.new', 'uninstall.new', 'uninstall.previous', 'shortcut.previous') {
+    foreach ($name in 'windows-app.exe', 'receiver.previous', 'receiver.new', 'uninstall.new', 'uninstall.previous', 'shortcut.previous') {
         [IO.File]::WriteAllText((Join-Path $installation $name), 'interrupted upgrade')
     }
     $locked = [IO.File]::Open((Join-Path $data 'future-receiver-state.bin'), 'Open', 'Read', 'Read')

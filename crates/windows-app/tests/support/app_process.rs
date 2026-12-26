@@ -56,7 +56,7 @@ impl Fixture {
     }
 
     pub fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_windows-app"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pin-glide"));
         command.env("PINGLIDE_TEST_DIRECTORY", self.path());
         command
     }

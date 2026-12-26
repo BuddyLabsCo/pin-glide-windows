@@ -69,7 +69,7 @@ fn packaged_reinstall_enrolls_only_after_explicit_start() {
     );
     run_setup(&setup);
     assert!(!data.exists(), "reinstall must begin without local state");
-    let receiver = installation.join("windows-app.exe");
+    let receiver = installation.join("pin-glide.exe");
     let mut primary = AppProcess(Command::new(&receiver).arg("--startup").spawn().unwrap());
     let pid = primary.0.id();
     wait_for(

@@ -97,7 +97,7 @@ BEGIN
             VALUE "CompanyName", "BuddyLabsCo"
             VALUE "ProductName", "{name}"
             VALUE "FileDescription", "{name}"
-            VALUE "OriginalFilename", "windows-app.exe"
+            VALUE "OriginalFilename", "pin-glide.exe"
             VALUE "FileVersion", "{version}"
             VALUE "ProductVersion", "{version}"
         END
@@ -118,10 +118,7 @@ END
         .status()
         .expect("run Windows resource compiler");
     assert!(status.success(), "Windows resource compilation failed");
-    println!(
-        "cargo:rustc-link-arg-bin=windows-app={}",
-        resource.display()
-    );
+    println!("cargo:rustc-link-arg-bin=pin-glide={}", resource.display());
 }
 
 #[cfg(not(windows))]
