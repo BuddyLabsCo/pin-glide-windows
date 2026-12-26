@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Verify production releases by ID and confirm publication from the GitHub response (#137)
+
 ## 0.1.1
 
 - Publish Windows releases from main when an auto-release PR merges (#135)
