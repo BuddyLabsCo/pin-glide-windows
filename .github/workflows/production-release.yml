@@ -1,31 +1,36 @@
 name: Production release
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
-
-permissions:
-  contents: read
+  workflow_dispatch:
+    inputs:
+      release_pr:
+        description: Merged auto-release PR number to recover
+        required: true
+        type: string
 
 jobs:
   configuration:
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.ref == 'auto-release' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == 'main'
+    if: github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       eligible: ${{ steps.release.outputs.eligible }}
       commit: ${{ steps.release.outputs.commit }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
           persist-credentials: false
       - name: Check exact release eligibility
         id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ inputs.release_pr }}
         shell: pwsh
         run: ./packaging/windows/production-eligibility.ps1
       - name: Reject repository or organization production variables
@@ -50,10 +55,18 @@ jobs:
       actions: read
     env:
       AUTHORIZED_COMMIT: ${{ needs.configuration.outputs.commit }}
+      RELEASE_SOURCE: ${{ github.event_name == 'workflow_dispatch' && 'release-source' || '.' }}
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recover the original source with the current release workflow
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v5
+        with:
           ref: ${{ needs.configuration.outputs.commit }}
+          path: release-source
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -81,8 +94,8 @@ jobs:
         with:
           name: production-release-candidate
           path: |
-            target/packaging/windows/${{ steps.candidate.outputs.filename }}
-            target/packaging/windows/release-candidate.json
+            ${{ env.RELEASE_SOURCE }}/target/packaging/windows/${{ steps.candidate.outputs.filename }}
+            ${{ env.RELEASE_SOURCE }}/target/packaging/windows/release-candidate.json
           if-no-files-found: error
       - name: Publish the verified installer
         if: ${{ success() && (steps.publication.outputs.plan == 'publish' || steps.candidate.outcome == 'success') }}

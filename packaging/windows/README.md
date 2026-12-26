@@ -167,8 +167,10 @@ certificate with private-key access in the runner user's Personal store.
 The workflow does not provision signing credentials or fall back to unsigned
 on signing failure.
 
-Merging a same-repository `auto-release` PR into `main` authorizes the
-**Production release** workflow. It checks out the exact merge SHA,
+On a push to `main`, **Production release** looks up the pull requests
+associated with the pushed commit. Only a merged, same-repository
+`auto-release` PR targeting `main` with that exact merge SHA authorizes
+the production job. It checks out the exact merge SHA,
 builds with development transport explicitly disabled, and verifies the
 distributable's version and signature status and the isolated installer
 lifecycle. The lifecycle test builds isolated installers from the Receiver;
@@ -185,7 +187,8 @@ Release public only after checking the uploaded asset's SHA-256 digest.
 The Release Notes also carry a hidden verified-candidate identity for recovery;
 do not edit this record or move the tag.
 
-The configuration job needs `contents: read`; the production job needs
+The configuration job needs `contents: read` and `pull-requests: read`
+to verify the merge. The production job needs
 `contents: write` for tags and Releases and `actions: read` for downloading
 the original candidate. It uses the scoped `GITHUB_TOKEN`, not a separate
 PAT or GitHub App token. Repository tag rules must permit the authorized job
@@ -193,6 +196,14 @@ to create the release tag. Production jobs share a concurrency queue, so
 publication runs one at a time without cancelling an active release.
 
 ### Recover a failed production release
+
+If the original run was blocked before packaging and needs a workflow fix,
+merge the fix first. In **Actions → Production release → Run workflow**,
+select `main` and enter the original merged Release PR number (for example,
+`50` for `v0.1.0`). The workflow verifies the PR and its merge commit's
+ancestry on `main`. It runs the updated release scripts against a separate
+checkout of that commit for the build, changelog and tag. This starts a new
+run with its own candidate artifact. Use that run for subsequent retries.
 
 1. In Actions, open the original **Production release** run and rerun its
    failed jobs. Do not merge another Release PR just to retry. The rerun

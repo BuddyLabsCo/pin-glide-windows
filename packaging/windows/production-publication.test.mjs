@@ -327,7 +327,7 @@ test("script orchestration rejects a mismatched checkout and corrupt bytes, then
   const { api, state } = repository();
   state.artifacts = [{ name: "production-release-candidate", expired: false }];
   const env = {
-    GITHUB_EVENT_NAME: "pull_request", AUTHORIZED_COMMIT: commit, GITHUB_SHA: commit,
+    GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", AUTHORIZED_COMMIT: commit, GITHUB_SHA: commit,
     GITHUB_RUN_ID: "123", GITHUB_OUTPUT: join(directory, "output"),
   };
   const context = {
@@ -342,8 +342,17 @@ test("script orchestration rejects a mismatched checkout and corrupt bytes, then
   await assert.rejects(runPublication("publish", context), /checkout/i);
   assert.equal(state.writes.length, 0);
   context.commit = commit;
+  env.GITHUB_SHA = newerCommit;
+  await assert.rejects(runPublication("prepare", context), /checkout/i);
+  env.GITHUB_EVENT_NAME = "workflow_dispatch";
+  env.GITHUB_REF = "refs/heads/other";
+  await assert.rejects(runPublication("publish", context), /checkout/i);
+  env.GITHUB_REF = "refs/heads/main";
   await runPublication("prepare", context);
-  assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), "plan=publish\n");
+  env.GITHUB_EVENT_NAME = "push";
+  env.GITHUB_SHA = commit;
+  await runPublication("prepare", context);
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), "plan=publish\nplan=publish\n");
   writeCandidate(directory, candidate, "corrupt");
   await assert.rejects(runPublication("publish", context), /digest/i);
   assert.equal(state.writes.length, 0);
@@ -357,13 +366,17 @@ test("production workflow checks out the authorized commit and gates publication
   const workflow = readFileSync(new URL("../../.github/workflows/production-release.yml", import.meta.url), "utf8");
   const [configuration, packaging] = workflow.replace(/\r\n/g, "\n").split(/^  package:\n/m);
   assert.ok(packaging, "Missing production package job");
-  assert.match(configuration, /- uses: actions\/checkout@v\d+\n\s+with:\n\s+ref: \$\{\{ github\.event\.pull_request\.merge_commit_sha \}\}/);
+  assert.match(configuration, /^  push:\n    branches: \[main\]$/m);
+  assert.match(configuration, /^  workflow_dispatch:/m);
+  assert.match(configuration, /^      pull-requests: read$/m);
+  assert.match(configuration, /^          ref: \$\{\{ github\.sha \}\}$/m);
   assert.match(configuration, /^      eligible: \$\{\{ steps\.release\.outputs\.eligible \}\}$/m);
   assert.match(configuration, /^      commit: \$\{\{ steps\.release\.outputs\.commit \}\}$/m);
-  assert.match(configuration, /id: release\n\s+shell: pwsh\n\s+run: \.\/packaging\/windows\/production-eligibility\.ps1/);
+  assert.match(configuration, /shell: pwsh\n\s+run: \.\/packaging\/windows\/production-eligibility\.ps1/);
   assert.match(packaging, /^    needs: configuration\n    if: \$\{\{ needs\.configuration\.outputs\.eligible == 'true' \}\}$/m);
   assert.match(packaging, /^      AUTHORIZED_COMMIT: \$\{\{ needs\.configuration\.outputs\.commit \}\}$/m);
-  assert.match(packaging, /- uses: actions\/checkout@v\d+\n\s+with:\n\s+ref: \$\{\{ needs\.configuration\.outputs\.commit \}\}/);
+  assert.match(packaging, /^          ref: \$\{\{ github\.sha \}\}$/m);
+  assert.match(packaging, /ref: \$\{\{ needs\.configuration\.outputs\.commit \}\}\n\s+path: release-source/);
   assert.doesNotMatch(packaging, /^\s+continue-on-error:/m);
 
   const steps = packaging.split(/^      - /m).slice(1);
