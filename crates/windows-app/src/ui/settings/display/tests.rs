@@ -5,10 +5,16 @@ use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SendMessageW, WM_DISPLAYCHANGE, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
+    IsWindow, PostMessageW, SendMessageW, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP,
+    WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
 };
 
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+
 use super::*;
+
+mod desktop;
+mod placement;
 use crate::{
     platform::{self, displays::SIMULATED},
     storage::settings::SettingsStore,
@@ -22,7 +28,7 @@ fn popup_display_selection_and_sms_placement_follow_the_active_layout() {
         |command| command.arg("--ignored").status().unwrap(),
         |directory| {
             platform::enable_per_monitor_dpi().unwrap();
-            crate::startup_tests::select_test_backend().unwrap();
+            crate::select_backend().unwrap();
             platform::set_animation_preference_override(Some(false));
             platform::SESSION_QUERY_OVERRIDE.set(Some(|| Some(true)));
             let tray = platform::Tray::new(&platform::wide("Popup display fixture")).unwrap();
@@ -38,6 +44,7 @@ fn popup_display_selection_and_sms_placement_follow_the_active_layout() {
             };
             let path = directory.join("settings.json");
             reset_settings(&path, 1);
+            let physical = displays::active().unwrap()[0];
             SIMULATED.replace(Some(displays_at(2)));
             let settings = crate::ui::settings::test_window(&path);
             settings.set_chinese(true);
@@ -49,8 +56,9 @@ fn popup_display_selection_and_sms_placement_follow_the_active_layout() {
             slint::spawn_local(async move {
                 let store = SettingsStore::new(path.clone());
                 verify_picker(&settings, &store, tray_hwnd).await;
+                verify_failed_overlay_and_shortcut_capture(&settings, &store).await;
                 verify_unavailable_choice(&settings, &path, &store, tray_hwnd).await;
-                verify_placement(&settings, &path, &store, tray_hwnd).await;
+                placement::verify(&settings, &path, &store, tray_hwnd, physical).await;
                 ui::close();
                 slint::quit_event_loop().unwrap();
             })
@@ -69,7 +77,6 @@ async fn verify_picker(
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
     window.set_size(LogicalSize::new(420.0, 460.0).to_physical(2.0));
     pause(60).await;
-    capture("A", window, [0, 0]);
 
     let mut mirrored = displays_at(1);
     mirrored.push(Display {
@@ -79,7 +86,6 @@ async fn verify_picker(
     SIMULATED.replace(Some(mirrored));
     click(window, 355.0, 290.0);
     assert_open(1).await;
-    capture("C", window, [0, 0]);
     press(window, Key::Escape);
     assert_closed().await;
 
@@ -93,7 +99,6 @@ async fn verify_picker(
     assert_eq!(store.read().unwrap().unwrap().popup_display, 2);
     press(window, Key::Space);
     assert_open(3).await;
-    capture("B", window, [0, 0]);
     click(window, 205.0, 38.0);
     assert_closed().await;
 
@@ -106,22 +111,94 @@ async fn verify_picker(
     assert_eq!(settings.get_popup_display(), 6);
     click(window, 355.0, 290.0);
     assert_open(6).await;
-    capture("D", window, [0, 0]);
-    let before_scroll = window.take_snapshot().unwrap();
-    window.dispatch_event(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(300.0, 350.0),
-        delta_x: 0.0,
-        delta_y: 99.0,
-    });
-    pause(60).await;
-    assert_ne!(
-        window.take_snapshot().unwrap().as_slice(),
-        before_scroll.as_slice()
-    );
+    check_scroll(window, store).await;
+    click(window, 355.0, 290.0);
+    assert_open(6).await;
     SIMULATED.replace(Some(displays_at(2)));
     display_change(tray);
     assert_closed().await;
-    assert_eq!(store.read().unwrap().unwrap().popup_display, 6);
+    assert_eq!(saved(store), 1);
+}
+
+async fn check_scroll(window: &Window, store: &SettingsStore) {
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(300.0, 350.0),
+        delta_x: 0.0,
+        delta_y: 120.0,
+    });
+    pause(180).await;
+    click(window, 280.0, 332.0);
+    assert_closed().await;
+    assert_eq!(saved(store), 1, "the wheel must reveal the first option");
+
+    click(window, 355.0, 290.0);
+    assert_open(6).await;
+    press(window, Key::End);
+    press(window, Key::Return);
+    assert_closed().await;
+    assert_eq!(saved(store), 6);
+
+    click(window, 355.0, 290.0);
+    assert_open(6).await;
+    let start = LogicalPosition::new(379.0, 391.0);
+    let end = LogicalPosition::new(379.0, 321.0);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position: start });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved { position: end });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: end,
+        button,
+    });
+    click(window, 280.0, 332.0);
+    assert_closed().await;
+    assert_eq!(
+        saved(store),
+        1,
+        "dragging the thumb must reveal the first option"
+    );
+}
+
+async fn verify_failed_overlay_and_shortcut_capture(
+    settings: &ReceiverWindow,
+    store: &SettingsStore,
+) {
+    use crate::platform::displays::{FAILED_NUMBER, LAST_NUMBER};
+    let window = settings.window();
+    FAILED_NUMBER.set(Some(2));
+    click(window, 355.0, 290.0);
+    assert_closed().await;
+    assert!(WindowInner::from_pub(window).active_popups().is_empty());
+    assert!(settings.get_popup_display_open_failed());
+    let partial = LAST_NUMBER.get();
+    assert!(!partial.is_null());
+    // SAFETY: IsWindow only checks whether the test-created handle is still live.
+    assert_eq!(unsafe { IsWindow(partial) }, 0);
+    assert_eq!(saved(store), 1);
+
+    FAILED_NUMBER.set(None);
+    settings.invoke_change_shortcut();
+    assert!(settings.get_capturing_shortcut());
+    click(window, 355.0, 290.0);
+    assert_open(2).await;
+    assert!(!settings.get_popup_display_open_failed());
+    assert!(!settings.get_capturing_shortcut());
+    let hwnd = platform::window_geometry::with_hwnd(window, |hwnd| hwnd).unwrap();
+    // SAFETY: both native key messages go to the live fixture window.
+    unsafe {
+        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE.into(), 1), 0);
+        assert_ne!(PostMessageW(hwnd, WM_KEYUP, VK_ESCAPE.into(), 1), 0);
+    }
+    assert_closed().await;
+    assert!(WindowInner::from_pub(window).active_popups().is_empty());
+    assert_eq!(saved(store), 1);
+}
+
+fn saved(store: &SettingsStore) -> i32 {
+    store.read().unwrap().unwrap().popup_display
 }
 
 async fn verify_unavailable_choice(
@@ -141,10 +218,8 @@ async fn verify_unavailable_choice(
     display_change(tray);
     settings.invoke_focus_page();
     pause(60).await;
-    capture("E", window, [0, 0]);
     click(window, 355.0, 290.0);
     assert_open(2).await;
-    capture("F", window, [0, 0]);
     press(window, Key::Escape);
     assert_closed().await;
     assert_eq!(settings.get_popup_display(), 3);
@@ -152,10 +227,8 @@ async fn verify_unavailable_choice(
     settings.set_chinese(false);
     settings.set_language_index(2);
     settings.invoke_focus_page();
-    capture("English-unavailable", window, [0, 0]);
     click(window, 355.0, 290.0);
     assert_open(2).await;
-    capture("English", window, [0, 0]);
     press(window, Key::Escape);
     assert_closed().await;
     settings.set_chinese(true);
@@ -179,86 +252,6 @@ async fn verify_unavailable_choice(
     assert_closed().await;
     assert!(!settings.get_popup_display_save_failed());
     assert_eq!(store.read().unwrap().unwrap().popup_display, 1);
-}
-
-async fn verify_placement(
-    settings: &ReceiverWindow,
-    path: &Path,
-    store: &SettingsStore,
-    tray: windows_sys::Win32::Foundation::HWND,
-) {
-    let window = settings.window();
-    settings.set_chinese(true);
-    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
-    window.set_size(LogicalSize::new(420.0, 460.0).to_physical(1.5));
-    window.set_position(slint::PhysicalPosition::new(586, 206));
-    pause(60).await;
-    // SAFETY: GetForegroundWindow has no preconditions.
-    let foreground = unsafe { GetForegroundWindow() };
-    click(window, 355.0, 290.0);
-    assert_open(2).await;
-    // SAFETY: GetForegroundWindow has no preconditions.
-    assert_eq!(unsafe { GetForegroundWindow() }, foreground);
-    capture("G-settings", window, [586, 206]);
-    let mut primary_cards = Vec::new();
-    for _ in 0..5 {
-        let popup = short_sms().await;
-        assert_target(&popup, 0);
-        primary_cards.push(popup);
-    }
-    press(window, Key::DownArrow);
-    press(window, Key::Return);
-    assert_closed().await;
-    let secondary = short_sms().await;
-    assert_target(&secondary, 1);
-    assert!(!primary_cards[0].window().is_visible());
-    for card in &primary_cards[1..] {
-        assert_target(card, 0);
-    }
-    settings.invoke_focus_page();
-    pause(60).await;
-    capture("five-settings", window, [586, 206]);
-    capture_stack("five");
-    ui::close_sms();
-
-    let secondary = sms().await;
-    assert_target(&secondary, 1);
-    capture("H-settings", window, [586, 206]);
-    capture_stack("H");
-    let mut mixed_dpi = displays_at(2);
-    mixed_dpi[1].scale = 1.75;
-    mixed_dpi[1].work[3] -= 12;
-    SIMULATED.replace(Some(mixed_dpi));
-    display_change(tray);
-    pause(60).await;
-    assert_target(&secondary, 1);
-    SIMULATED.replace(Some(displays_at(1)));
-    display_change(tray);
-    pause(60).await;
-    assert_target(&secondary, 0);
-    assert_eq!(store.read().unwrap().unwrap().popup_display, 2);
-    ui::close_sms();
-
-    SIMULATED.replace(Some(displays_at(3)));
-    click(window, 355.0, 290.0);
-    assert_open(3).await;
-    press(window, Key::End);
-    press(window, Key::Return);
-    assert_closed().await;
-    SIMULATED.replace(Some(displays_at(2)));
-    display_change(tray);
-    settings.invoke_focus_page();
-    pause(60).await;
-    assert_target(&sms().await, 0);
-    capture("I-settings", window, [586, 206]);
-    capture_stack("I");
-    assert_eq!(store.read().unwrap().unwrap().popup_display, 3);
-    let restarted = crate::ui::settings::test_window(path);
-    assert_eq!(restarted.get_popup_display(), 3);
-    let mut replacement = displays_at(3);
-    replacement[2].id = [77; 32];
-    SIMULATED.replace(Some(replacement));
-    assert_target(&sms().await, 2);
 }
 
 fn reset_settings(path: &Path, number: i32) {
@@ -298,12 +291,17 @@ fn press(window: &Window, key: Key) {
     window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
-async fn assert_open(count: usize) {
-    pause(60).await;
-    assert_eq!(
-        IDENTIFICATION.with_borrow(|state| state.as_ref().map(|state| state._numbers.len())),
-        Some(count)
-    );
+#[track_caller]
+fn assert_open(count: usize) -> impl std::future::Future<Output = ()> {
+    let caller = std::panic::Location::caller();
+    async move {
+        pause(60).await;
+        assert_eq!(
+            IDENTIFICATION.with_borrow(|state| state.as_ref().map(|state| state._numbers.len())),
+            Some(count),
+            "the picker must open at {caller}",
+        );
+    }
 }
 
 async fn assert_closed() {
@@ -314,79 +312,4 @@ async fn assert_closed() {
 fn display_change(tray: windows_sys::Win32::Foundation::HWND) {
     // SAFETY: only the fixture's tray receives this simulated display event.
     unsafe { SendMessageW(tray, WM_DISPLAYCHANGE, 0, 0) };
-}
-
-async fn sms() -> crate::SmsWindow {
-    ui::show_sms(
-        receiver_core::Sms {
-            body: "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。".into(),
-            otp: "482913".into(),
-        },
-        "我的设备".into(),
-        true,
-    )
-    .await
-    .unwrap()
-    .unwrap()
-}
-
-async fn short_sms() -> crate::SmsWindow {
-    ui::show_sms(
-        receiver_core::Sms {
-            body: "这是一条测试短信。".into(),
-            otp: String::new(),
-        },
-        "我的设备".into(),
-        true,
-    )
-    .await
-    .unwrap()
-    .unwrap()
-}
-
-fn assert_target(popup: &crate::SmsWindow, index: usize) {
-    let display = displays::active().unwrap()[index];
-    let position = popup.window().position();
-    let size = popup.window().size();
-    let margin = (12.0 * display.scale).round() as i32;
-    assert!(position.y >= display.work[1]);
-    assert!(position.y + size.height as i32 <= display.work[3]);
-    assert_eq!(position.x + size.width as i32, display.work[2] - margin);
-}
-
-fn capture(name: &str, window: &Window, position: [i32; 2]) {
-    let Some(directory) =
-        std::env::var_os("PINGLIDE_DISPLAY_EVIDENCE").map(std::path::PathBuf::from)
-    else {
-        return;
-    };
-    let frame = window.take_snapshot().unwrap();
-    let width = frame.width();
-    let height = frame.height();
-    let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
-    ppm.extend(
-        frame
-            .as_slice()
-            .iter()
-            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b]),
-    );
-    fs::write(directory.join(format!("{name}.ppm")), ppm).unwrap();
-    fs::write(
-        directory.join(format!("{name}.position")),
-        format!("{} {}", position[0], position[1]),
-    )
-    .unwrap();
-}
-
-fn capture_stack(name: &str) {
-    #[cfg(debug_assertions)]
-    for (index, (_, popup)) in ui::synthetic_popup_windows().into_iter().enumerate() {
-        let window = popup.window();
-        let position = window.position();
-        capture(
-            &format!("{name}-sms-{index}"),
-            window,
-            [position.x, position.y],
-        );
-    }
 }

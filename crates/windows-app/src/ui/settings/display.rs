@@ -44,24 +44,16 @@ pub(super) fn connect(window: &ReceiverWindow) {
     refresh(window, false);
     let weak = window.as_weak();
     window.on_begin_popup_display(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let layout = displays::active().unwrap_or_default();
-        window.set_popup_display_count(layout.len() as i32);
-        let numbers = layout
-            .iter()
-            .enumerate()
-            .filter_map(|(index, display)| {
-                DisplayNumber::show(*display, index + 1)
-                    .inspect_err(|error| {
-                        eprintln!("Could not identify display {}: {error}", index + 1)
-                    })
-                    .ok()
-            })
-            .collect();
-        IDENTIFICATION.replace(Some(Identification {
-            layout,
-            _numbers: numbers,
-        }));
+        let Some(window) = weak.upgrade() else {
+            return false;
+        };
+        super::shortcut::cancel(&window);
+        let result = identify(&window)
+            .inspect_err(|error| eprintln!("Could not identify active displays: {error}"));
+        let opened = result.is_ok();
+        window.set_popup_display_open_failed(!opened);
+        IDENTIFICATION.replace(result.ok());
+        opened
     });
     window.on_end_popup_display(|| {
         IDENTIFICATION.take();
@@ -85,6 +77,20 @@ pub(super) fn connect(window: &ReceiverWindow) {
         window.set_popup_display(saved_number());
         window.set_popup_display_save_failed(!saved);
     });
+}
+
+fn identify(window: &ReceiverWindow) -> io::Result<Identification> {
+    let layout = displays::active()?;
+    window.set_popup_display_count(layout.len() as i32);
+    let numbers = layout
+        .iter()
+        .enumerate()
+        .map(|(index, display)| DisplayNumber::show(*display, index + 1))
+        .collect::<io::Result<_>>()?;
+    Ok(Identification {
+        layout,
+        _numbers: numbers,
+    })
 }
 
 pub(in crate::ui) fn refresh(window: &ReceiverWindow, display_changed: bool) {

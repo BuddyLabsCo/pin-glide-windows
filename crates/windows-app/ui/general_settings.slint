@@ -102,6 +102,7 @@ export component GeneralSettings inherits VerticalLayout {
     in property <int> popup-display;
     in property <int> popup-display-count;
     in property <bool> popup-display-save-failed;
+    in property <bool> popup-display-open-failed;
     in property <string> ai-label;
     in property <string> ai-status;
     in-out property <string> popup-duration;
@@ -112,7 +113,7 @@ export component GeneralSettings inherits VerticalLayout {
     callback change-shortcut();
     callback clear-shortcut();
     callback apply-popup-duration(string);
-    callback begin-popup-display();
+    callback begin-popup-display() -> bool;
     callback end-popup-display();
     callback choose-popup-display(int);
     callback open-ai();
@@ -175,8 +176,11 @@ export component GeneralSettings inherits VerticalLayout {
 
     SettingCard {
         label: root.chinese ? "弹窗显示屏幕" : "Popup display";
-        error: !root.popup-display-save-failed ? "" : root.chinese
-            ? "无法保存弹窗显示屏幕，请重试。" : "Could not save the popup display. Try again.";
+        error: root.popup-display-open-failed
+            ? (root.chinese ? "无法识别显示屏幕，请重试。" : "Could not identify the displays. Try again.")
+            : root.popup-display-save-failed
+            ? (root.chinese ? "无法保存弹窗显示屏幕，请重试。" : "Could not save the popup display. Try again.")
+            : "";
 
         PopupDisplay {
             width: 156px;
@@ -185,7 +189,7 @@ export component GeneralSettings inherits VerticalLayout {
             chinese: root.chinese;
             saved: root.popup-display;
             count: root.popup-display-count;
-            begin => { root.begin-popup-display(); }
+            begin => { return root.begin-popup-display(); }
             end => { root.end-popup-display(); }
             choose(number) => { root.choose-popup-display(number); }
         }

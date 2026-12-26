@@ -29,6 +29,14 @@ mod layout;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::popup_count;
+#[cfg(all(test, debug_assertions))]
+pub(super) use tests::{alpha, bounds, simulate_dpi, until};
+
+#[cfg(all(test, debug_assertions))]
+pub(super) fn sample_motion_at(time: Option<Instant>) {
+    tests::TIME.set(time);
+    STACK.with_borrow_mut(|stack| stack.tick(true));
+}
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -76,6 +84,7 @@ struct Stack {
     displaying: BTreeMap<u64, Option<PopupUpdate>>,
     leaving: Vec<Popup>,
     animation: Timer,
+    layout_retry: Timer,
     areas: BTreeMap<DisplayId, WorkArea>,
 }
 
@@ -95,6 +104,12 @@ impl WorkArea {
 
     fn margin(self) -> i32 {
         (12.0 * self.scale).round() as i32
+    }
+
+    fn popup_size(self, window: &SmsWindow) -> [i32; 2] {
+        // The HWND can still have its source pixels until its DPI change is processed.
+        [window.get_target_width(), window.get_target_height()]
+            .map(|length| (length.ceil() * self.scale).round() as i32)
     }
 
     fn constrain(self, window: &SmsWindow) -> i32 {
@@ -239,7 +254,7 @@ impl Stack {
             false
         });
         if revealing {
-            let _ = self.layout(None, LayoutMotion::for_resize(animate), now);
+            let _ = self.layout(LayoutMotion::for_resize(animate), now);
         }
         if !self.needs_frames() {
             self.animation.stop();
@@ -292,7 +307,7 @@ fn dismiss(id: u64, reason: PopupClose) {
         let started = now();
         if stack.remove(id, reason, animate, started) {
             let motion = LayoutMotion::for_stack(animate);
-            let _ = stack.layout(None, motion, started);
+            let _ = stack.layout(motion, started);
             stack.schedule_frame(animate);
         }
     });

@@ -92,14 +92,16 @@ export component SmsWindow inherits Window {
     private property <length> body-top: 50px + root.row-height;
     private property <length> footer-height: 38px;
     out property <length> one-line-height: root.body-top + 22px + root.footer-height;
+    out property <length> target-width: min(380px, root.available-width);
+    out property <length> target-height: min(240px, root.available-height, root.body-top + original-text.height + root.footer-height);
     private property <bool> scrolls: original-text.height > body.height;
     callback copy-code();
     callback dismiss();
 
     title: root.chinese ? "鹊信 · 新短信" : "Pin Glide · New SMS";
     no-frame: true;
-    width: min(380px, root.available-width);
-    height: min(240px, root.available-height, root.body-top + original-text.height + root.footer-height);
+    width: root.target-width;
+    height: root.target-height;
     background: transparent;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 14px;
@@ -226,7 +228,7 @@ export component SmsWindow inherits Window {
         body := Flickable {
             x: 16px;
             y: root.body-top;
-            width: root.width - 32px;
+            width: root.target-width - 32px;
             height: max(0px, root.height - root.body-top - root.footer-height);
             content-height: original-text.height;
             content-width: self.width;

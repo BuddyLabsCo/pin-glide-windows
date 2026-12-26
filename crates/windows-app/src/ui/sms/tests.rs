@@ -332,21 +332,7 @@ async fn check_dpi_change(samples: &[Sample], original: WorkArea, tray: HWND) {
     area.scale = if old_scale < 1.75 { 2.0 } else { 1.25 };
     WORK_AREA.set(Some(area));
     for popup in [&lower, &upper] {
-        let mut suggested = bounds(popup);
-        suggested.right = suggested.left
-            + ((suggested.right - suggested.left) as f32 * area.scale / old_scale).round() as i32;
-        suggested.bottom = suggested.top
-            + ((suggested.bottom - suggested.top) as f32 * area.scale / old_scale).round() as i32;
-        let dpi = (96.0 * area.scale) as usize;
-        // SAFETY: both HWNDs are owned by this fixture and the suggested rectangle lives through dispatch.
-        unsafe {
-            SendMessageW(
-                handle(popup),
-                WM_DPICHANGED,
-                dpi | (dpi << 16),
-                (&raw const suggested) as isize,
-            )
-        };
+        simulate_dpi(popup, area.scale);
     }
     until(Duration::from_secs(2), || {
         lower.window().scale_factor() == area.scale
@@ -416,11 +402,11 @@ fn handle(popup: &SmsWindow) -> HWND {
         .unwrap()
 }
 
-fn bounds(popup: &SmsWindow) -> RECT {
+pub(in crate::ui) fn bounds(popup: &SmsWindow) -> RECT {
     platform::window_bounds(handle(popup)).unwrap()
 }
 
-fn alpha(popup: &SmsWindow) -> u8 {
+pub(in crate::ui) fn alpha(popup: &SmsWindow) -> u8 {
     let mut alpha = 0;
     // SAFETY: the fixture owns this window and alpha is writable.
     unsafe {
@@ -437,6 +423,23 @@ fn alpha(popup: &SmsWindow) -> u8 {
     alpha
 }
 
+pub(in crate::ui) fn simulate_dpi(popup: &SmsWindow, scale: f32) {
+    let ratio = scale / popup.window().scale_factor();
+    let mut suggested = bounds(popup);
+    let [width, height] = extent(suggested);
+    suggested.right = suggested.left + (width as f32 * ratio).round() as i32;
+    suggested.bottom = suggested.top + (height as f32 * ratio).round() as i32;
+    let dpi = (96.0 * scale) as usize;
+    // SAFETY: the fixture owns the HWND and the suggested rectangle lives through dispatch.
+    unsafe {
+        SendMessageW(
+            handle(popup),
+            WM_DPICHANGED,
+            dpi | (dpi << 16),
+            (&raw const suggested) as isize,
+        )
+    };
+}
 fn sms(sample: &Sample) -> Sms {
     Sms {
         body: sample.sms.clone(),
@@ -451,7 +454,7 @@ async fn show(sample: &Sample) -> SmsWindow {
         .unwrap()
 }
 
-async fn until(limit: Duration, ready: impl Fn() -> bool) {
+pub(in crate::ui) async fn until(limit: Duration, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !ready() {
         assert!(Instant::now() < deadline, "desktop state did not settle");

@@ -24,7 +24,7 @@ export component PopupDisplay inherits Rectangle {
     in property <bool> chinese;
     in property <int> count;
     in property <int> saved;
-    callback begin();
+    callback begin() -> bool;
     callback end();
     callback choose(int);
     private property <bool> open: list.is-open;
@@ -56,15 +56,10 @@ export component PopupDisplay inherits Rectangle {
     }
 
     function expand() {
-        if !root.open {
-            root.begin();
-            if root.count > 0 {
-                root.highlighted = root.available ? root.saved : 1;
-                root.scroll-y = -max(0px, (root.highlighted - 3) * root.row-height);
-                list.show();
-            } else {
-                root.end();
-            }
+        if !root.open && root.begin() {
+            root.highlighted = root.available ? root.saved : 1;
+            root.scroll-y = -max(0px, (root.highlighted - 3) * root.row-height);
+            list.show();
         }
     }
 

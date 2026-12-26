@@ -23,6 +23,12 @@ use crate::platform::{wide, win32_result};
 
 pub(crate) struct DisplayNumber(HWND);
 
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    pub(crate) static FAILED_NUMBER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static LAST_NUMBER: std::cell::Cell<HWND> = const { std::cell::Cell::new(ptr::null_mut()) };
+}
+
 impl Drop for DisplayNumber {
     fn drop(&mut self) {
         // SAFETY: this owner drops the window on the same UI thread that created it.
@@ -32,6 +38,10 @@ impl Drop for DisplayNumber {
 
 impl DisplayNumber {
     pub(crate) fn show(display: Display, number: usize) -> io::Result<Self> {
+        #[cfg(all(test, debug_assertions))]
+        if FAILED_NUMBER.get() == Some(number) {
+            return Err(io::Error::other("injected display overlay failure"));
+        }
         let artwork = Numeral::draw(number, display.scale)?;
         let [left, _, _, bottom] = display.work;
         let inset = (48.0 * display.scale).round() as i32;
@@ -39,26 +49,6 @@ impl DisplayNumber {
             x: left + inset - artwork.outline_left,
             y: bottom - inset - artwork.outline_bottom,
         };
-        #[cfg(test)]
-        if let Some(directory) =
-            std::env::var_os("PINGLIDE_DISPLAY_EVIDENCE").map(std::path::PathBuf::from)
-        {
-            // SAFETY: the owned, top-down DIB keeps all of these pixels live.
-            let pixels = unsafe {
-                std::slice::from_raw_parts(
-                    artwork.pixels,
-                    (artwork.size.cx * artwork.size.cy * 4) as usize,
-                )
-            };
-            std::fs::write(directory.join(format!("number-{number}.bgra")), pixels)?;
-            std::fs::write(
-                directory.join(format!("number-{number}.position")),
-                format!(
-                    "{} {} {} {}",
-                    position.x, position.y, artwork.size.cx, artwork.size.cy
-                ),
-            )?;
-        }
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             SourceConstantAlpha: 255,
@@ -102,6 +92,8 @@ impl DisplayNumber {
                 ULW_ALPHA,
             ))?;
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            #[cfg(all(test, debug_assertions))]
+            LAST_NUMBER.set(hwnd);
             Ok(window)
         }
     }
@@ -199,8 +191,6 @@ struct Numeral {
     size: SIZE,
     outline_left: i32,
     outline_bottom: i32,
-    #[cfg(test)]
-    pixels: *const u8,
 }
 
 impl Numeral {
@@ -273,8 +263,6 @@ impl Numeral {
                 size,
                 outline_left: padding - stroke,
                 outline_bottom: padding + height + stroke,
-                #[cfg(test)]
-                pixels,
             })
         }
     }

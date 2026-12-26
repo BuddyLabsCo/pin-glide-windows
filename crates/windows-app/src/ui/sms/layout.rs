@@ -1,7 +1,9 @@
 use super::*;
 use crate::platform::displays::{self, Display};
 
-pub(super) fn active() -> io::Result<Vec<Display>> {
+const LAYOUT_RETRY: Duration = Duration::from_millis(100);
+
+fn active() -> io::Result<Vec<Display>> {
     let displays = displays::active()?;
     #[cfg(test)]
     if let Some(area) = tests::WORK_AREA.get()
@@ -14,6 +16,18 @@ pub(super) fn active() -> io::Result<Vec<Display>> {
         }]);
     }
     Ok(displays)
+}
+
+pub(super) async fn arrival_layout() -> io::Result<Vec<Display>> {
+    if let Ok(layout) = active() {
+        return Ok(layout);
+    }
+    let (send, receive) = tokio::sync::oneshot::channel();
+    Timer::single_shot(LAYOUT_RETRY, move || {
+        let _ = send.send(());
+    });
+    let _ = receive.await;
+    active()
 }
 
 pub(super) fn entry_position(display: &Display) -> PhysicalPosition {
@@ -32,53 +46,96 @@ pub(in crate::ui) fn refresh_layout(resized: bool) {
         }
         let started = now();
         let motion = LayoutMotion::for_resize(animate);
-        let _ = stack.layout_displays(None, motion, started, true, resized);
+        let update = (!stack.layout_retry.running()).then_some(resized);
+        let _ = stack.read_and_layout(motion, started, update);
         stack.schedule_frame(animate);
     });
 }
 
+struct ArrivalLayout {
+    id: u64,
+    evicted_from: Option<DisplayId>,
+}
+
 impl Stack {
-    pub(super) fn layout(
+    pub(super) fn layout(&mut self, motion: LayoutMotion, started: Instant) -> io::Result<()> {
+        self.read_and_layout(motion, started, None)
+    }
+
+    pub(super) fn layout_arrival(
         &mut self,
-        incoming: Option<u64>,
+        active: &[Display],
+        id: u64,
         motion: LayoutMotion,
         started: Instant,
     ) -> io::Result<()> {
-        if self.visible.len() > 5 {
+        let evicted_from = if self.visible.len() > 5 {
             let (&oldest, popup) = self.visible.first_key_value().unwrap();
-            let same_display = incoming
-                .and_then(|id| self.visible.get(&id))
-                .is_some_and(|arrival| arrival.display == popup.display);
+            let display = popup.display;
             self.remove(
                 oldest,
                 PopupClose::Evicted,
-                same_display && motion.exits() && incoming != Some(oldest),
+                motion.exits() && id != oldest,
                 started,
             );
+            Some(display)
+        } else {
+            None
+        };
+        self.layout_displays(
+            active,
+            Some(ArrivalLayout { id, evicted_from }),
+            motion,
+            started,
+            None,
+        )
+    }
+
+    fn read_and_layout(
+        &mut self,
+        motion: LayoutMotion,
+        started: Instant,
+        update: Option<bool>,
+    ) -> io::Result<()> {
+        if self.visible.is_empty() && self.leaving.is_empty() {
+            self.areas.clear();
+            self.layout_retry.stop();
+            return Ok(());
         }
-        self.layout_displays(incoming, motion, started, false, false)
+        match active() {
+            Ok(active) => {
+                self.layout_retry.stop();
+                self.layout_displays(&active, None, motion, started, update)
+            }
+            Err(error) => {
+                if !self.layout_retry.running() {
+                    self.layout_retry
+                        .start(TimerMode::SingleShot, LAYOUT_RETRY, || {
+                            let animate = platform::animations_enabled();
+                            STACK.with_borrow_mut(|stack| {
+                                let _ = stack.layout(LayoutMotion::for_resize(animate), now());
+                                stack.schedule_frame(animate);
+                            });
+                        });
+                }
+                Err(error)
+            }
+        }
     }
 
     fn layout_displays(
         &mut self,
-        incoming: Option<u64>,
+        active: &[Display],
+        arrival: Option<ArrivalLayout>,
         motion: LayoutMotion,
         started: Instant,
-        refresh: bool,
-        resized: bool,
+        update: Option<bool>,
     ) -> io::Result<()> {
-        if self.visible.is_empty() && self.leaving.is_empty() {
-            self.areas.clear();
-            return Ok(());
-        }
-        let active = active()?;
-        let Some(primary) = active.first() else {
-            return Ok(());
-        };
-        let migrated = self.restore_displays(&active, primary.id);
+        let migrated = self.restore_displays(active, active[0].id);
+        let incoming = arrival.as_ref().map(|arrival| arrival.id);
         self.areas
             .retain(|id, _| active.iter().any(|display| display.id == *id));
-        for display in &active {
+        for display in active {
             let ids: Vec<_> = self
                 .visible
                 .iter()
@@ -89,21 +146,32 @@ impl Stack {
                 continue;
             }
             let area = WorkArea::for_display(display);
-            let unchanged = self.areas.get(&display.id) == Some(&area)
-                && !(display.id == primary.id && migrated);
-            if unchanged && refresh && !(resized && self.size_changed(&ids)) {
+            let previous = self.areas.get(&display.id);
+            let moved = display.primary && migrated;
+            let unchanged = previous == Some(&area) && !moved;
+            if unchanged && update.is_some_and(|resized| !(resized && self.size_changed(&ids))) {
                 continue;
             }
+            let prepares_dpi =
+                moved || previous.is_some_and(|previous| previous.scale != area.scale);
+            let affected = arrival.as_ref().is_none_or(|arrival| {
+                ids.contains(&arrival.id) || arrival.evicted_from == Some(display.id)
+            });
             let motion = if matches!(motion, LayoutMotion::Stack)
-                && ((!unchanged && self.areas.contains_key(&display.id))
-                    || (display.primary && migrated)
-                    || incoming.is_some_and(|id| !ids.contains(&id)))
+                && ((!unchanged && previous.is_some()) || moved || !affected)
             {
                 LayoutMotion::Resize
             } else {
                 motion
             };
-            self.layout_in(area, ids, unchanged, incoming, motion, started)?;
+            self.layout_in(
+                area,
+                ids,
+                (unchanged, prepares_dpi),
+                incoming,
+                motion,
+                started,
+            )?;
             self.areas.insert(display.id, area);
         }
         Ok(())
@@ -140,7 +208,7 @@ impl Stack {
         &mut self,
         area: WorkArea,
         ids: Vec<u64>,
-        unchanged: bool,
+        (unchanged, prepares_dpi): (bool, bool),
         incoming: Option<u64>,
         motion: LayoutMotion,
         started: Instant,
@@ -154,14 +222,20 @@ impl Stack {
             let popup = &self.visible[&id];
             // The newest popup determines the margins when only one can fit.
             vertical_margin = area.constrain(&popup.window);
-            bounds.push((id, platform::window_bounds(popup.hwnd)?));
+            let rect = platform::window_bounds(popup.hwnd)?;
+            let size = if prepares_dpi || popup.window.window().scale_factor() != area.scale {
+                area.popup_size(&popup.window)
+            } else {
+                extent(rect)
+            };
+            bounds.push((id, rect, size));
         }
         let mut available = work_bottom - top - 2 * vertical_margin + gap;
         let fitting = bounds
             .iter()
             .rev()
-            .take_while(|(_, rect)| {
-                available -= rect.bottom - rect.top + gap;
+            .take_while(|(_, _, [_, height])| {
+                available -= height + gap;
                 available >= 0
             })
             .count()
@@ -172,7 +246,7 @@ impl Stack {
         } else {
             motion
         };
-        for &(id, _) in evicted {
+        for &(id, _, _) in evicted {
             self.remove(
                 id,
                 PopupClose::Evicted,
@@ -182,11 +256,11 @@ impl Stack {
         }
 
         let mut bottom = work_bottom - vertical_margin;
-        for &(id, bounds) in retained {
+        for &(id, bounds, [width, height]) in retained {
             let popup = self.visible.get_mut(&id).unwrap();
-            let [width, height] = extent(bounds);
             if popup.size != [width, height] {
-                platform::round_popup(popup.hwnd, width, height, area.scale)?;
+                let [native_width, native_height] = extent(bounds);
+                platform::round_popup(popup.hwnd, native_width, native_height, area.scale)?;
                 popup.size = [width, height];
             }
             bottom -= height;

@@ -116,7 +116,7 @@ pub(crate) fn show_update(update: PopupUpdate) {
                 }
             }
             if row_changed {
-                let _ = stack.layout(None, LayoutMotion::for_resize(animate), now());
+                let _ = stack.layout(LayoutMotion::for_resize(animate), now());
             }
             stack.schedule_frame(animate);
         }
@@ -191,7 +191,7 @@ pub(in crate::ui) fn close_invalid() {
         stack.leaving.retain(retain);
         let animate = platform::animations_enabled();
         if before != stack.visible.len() {
-            let _ = stack.layout(None, LayoutMotion::for_stack(animate), now());
+            let _ = stack.layout(LayoutMotion::for_stack(animate), now());
         }
         stack.schedule_frame(animate);
     });
@@ -245,7 +245,10 @@ async fn show_sms_for_session(
         PlatformError::OtherError(format!("Could not configure the SMS popup: {error}").into())
     };
     let owner = platform::prepare_popup(&native).map_err(native_error)?;
-    let active = layout::active().map_err(native_error)?;
+    let active = layout::arrival_layout().await.map_err(native_error)?;
+    if !eligible() {
+        return Ok(None);
+    }
     let display = platform::displays::resolve(&active, identity.display_number)
         .ok_or_else(|| native_error(std::io::Error::other("No active work area")))?;
     WorkArea::for_display(display).constrain(&window);
@@ -282,10 +285,10 @@ async fn show_sms_for_session(
         );
         let started = now();
         let motion = LayoutMotion::for_stack(animate);
-        let result = stack.layout(Some(id), motion, started);
+        let result = stack.layout_arrival(&active, id, motion, started);
         if result.is_err() {
             stack.remove(id, PopupClose::Evicted, false, started);
-            let _ = stack.layout(None, LayoutMotion::None, started);
+            let _ = stack.layout(LayoutMotion::None, started);
         }
         stack.schedule_frame(animate);
         result.map_err(native_error)?;
