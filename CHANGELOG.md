@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Choose the SMS popup display in Windows Settings (#141)
+
 ## 0.1.2
 
 - Rename the Windows Receiver to pin-glide.exe and migrate startup on upgrade (#139)
