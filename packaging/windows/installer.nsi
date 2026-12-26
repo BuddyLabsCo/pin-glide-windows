@@ -12,7 +12,10 @@ CRCCheck force
 !define INSTALL_DIR "${USER_FILES}\Programs\${PRODUCT_NAME}"
 !define DATA_DIR "${USER_FILES}\${PRODUCT_NAME}"
 !define SHORTCUT "${MENU_DIR}\${PRODUCT_NAME}.lnk"
-!define RECEIVER_EXE "windows-app.exe"
+!define RECEIVER_EXE "pin-glide.exe"
+!define LEGACY_EXE "windows-app.exe"
+!define LEGACY_BACKUP "receiver.previous"
+!define /ifndef INSTANCE_NAME "BuddyLabsCo.PinGlide"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define RECEIVER_STAGE "receiver.new"
 !define UNINSTALL_STAGE "uninstall.new"
@@ -39,6 +42,7 @@ CRCCheck force
 !define PRODUCT_RESOURCE 101
 
 Var HasReceiver
+Var LegacyMoved
 Var HasUninstaller
 Var UninstallerReplaced
 Var PreviousRun
@@ -146,7 +150,7 @@ Function ${prefix}RequireStopped
     System::Call '*$3(&w${NSIS_MAX_STRLEN} .r0)'
     System::Call 'kernel32::LocalFree(p r3)'
     ; Hold the Receiver's per-user instance handle until setup exits.
-    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\BuddyLabsCo.PinGlide.$0.Instance") p.r1 ?e'
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\${INSTANCE_NAME}.$0.Instance") p.r1 ?e'
     Pop $2
     ${If} $2 == ${ERROR_ALREADY_EXISTS}
         !insertmacro Fail "$(ReceiverRunning)"
@@ -241,6 +245,7 @@ Section
     ${EndIf}
     Call RequireStopped
     ${If} ${FileExists} "$INSTDIR\${RECEIVER_EXE}"
+    ${OrIf} ${FileExists} "$INSTDIR\${LEGACY_EXE}"
         StrCpy $HasReceiver 1
     ${EndIf}
     ${If} ${FileExists} "$INSTDIR\${UNINSTALL_EXE}"
@@ -317,14 +322,26 @@ Section
     !insertmacro Move "${UNINSTALL_STAGE}" "${UNINSTALL_EXE}"
     StrCmp $0 0 failed
     StrCpy $UninstallerReplaced 1
+    ${If} ${FileExists} "$INSTDIR\${LEGACY_EXE}"
+        !insertmacro Move "${LEGACY_EXE}" "${LEGACY_BACKUP}"
+        StrCmp $0 0 failed
+        StrCpy $LegacyMoved 1
+    ${EndIf}
     !insertmacro Move "${RECEIVER_STAGE}" "${RECEIVER_EXE}"
     StrCmp $0 0 failed
+    Delete "$INSTDIR\${LEGACY_BACKUP}"
     Delete "$INSTDIR\${UNINSTALL_BACKUP}"
     Delete "$INSTDIR\${SHORTCUT_BACKUP}"
     Goto done
 
 failed:
     ClearErrors
+    ${If} $LegacyMoved == 1
+        !insertmacro Move "${LEGACY_BACKUP}" "${LEGACY_EXE}"
+        ${If} $0 == 0
+            StrCpy $RollbackFailed 1
+        ${EndIf}
+    ${EndIf}
     ${If} $MetadataChanged == 1
         !insertmacro RestoreMetadata "DisplayName" $PreviousName $HadName
         !insertmacro RestoreMetadata "DisplayName_Localized" $PreviousLocalizedName $HadLocalizedName
@@ -475,6 +492,8 @@ Section "Uninstall"
     ${EndIf}
 
     Delete "$INSTDIR\${RECEIVER_EXE}"
+    Delete "$INSTDIR\${LEGACY_EXE}"
+    Delete "$INSTDIR\${LEGACY_BACKUP}"
     Delete "$INSTDIR\${RECEIVER_STAGE}"
     Delete "$INSTDIR\${UNINSTALL_STAGE}"
     Delete "$INSTDIR\${UNINSTALL_BACKUP}"

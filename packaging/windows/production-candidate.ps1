@@ -10,7 +10,7 @@ $mode = Get-ProductionSigningMode $env:PINGLIDE_SIGNING_THUMBPRINT $env:PINGLIDE
 $installer = Get-WindowsInstallerPath $root -Unsigned:($mode -eq 'unsigned')
 $filename = Split-Path -Leaf $installer
 $output = Split-Path -Parent $installer
-$receiver = Join-Path $root 'target/x86_64-pc-windows-msvc/release/windows-app.exe'
+$receiver = Join-Path $root 'target/x86_64-pc-windows-msvc/release/pin-glide.exe'
 
 & (Join-Path $PSScriptRoot 'build.ps1') -Unsigned:($mode -eq 'unsigned') -DevelopmentTransport:$false
 if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing distributable: $filename" }

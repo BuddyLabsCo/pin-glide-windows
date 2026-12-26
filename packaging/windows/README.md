@@ -229,10 +229,11 @@ node --test packaging/windows/production-publication.test.mjs
 ## Maintenance and verification
 
 Choose **Exit** in the tray before upgrading or uninstalling. Run the new
-installer over the existing installation to upgrade. Setup replaces the app
-in `%LOCALAPPDATA%\Programs\Pin Glide` and leaves the settings and Receiver
-registration under `%LOCALAPPDATA%\Pin Glide` intact, including after a
-failed upgrade. Setup updates an existing Pin Glide login entry to the
+installer over the existing installation to upgrade. Setup replaces the legacy
+`windows-app.exe` with `pin-glide.exe` in `%LOCALAPPDATA%\Programs\Pin Glide`.
+Setup preserves settings and Receiver registration under
+`%LOCALAPPDATA%\Pin Glide`, including after a failed upgrade.
+Setup updates an existing Pin Glide login entry to the
 installed executable and preserves disabled startup and Windows Startup Apps
 approval. Uninstall removes the app-owned flat data directory, Start menu
 shortcut, and Windows registrations. Clipboard contents and Android
@@ -243,7 +244,7 @@ Run the isolated installer lifecycle test after building:
 
 ```powershell
 .\packaging\windows\installer.test.ps1 `
-  -Receiver .\target\x86_64-pc-windows-msvc\release\windows-app.exe `
+  -Receiver .\target\x86_64-pc-windows-msvc\release\pin-glide.exe `
   -Installer .\target\packaging\windows\Pin-Glide-Setup-x64-unsigned.exe
 ```
 

@@ -150,6 +150,6 @@ jobs:
         shell: powershell
         run: |
           .\packaging\windows\installer.test.ps1 `
-            -Receiver .\target\x86_64-pc-windows-msvc\release\windows-app.exe `
+            -Receiver .\target\x86_64-pc-windows-msvc\release\pin-glide.exe `
             -Installer .\target\packaging\windows\Pin-Glide-Setup-x64-unsigned.exe
           Remove-Item -LiteralPath .\target\packaging\windows\Pin-Glide-Setup-x64-unsigned.exe
