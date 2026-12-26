@@ -197,14 +197,6 @@ publication runs one at a time without cancelling an active release.
 
 ### Recover a failed production release
 
-If the original run was blocked before packaging and needs a workflow fix,
-merge the fix first. In **Actions → Production release → Run workflow**,
-select `main` and enter the original merged Release PR number (for example,
-`50` for `v0.1.0`). The workflow verifies the PR and its merge commit's
-ancestry on `main`. It runs the updated release scripts against a separate
-checkout of that commit for the build, changelog and tag. This starts a new
-run with its own candidate artifact. Use that run for subsequent retries.
-
 1. In Actions, open the original **Production release** run and rerun its
    failed jobs. Do not merge another Release PR just to retry. The rerun
    uses the original merge commit and run ID, not the current `main` head.

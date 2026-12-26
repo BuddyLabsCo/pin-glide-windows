@@ -6,13 +6,11 @@ function Test-ReleasePullRequest($pr, [string] $repository) {
 }
 
 function Get-AuthorizedReleaseCommit([string] $checkout) {
-    if ($env:GITHUB_REF -cne 'refs/heads/main' -or
-        $env:GITHUB_EVENT_NAME -cnotin @('push', 'workflow_dispatch')) {
+    if ($env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cne 'refs/heads/main') {
         throw 'Unauthorized release event.'
     }
     $commit = $env:AUTHORIZED_COMMIT
-    if ($commit -cnotmatch '\A[0-9a-f]{40}\z' -or $commit -cne $checkout -or
-        ($env:GITHUB_EVENT_NAME -ceq 'push' -and $commit -cne $env:GITHUB_SHA)) {
+    if ($commit -cnotmatch '\A[0-9a-f]{40}\z' -or $commit -cne $checkout -or $commit -cne $env:GITHUB_SHA) {
         throw 'Merge SHA mismatch: expected the authorized release checkout.'
     }
     return $commit

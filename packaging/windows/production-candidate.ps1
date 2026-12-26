@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'production-policy.ps1')
 . (Join-Path $PSScriptRoot 'package-info.ps1')
 
-$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../../$env:RELEASE_SOURCE")).Path
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $checkout = & git -C $root rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the checked-out commit.' }
 $commit = Get-AuthorizedReleaseCommit $checkout
@@ -12,9 +12,9 @@ $filename = Split-Path -Leaf $installer
 $output = Split-Path -Parent $installer
 $receiver = Join-Path $root 'target/x86_64-pc-windows-msvc/release/windows-app.exe'
 
-& (Join-Path $root 'packaging/windows/build.ps1') -Unsigned:($mode -eq 'unsigned') -DevelopmentTransport:$false
+& (Join-Path $PSScriptRoot 'build.ps1') -Unsigned:($mode -eq 'unsigned') -DevelopmentTransport:$false
 if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing distributable: $filename" }
-& (Join-Path $root 'packaging/windows/installer.test.ps1') -Receiver $receiver -Installer $installer
+& (Join-Path $PSScriptRoot 'installer.test.ps1') -Receiver $receiver -Installer $installer
 
 $expectedSignature = if ($mode -eq 'signed') { 'Valid' } else { 'NotSigned' }
 $signature = Get-AuthenticodeSignature -LiteralPath $installer

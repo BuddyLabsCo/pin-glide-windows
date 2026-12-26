@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const artifactName = "production-release-candidate";
 const manifestName = "release-candidate.json";
 const marker = "\n\n<!-- verified-candidate: ";
+const root = fileURLToPath(new URL("../..", import.meta.url));
 
 export function releaseIdentity(commit, { version, filenames }, changelog) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Invalid authorized commit");
@@ -194,9 +195,8 @@ export async function recoverCandidate(api, directory, identity, runId, download
 }
 
 export async function runPublication(command, { env, commit, packageInfo, changelog, api, directory, download }) {
-  if (env.GITHUB_REF !== "refs/heads/main" || commit !== env.AUTHORIZED_COMMIT ||
-      !["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) ||
-      (env.GITHUB_EVENT_NAME === "push" && commit !== env.GITHUB_SHA)) {
+  if (env.GITHUB_EVENT_NAME !== "push" || env.GITHUB_REF !== "refs/heads/main" ||
+      commit !== env.AUTHORIZED_COMMIT || commit !== env.GITHUB_SHA) {
     throw new Error("Unauthorized release event or checkout");
   }
   const identity = releaseIdentity(commit, packageInfo, changelog);
@@ -214,7 +214,6 @@ export async function runPublication(command, { env, commit, packageInfo, change
 
 async function main() {
   const env = process.env;
-  const root = join(fileURLToPath(new URL("../..", import.meta.url)), env.RELEASE_SOURCE);
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   const packageInfo = JSON.parse(execFileSync("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-File", join(root, "packaging/windows/production-package-info.ps1"),

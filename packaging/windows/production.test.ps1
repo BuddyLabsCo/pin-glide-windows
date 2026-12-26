@@ -21,7 +21,6 @@ $pull = @{
 function gh {
     $json = $pull | ConvertTo-Json -Depth 5 -Compress
     if ($args[1] -ceq "repos/$repository/commits/$head/pulls") { return "[[$json]]" }
-    if ($args[1] -ceq "repos/$repository/pulls/50") { return $json }
     throw "Unexpected GitHub request: $args"
 }
 
@@ -47,8 +46,6 @@ $environment = @{
     GITHUB_EVENT_NAME = 'push'
     GITHUB_REF = 'refs/heads/main'
     AUTHORIZED_COMMIT = $head
-    RELEASE_SOURCE = '.'
-    RELEASE_PR = '50'
     GITHUB_REPOSITORY = $repository
     GITHUB_SHA = $head
     GITHUB_OUTPUT = $workflowOutput
@@ -85,17 +82,14 @@ try {
     $pull.merged_at = $null
     Assert-Eligibility 'eligible=false'
     Assert-Rejected { Get-AuthorizedReleaseCommit ('b' * 40) } 'Merge SHA mismatch'
-    $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
-    Assert-Rejected { & $eligibility } 'Expected a merged Release PR'
-    $pull.merged_at = '2026-12-26T15:35:38Z'
-    Assert-Eligibility "eligible=true`ncommit=$head"
-    $env:RELEASE_PR = '50/commits'
-    Assert-Rejected { & $eligibility } 'Expected a Release PR number'
+    $env:GITHUB_EVENT_NAME = 'pull_request'
+    Assert-Rejected { & $eligibility } 'Unauthorized release event'
+    Assert-Rejected { Get-AuthorizedReleaseCommit $head } 'Unauthorized release event'
+    $env:GITHUB_EVENT_NAME = 'push'
     $env:GITHUB_REF = 'refs/heads/other'
-    Assert-Rejected { & $eligibility } 'Expected the workflow commit on main'
+    Assert-Rejected { & $eligibility } 'Unauthorized release event'
     Assert-Rejected { Get-AuthorizedReleaseCommit $head } 'Unauthorized release event'
     $env:GITHUB_REF = 'refs/heads/main'
-    $env:GITHUB_EVENT_NAME = 'push'
     [IO.File]::WriteAllText($workflowOutput, '')
     $candidate = Join-Path $PSScriptRoot 'production-candidate.ps1'
     $PSDefaultParameterValues = @{ '*:DevelopmentTransport' = $true }
