@@ -7,8 +7,9 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, PostMessageW, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEMOVE, WM_SIZE, WS_CAPTION,
+            GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, HTCLIENT, MA_NOACTIVATE,
+            PostMessageW, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+            WM_MOUSEMOVE, WM_SIZE, WS_CAPTION,
         },
     },
 };
@@ -81,6 +82,11 @@ pub(super) async fn click_to_dismiss(popup: &SmsWindow) {
     let foreground = unsafe {
         let foreground = GetForegroundWindow();
         assert_ne!(PostMessageW(hwnd, WM_MOUSEMOVE, 0, point), 0);
+        let hit = ((WM_LBUTTONDOWN as isize) << 16) | HTCLIENT as isize;
+        assert_eq!(
+            SendMessageW(hwnd, WM_MOUSEACTIVATE, hwnd as WPARAM, hit),
+            MA_NOACTIVATE as LRESULT
+        );
         assert_ne!(PostMessageW(hwnd, WM_LBUTTONDOWN, 1, point), 0);
         assert_ne!(PostMessageW(hwnd, WM_LBUTTONUP, 0, point), 0);
         foreground

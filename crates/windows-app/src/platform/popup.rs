@@ -22,12 +22,12 @@ use windows_sys::Win32::{
         HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, STYLESTRUCT,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE,
+            STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_DPICHANGED,
-            WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-            WS_OVERLAPPEDWINDOW, WS_POPUP,
+            WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WM_WINDOWPOSCHANGED,
+            WM_WINDOWPOSCHANGING, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
         },
     },
 };
@@ -159,6 +159,10 @@ unsafe extern "system" fn popup_window_proc(
     id: usize,
     _data: usize,
 ) -> LRESULT {
+    // Default mouse activation can paint a caption before the click reaches Slint.
+    if message == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as LRESULT;
+    }
     // SAFETY: Windows supplies writable STYLESTRUCT and WINDOWPOS pointers for these messages.
     unsafe {
         if message == WM_STYLECHANGING {
