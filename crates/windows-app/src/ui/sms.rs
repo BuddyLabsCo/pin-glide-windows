@@ -15,7 +15,7 @@ use receiver_core::{PopupClose, PopupUpdate};
 #[cfg(test)]
 use slint::winit_030::WinitWindowAccessor;
 
-use crate::{SmsWindow, platform, service::PopupSource};
+use crate::{SmsWindow, platform, platform::displays::DisplayId, service::PopupSource};
 
 mod delivery;
 pub(super) use delivery::close_invalid;
@@ -24,6 +24,7 @@ pub(crate) use delivery::receive;
 pub use delivery::show_sms;
 pub(crate) use delivery::{show_original, show_update};
 mod expiry;
+mod layout;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -75,7 +76,7 @@ struct Stack {
     displaying: BTreeMap<u64, Option<PopupUpdate>>,
     leaving: Vec<Popup>,
     animation: Timer,
-    area: Option<WorkArea>,
+    areas: BTreeMap<DisplayId, WorkArea>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,16 +86,11 @@ struct WorkArea {
 }
 
 impl WorkArea {
-    fn read(hwnd: HWND, window: &SmsWindow) -> io::Result<Self> {
-        #[cfg(test)]
-        if let Some(area) = tests::WORK_AREA.get() {
-            return Ok(area);
+    fn for_display(display: &platform::displays::Display) -> Self {
+        Self {
+            edges: display.work,
+            scale: display.scale,
         }
-        let bounds = platform::popup_work_area(hwnd)?;
-        Ok(Self {
-            edges: [bounds.left, bounds.top, bounds.right, bounds.bottom],
-            scale: window.window().scale_factor(),
-        })
     }
 
     fn margin(self) -> i32 {
@@ -102,6 +98,9 @@ impl WorkArea {
     }
 
     fn constrain(self, window: &SmsWindow) -> i32 {
+        let width = (self.edges[2] - self.edges[0]).max(1);
+        let margin = ((width - 1) / 2).min(self.margin());
+        window.set_available_width(((width - 2 * margin) as f32 / self.scale).floor().max(1.0));
         let height = (self.edges[3] - self.edges[1]).max(1);
         let one_line = (window.get_one_line_height() * self.scale).ceil() as i32;
         let margin = ((height - one_line) / 2).clamp(0, self.margin());
@@ -116,6 +115,7 @@ struct Popup {
     window: SmsWindow,
     source: Option<PopupSource>,
     hwnd: HWND,
+    display: DisplayId,
     expiry: Timer,
     motion: Option<Motion>,
     reveal: Option<Instant>,
@@ -192,128 +192,6 @@ impl Popup {
 }
 
 impl Stack {
-    fn layout(
-        &mut self,
-        incoming: Option<u64>,
-        motion: LayoutMotion,
-        started: Instant,
-    ) -> io::Result<()> {
-        let Some(anchor) = self.visible.first_key_value().map(|(_, popup)| popup) else {
-            self.area = None;
-            return Ok(());
-        };
-        let area = WorkArea::read(anchor.hwnd, &anchor.window)?;
-        self.layout_in(area, incoming, motion, started)?;
-        self.area = Some(area);
-        Ok(())
-    }
-
-    fn layout_in(
-        &mut self,
-        area: WorkArea,
-        incoming: Option<u64>,
-        motion: LayoutMotion,
-        started: Instant,
-    ) -> io::Result<()> {
-        let [_, top, right, work_bottom] = area.edges;
-        let margin = area.margin();
-        let gap = (8.0 * area.scale).round() as i32;
-        let mut bounds = Vec::with_capacity(self.visible.len());
-        let mut vertical_margin = margin;
-        for (&id, popup) in &self.visible {
-            // The newest popup determines the margins when only one can fit.
-            vertical_margin = area.constrain(&popup.window);
-            bounds.push((id, platform::window_bounds(popup.hwnd)?));
-        }
-        let mut available = work_bottom - top - 2 * vertical_margin + gap;
-        let fitting = bounds
-            .iter()
-            .rev()
-            .take(5)
-            .take_while(|(_, rect)| {
-                available -= rect.bottom - rect.top + gap;
-                available >= 0
-            })
-            .count()
-            .max(1);
-        let (evicted, retained) = bounds.split_at(bounds.len() - fitting);
-        let motion = if matches!(motion, LayoutMotion::Resize)
-            && self.area == Some(area)
-            && !evicted.is_empty()
-        {
-            LayoutMotion::Stack
-        } else {
-            motion
-        };
-        for &(id, _) in evicted {
-            self.remove(
-                id,
-                PopupClose::Evicted,
-                motion.exits() && Some(id) != incoming,
-                started,
-            );
-        }
-
-        let mut bottom = work_bottom - vertical_margin;
-        for &(id, bounds) in retained {
-            let popup = self.visible.get_mut(&id).unwrap();
-            let [width, height] = extent(bounds);
-            if popup.size != [width, height] {
-                platform::round_popup(popup.hwnd, width, height, area.scale)?;
-                popup.size = [width, height];
-            }
-            bottom -= height;
-            let to = Frame {
-                position: PhysicalPosition::new(right - margin - width, bottom),
-                alpha: 255,
-            };
-            bottom -= gap;
-            if matches!(motion, LayoutMotion::Resize)
-                && popup.motion.is_none()
-                && bounds.left == to.position.x
-                && bounds.top == to.position.y
-            {
-                continue;
-            }
-            if matches!(motion, LayoutMotion::Resize)
-                && self.area == Some(area)
-                && let Some(mut active) = popup.motion.take()
-            {
-                active.retarget(to);
-                if let Some(frame) = active.frame(started) {
-                    popup.draw(frame)?;
-                    popup.motion = Some(active);
-                    continue;
-                }
-            }
-            popup.motion = None;
-            if matches!(motion, LayoutMotion::Stack) && Some(id) == incoming {
-                popup.start_motion(Motion {
-                    from: Frame {
-                        position: PhysicalPosition::new(to.position.x + margin, to.position.y),
-                        alpha: 0,
-                    },
-                    to,
-                    started,
-                    duration: FADE_DURATION,
-                })?;
-            } else if matches!(motion, LayoutMotion::Stack) && bounds.top != to.position.y {
-                popup.start_motion(Motion {
-                    from: Frame {
-                        position: PhysicalPosition::new(to.position.x, bounds.top),
-                        alpha: 255,
-                    },
-                    to,
-                    started,
-                    duration: SLIDE_DURATION,
-                })?;
-            } else {
-                popup.draw(to)?;
-            }
-        }
-        Ok(())
-    }
-
     fn remove(&mut self, id: u64, reason: PopupClose, animate: bool, started: Instant) -> bool {
         let Some(mut popup) = self.visible.remove(&id) else {
             return false;
@@ -420,31 +298,7 @@ fn dismiss(id: u64, reason: PopupClose) {
     });
 }
 
-pub(super) fn refresh_layout(resized: bool) {
-    let animate = platform::animations_enabled();
-    STACK.with_borrow_mut(|stack| {
-        let area = stack
-            .visible
-            .first_key_value()
-            .and_then(|(_, anchor)| WorkArea::read(anchor.hwnd, &anchor.window).ok());
-        let size_changed = resized
-            && stack.visible.values().any(|popup| {
-                platform::window_bounds(popup.hwnd).is_ok_and(|bounds| extent(bounds) != popup.size)
-            });
-        for popup in stack.visible.values() {
-            popup.window.set_motion_enabled(animate);
-        }
-        if let Some(area) = area
-            && (size_changed || stack.area != Some(area))
-        {
-            let motion = LayoutMotion::for_resize(animate);
-            if stack.layout_in(area, None, motion, now()).is_ok() {
-                stack.area = Some(area);
-            }
-        }
-        stack.schedule_frame(animate);
-    });
-}
+pub(super) use layout::refresh_layout;
 
 pub(super) fn update_language(chinese: bool) {
     STACK.with_borrow(|stack| {

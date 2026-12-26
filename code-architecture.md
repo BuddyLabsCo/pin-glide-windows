@@ -191,6 +191,12 @@ within 500 lines.
 - Slint renders state and emits actions. Rust owns popup copy and shortcut
   copy decisions. Send worker results through the Slint event loop. Keep
   clipboard writes and system events in `platform/`.
+  Settings identifies the active Windows work areas through one ordered
+  display list. Number the primary display first, followed by extended areas
+  from left to right and top to bottom. Each incoming SMS resolves the saved
+  number against that list and falls back to the primary. Visible popups
+  retain their display unless it disappears, then reflow onto the primary.
+  Stack popups within each work area with a global limit of five.
   Apply the confirmed Windows session state before starting reception. Keep the
   tray's retry timer active while the session state is unknown. Publish
   later session transitions under the same Core lock used to classify arrivals.
@@ -236,6 +242,9 @@ within 500 lines.
   Version 3 adds the optional global copy shortcut. The tray window owns its
   Windows registration. Keep the previous registration until the candidate
   registers and the settings file commits.
+  Store the optional popup display number in version 3 and default to 1
+  when absent. Keep an unavailable number saved so a later arrival can use
+  it when the layout contains that number again.
 - Store Receiver-wide AI permission and model-source selection in version 1
   of `Pin Glide/core-settings.json`. Default to off and Built-in. Core loads
   the file at startup and serializes atomic replacements with shutdown.

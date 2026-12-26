@@ -81,6 +81,7 @@ export component SmsWindow inherits Window {
     in property <string> sms;
     in property <string> sender-name;
     in property <length> available-height: 240px;
+    in property <length> available-width: 380px;
     in property <bool> extracting;
     in property <bool> motion-enabled;
     in property <float> status-opacity;
@@ -97,7 +98,7 @@ export component SmsWindow inherits Window {
 
     title: root.chinese ? "鹊信 · 新短信" : "Pin Glide · New SMS";
     no-frame: true;
-    width: 380px;
+    width: min(380px, root.available-width);
     height: min(240px, root.available-height, root.body-top + original-text.height + root.footer-height);
     background: transparent;
     default-font-family: "Microsoft YaHei UI";

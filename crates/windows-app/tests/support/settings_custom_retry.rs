@@ -109,7 +109,7 @@ fn failed_show_keeps_the_pending_write_error_visible_until_edit_succeeds() {
     capture_client(
         settings,
         420,
-        392,
+        460,
         "settings-ai-custom-show-and-save-failed",
     );
     drop(locked);
@@ -228,7 +228,7 @@ fn open_fixture(
     fs::write(&path, initial.to_string()).unwrap();
     let child = AppProcess(fixture.command().spawn().unwrap());
     let (_, settings) = open_settings(&child);
-    click(settings, 210, 330);
+    click(settings, 210, 410);
     assert_label(settings, SWITCH);
     (child, settings, path)
 }

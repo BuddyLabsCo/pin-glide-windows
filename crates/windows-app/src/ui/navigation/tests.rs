@@ -52,7 +52,7 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
         wait_until_settled(&window, || {
             let bounds = window_bounds(hwnd).unwrap();
             assert_eq!((bounds.left, bounds.top), origin);
-            if (393..576).contains(&client_size(&window).1) {
+            if (461..576).contains(&client_size(&window).1) {
                 let frame = window.window().take_snapshot().unwrap();
                 assert!(
                     frame
@@ -69,7 +69,7 @@ fn visible_navigation_resizes_through_intermediate_native_frames() {
             sampled_shrink,
             "the native window must resize across multiple frames"
         );
-        assert_eq!(client_size(&window), (420, 392));
+        assert_eq!(client_size(&window), (420, 460));
         assert!(
             heading_ink(&window, 65, 150),
             "Settings must draw its title"
@@ -115,7 +115,7 @@ async fn check_corner(window: &ReceiverWindow, hwnd: HWND, work: RECT) -> ((i32,
         let bounds = window_bounds(hwnd).unwrap();
         assert!((bounds.right - work.right).abs() <= 1);
         assert!((bounds.bottom - work.bottom).abs() <= 1);
-        if (393..560).contains(&client_size(window).1) {
+        if (461..560).contains(&client_size(window).1) {
             moving.push((bounds.left, bounds.top));
         }
     })
@@ -138,7 +138,7 @@ async fn check_return(window: &ReceiverWindow, hwnd: HWND, grown: RECT) {
     wait_until_settled(window, || {}).await;
     let returned = window_bounds(hwnd).unwrap();
     assert_eq!((returned.left, returned.top), (grown.left, grown.top));
-    assert_eq!(client_size(window), (420, 392));
+    assert_eq!(client_size(window), (420, 460));
 }
 
 async fn check_ai_departure(window: &ReceiverWindow) {
@@ -179,7 +179,7 @@ async fn check_disable_motion(window: &ReceiverWindow, hwnd: HWND, origin: (i32,
     show_page(window, ReceiverPage::Pairing).unwrap();
     sample_half_fade(window);
     check_outgoing_ai(window);
-    assert_eq!(client_size(window), (420, 392));
+    assert_eq!(client_size(window), (420, 460));
     resize::disable_motion(window, hwnd);
     let resized = window_bounds(hwnd).unwrap();
     assert_eq!((resized.left, resized.top), origin);

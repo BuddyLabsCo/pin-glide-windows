@@ -70,7 +70,7 @@ fn sms_stack_matches_the_reference_timeline() {
         let samples = samples();
         platform::set_animation_preference_override(Some(false));
         let probe = show(&samples[0]).await;
-        let area = STACK.with_borrow(|stack| stack.area.unwrap());
+        let area = STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
         native::check_reveal(&probe).await;
         probe.invoke_dismiss();
         check_native_work_area_notification(&samples[0], handle).await;
@@ -127,7 +127,7 @@ async fn check_middle(samples: &[Sample]) {
     let bottom_before = bounds(&bottom);
     let middle_before = bounds(&middle);
     let top_before = bounds(&top);
-    let area = STACK.with_borrow(|stack| stack.area.unwrap());
+    let area = STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
     let gap = (8.0 * area.scale).round() as i32;
     let distance = middle_before.bottom - middle_before.top + gap;
     native::click_to_dismiss(&middle).await;

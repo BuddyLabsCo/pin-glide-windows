@@ -38,7 +38,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     assert_label(settings, LABEL);
     let handle = settings as usize;
     let edit = |value| {
-        click(settings, 330, 290);
+        click(settings, 330, 350);
         edit_value(handle, LABEL, Some(value));
         super::wait_for(
             || edit_value(handle, LABEL, None) == value,
@@ -46,8 +46,8 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         );
     };
     assert_eq!(edit_value(handle, LABEL, None), "30");
-    click(settings, 80, 290);
-    capture_client(settings, 420, 392, "settings-duration-focused");
+    click(settings, 80, 350);
+    capture_client(settings, 420, 460, "settings-duration-focused");
     key(settings, VK_END);
     key(settings, b'1'.into());
     super::wait_for(
@@ -56,7 +56,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     );
     edit_value(handle, LABEL, Some("30"));
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-duration-default");
+    capture_client(settings, 420, 460, "settings-duration-default");
 
     let previous = fs::read(&path).unwrap();
     for (draft, state) in [
@@ -73,7 +73,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         assert_eq!(edit_value(handle, LABEL, None), draft);
         assert_eq!(fs::read(&path).unwrap(), previous);
         click(settings, 210, 35);
-        capture_client(settings, 420, 392, state);
+        capture_client(settings, 420, 460, state);
         edit("30");
         click(settings, 210, 35);
         super::wait_for(
@@ -83,7 +83,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     }
     edit("40");
     assert_eq!(fs::read(&path).unwrap(), previous);
-    click(settings, 220, 270);
+    click(settings, 220, 330);
     assert_duration(&path, 40);
 
     edit(" 45 ");
@@ -101,7 +101,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
         "switch must turn startup on",
     );
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-duration-saved");
+    capture_client(settings, 420, 460, "settings-duration-saved");
 
     let locked = OpenOptions::new()
         .read(true)
@@ -113,7 +113,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     assert_label(settings, "无法保存弹窗显示时长，请重试。");
     assert_eq!(edit_value(handle, LABEL, None), "45");
     assert_eq!(read_settings(&path)["popup_duration_seconds"], 45);
-    capture_client(settings, 420, 392, "settings-duration-save-failed");
+    capture_client(settings, 420, 460, "settings-duration-save-failed");
     drop(locked);
     edit("4294967296");
     click(settings, 35, 36);
@@ -124,7 +124,7 @@ fn popup_duration_saves_on_blur_and_preserves_the_saved_value_on_errors() {
     assert_duration(&path, 4294967296);
     click(main, 360, 40);
     super::wait_for(
-        || visible(settings) && window_size::client_size(settings, 420, 392).is_some(),
+        || visible(settings) && window_size::client_size(settings, 420, 460).is_some(),
         "Main must reopen Settings",
     );
     edit("90");
@@ -147,7 +147,7 @@ fn open_settings(child: &AppProcess) -> (HWND, HWND) {
     });
     click(main, 360, 40);
     let settings = wait_for_window(child.0.id(), |window| {
-        visible(window) && window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 460).is_some()
     });
     (main, settings)
 }

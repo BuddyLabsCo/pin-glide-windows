@@ -19,6 +19,7 @@ pub(super) fn connect(window: &ReceiverWindow) {
     window.on_open_ai(move || {
         if let Some(window) = weak.upgrade() {
             super::shortcut::cancel(&window);
+            super::display::close(&window);
             window.invoke_focus_page();
             window.invoke_leave_ai();
             window.set_ai_page(true);

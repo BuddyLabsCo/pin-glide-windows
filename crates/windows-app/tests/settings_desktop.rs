@@ -86,7 +86,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     let moved = keyboard::drag_caption(main);
     click(main, 360, 40);
     let settings = wait_for_window(process, |window| {
-        visible(window) && window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 460).is_some()
     });
     assert_eq!(settings, main);
     assert_eq!(main_capture::window_origin(settings), moved);
@@ -99,16 +99,16 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
             "Interface language"
         },
     );
-    capture_client(settings, 420, 392, "settings-default");
+    capture_client(settings, 420, 460, "settings-default");
 
     click(settings, 350, 90);
-    capture_client(settings, 420, 392, "settings-language-open");
+    capture_client(settings, 420, 460, "settings-language-open");
     key(settings, VK_DOWN);
     key(settings, VK_RETURN);
     assert_language(&settings_path, "chinese");
     assert_label(settings, "开机启动");
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-language-zh");
+    capture_client(settings, 420, 460, "settings-language-zh");
 
     click(settings, 350, 90);
     key(settings, VK_DOWN);
@@ -116,7 +116,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     assert_language(&settings_path, "english");
     assert_label(settings, "Launch at login");
     click(settings, 210, 35);
-    capture_client(settings, 420, 392, "settings-language-en");
+    capture_client(settings, 420, 460, "settings-language-en");
     click(settings, 35, 36);
     let returned = wait_for_window(process, |window| {
         visible(window) && window_size::client_size(window, 400, 576).is_some()
@@ -128,7 +128,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
 
     click(main, 360, 40);
     wait_for(
-        || visible(settings) && window_size::client_size(settings, 420, 392).is_some(),
+        || visible(settings) && window_size::client_size(settings, 420, 460).is_some(),
         "Main must reopen Settings",
     );
     click(settings, 350, 90);
@@ -147,7 +147,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         || fixture.startup().is_none() && read_settings(&settings_path)["launch_at_login"] == false,
         "turning off must remove the Run entry and persist the setting",
     );
-    capture_client(settings, 420, 392, "settings-startup-off");
+    capture_client(settings, 420, 460, "settings-startup-off");
     let locked = OpenOptions::new()
         .read(true)
         .share_mode(1)
@@ -156,7 +156,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
     main_capture::toggle(handle, switch);
     assert_label(settings, "无法启用开机启动，可再次打开开关重试。");
     assert!(fixture.startup().is_none());
-    capture_client(settings, 420, 392, "settings-startup-failed");
+    capture_client(settings, 420, 460, "settings-startup-failed");
     drop(locked);
     first_switch_frame(settings, true, "settings-startup-retry-frame", || {
         main_capture::toggle(handle, switch);
@@ -165,7 +165,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         || fixture.startup().is_some() && read_settings(&settings_path)["launch_at_login"] == true,
         "retry must enable Windows startup and persist the new setting",
     );
-    capture_client(settings, 420, 392, "settings-startup-retried");
+    capture_client(settings, 420, 460, "settings-startup-retried");
 
     seed_registration(&registration, true);
     click(settings, 35, 36);
@@ -192,7 +192,7 @@ fn main_and_tray_settings_show_saved_language_and_actual_startup() {
         key(menu, code);
     }
     wait_for(
-        || visible(settings) && window_size::client_size(settings, 420, 392).is_some(),
+        || visible(settings) && window_size::client_size(settings, 420, 460).is_some(),
         "paired tray action must show Settings",
     );
     assert_eq!(main_capture::window_origin(settings), moved);
@@ -236,7 +236,7 @@ fn assert_off_transition(reduced: bool) {
     });
     click(main, 360, 40);
     let settings = wait_for_window(process, |window| {
-        visible(window) && window_size::client_size(window, 420, 392).is_some()
+        visible(window) && window_size::client_size(window, 420, 460).is_some()
     });
     assert_label(settings, "开机启动");
     click(settings, 210, 35);

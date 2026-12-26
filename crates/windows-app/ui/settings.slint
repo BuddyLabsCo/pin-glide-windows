@@ -14,6 +14,9 @@ export component SettingsPage inherits Rectangle {
     in property <string> shortcut-error;
     in property <bool> capturing-shortcut;
     in property <PopupDurationError> popup-duration-error;
+    in property <int> popup-display: 1;
+    in property <int> popup-display-count: 1;
+    in property <bool> popup-display-save-failed;
     in-out property <string> popup-duration;
     in-out property <int> language-index;
     in-out property <bool> startup;
@@ -23,6 +26,9 @@ export component SettingsPage inherits Rectangle {
     callback change-shortcut();
     callback clear-shortcut();
     callback apply-popup-duration(string);
+    callback begin-popup-display();
+    callback end-popup-display();
+    callback choose-popup-display(int);
     in-out property <bool> ai-page;
     in property <bool> presented-ai-page: ai-page;
     in-out property <bool> ai-enabled;
@@ -159,6 +165,9 @@ export component SettingsPage inherits Rectangle {
                 shortcut-error: root.shortcut-error;
                 capturing-shortcut: root.capturing-shortcut;
                 duration-error-label: root.duration-error-label;
+                popup-display: root.popup-display;
+                popup-display-count: root.popup-display-count;
+                popup-display-save-failed: root.popup-display-save-failed;
                 ai-label: root.ai-label;
                 ai-status: root.ai-status;
                 popup-duration <=> root.popup-duration;
@@ -169,6 +178,9 @@ export component SettingsPage inherits Rectangle {
                 change-shortcut => { root.change-shortcut(); }
                 clear-shortcut => { root.clear-shortcut(); }
                 apply-popup-duration(value) => { root.apply-popup-duration(value); }
+                begin-popup-display => { root.begin-popup-display(); }
+                end-popup-display => { root.end-popup-display(); }
+                choose-popup-display(number) => { root.choose-popup-display(number); }
                 open-ai => { root.open-ai(); }
                 focus-page => { root.focus-page(); }
             }

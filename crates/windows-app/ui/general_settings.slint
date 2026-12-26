@@ -1,5 +1,6 @@
 import { Button, ComboBox, Switch } from "std-widgets.slint";
 import { SingleLineInput, SingleLineViewport } from "single_line_input.slint";
+import { PopupDisplay } from "popup_display.slint";
 
 component SettingCard inherits Rectangle {
     in property <string> label;
@@ -16,7 +17,7 @@ component SettingCard inherits Rectangle {
     private property <length> header-height: 52px;
     private property <length> title-inset: max(0px, (root.header-height - caption.preferred-height) / 2);
     private property <length> detail-gap: root.title-inset / 2;
-    private property <length> header-trim: root.detail == "" ? 0px : 8.5px;
+    private property <length> header-trim: root.detail == "" ? 0px : 6.5px;
 
     content := VerticalLayout {
         padding-left: 14px;
@@ -66,8 +67,8 @@ component SettingCard inherits Rectangle {
         }
 
         if root.detail != "" || root.error != "": VerticalLayout {
-            padding-top: root.detail == "" ? 6px : 0px;
-            padding-bottom: root.detail == "" ? 6px : root.title-inset;
+            padding-top: root.detail == "" ? 6px : 3px;
+            padding-bottom: root.detail == "" ? 6px : max(0px, root.title-inset - 9.5px);
             spacing: root.detail-gap;
 
             if root.detail != "": Text {
@@ -98,6 +99,9 @@ export component GeneralSettings inherits VerticalLayout {
     in property <string> shortcut-error;
     in property <bool> capturing-shortcut;
     in property <string> duration-error-label;
+    in property <int> popup-display;
+    in property <int> popup-display-count;
+    in property <bool> popup-display-save-failed;
     in property <string> ai-label;
     in property <string> ai-status;
     in-out property <string> popup-duration;
@@ -108,6 +112,9 @@ export component GeneralSettings inherits VerticalLayout {
     callback change-shortcut();
     callback clear-shortcut();
     callback apply-popup-duration(string);
+    callback begin-popup-display();
+    callback end-popup-display();
+    callback choose-popup-display(int);
     callback open-ai();
     callback focus-page();
     alignment: start;
@@ -163,6 +170,24 @@ export component GeneralSettings inherits VerticalLayout {
             accessible-label: root.chinese ? "清除复制验证码快捷键" : "Clear copy code shortcut";
             enabled: root.can-clear-shortcut;
             clicked => { root.clear-shortcut(); }
+        }
+    }
+
+    SettingCard {
+        label: root.chinese ? "弹窗显示屏幕" : "Popup display";
+        error: !root.popup-display-save-failed ? "" : root.chinese
+            ? "无法保存弹窗显示屏幕，请重试。" : "Could not save the popup display. Try again.";
+
+        PopupDisplay {
+            width: 156px;
+            height: 32px;
+            label: parent.label;
+            chinese: root.chinese;
+            saved: root.popup-display;
+            count: root.popup-display-count;
+            begin => { root.begin-popup-display(); }
+            end => { root.end-popup-display(); }
+            choose(number) => { root.choose-popup-display(number); }
         }
     }
 

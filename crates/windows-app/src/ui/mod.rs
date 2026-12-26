@@ -224,6 +224,21 @@ pub(crate) fn resize_sms_popups() {
     sms::refresh_layout(true);
 }
 
+pub(crate) fn display_environment_changed(display_changed: bool) {
+    HOST.with_borrow(|host| {
+        if let Some(window) = host
+            .as_ref()
+            .filter(|window| window.get_page() == ReceiverPage::Settings)
+        {
+            settings::display::refresh(window, display_changed);
+        }
+    });
+    update_motion();
+    if !display_changed {
+        refresh_preferences();
+    }
+}
+
 fn show() -> Result<(), PlatformError> {
     let devices_visible = HOST.with_borrow(|host| {
         host.as_ref()

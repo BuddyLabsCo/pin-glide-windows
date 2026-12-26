@@ -26,7 +26,7 @@ pub(super) async fn check(samples: &[Sample], animate: bool) {
     let top = TimedPopup::open(&samples[1]).await;
     advance(220);
     let before = bounds(&bottom.window);
-    let area = STACK.with_borrow(|stack| stack.area.unwrap());
+    let area = STACK.with_borrow(|stack| *stack.areas.values().next().unwrap());
 
     bottom.assert_expiry(2).await;
     if animate {
