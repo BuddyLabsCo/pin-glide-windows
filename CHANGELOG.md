@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Publish Windows releases from main when an auto-release PR merges (#135)
+
 ## 0.1.0
 
 - Prevent native title bar flashes when clicking SMS popups (#134)
