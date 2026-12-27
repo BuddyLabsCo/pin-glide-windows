@@ -1,0 +1,4751 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-theme="light" data-material="glass">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pin Glide macOS UI Reference — Approved (#153)</title>
+  <style>:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Brand & semantic tokens (Light) */
+  --brand: #006b60;
+  --brand-hover: #00584f;
+  --brand-press: #004941;
+  --brand-soft: rgba(0, 107, 96, 0.11);
+  --brand-soft-border: rgba(0, 107, 96, 0.22);
+  --brand-text: #006b60;
+  --accent-blue: #007aff;
+  --danger: #c62828;
+  --danger-bg: #c62828;
+  --danger-soft: rgba(198, 40, 40, 0.10);
+  --warning: #9a5b13;
+  --warning-soft: rgba(180, 105, 14, 0.13);
+  --ready: #15803d;
+  --ready-dot: #22c55e;
+
+  /* Studio chrome */
+  --studio-bg: #eef2f1;
+  --studio-bar: rgba(255, 255, 255, 0.9);
+  --studio-border: rgba(15, 35, 30, 0.11);
+  --studio-text: #1c2b28;
+  --studio-muted: #586c67;
+
+  /* macOS surfaces (Light, Vibrancy default) */
+  --wall-bg:
+    radial-gradient(ellipse 72% 65% at 18% 22%, #b8e8dc 0%, transparent 62%),
+    radial-gradient(ellipse 68% 62% at 84% 18%, #b9daf7 0%, transparent 58%),
+    radial-gradient(ellipse 80% 70% at 62% 86%, #d9efe6 0%, transparent 60%),
+    radial-gradient(ellipse 65% 55% at 15% 88%, #cbe3f4 0%, transparent 56%),
+    linear-gradient(135deg, #cde7e5 0%, #dceef5 48%, #d7ebe2 100%);
+  --menubar-bg: rgba(246, 250, 249, 0.68);
+  --menubar-text: #152220;
+  --menubar-border: rgba(0, 0, 0, 0.08);
+  --menu-bg: rgba(247, 250, 249, 0.88);
+  --menu-border: rgba(0, 0, 0, 0.12);
+  --menu-hover: #006b60;
+  --menu-hover-text: #ffffff;
+  --menu-sep: rgba(0, 0, 0, 0.09);
+
+  --win-bg: rgba(247, 250, 249, 0.92);
+  --win-header-bg: rgba(245, 249, 248, 0.72);
+  --win-card-bg: rgba(255, 255, 255, 0.86);
+  --win-card-border: rgba(16, 48, 40, 0.09);
+  --win-border: rgba(16, 48, 40, 0.16);
+  --win-shadow: 0 22px 54px rgba(10, 32, 26, 0.20), 0 2px 8px rgba(10, 32, 26, 0.08);
+  --win-inactive-shadow: 0 12px 30px rgba(10, 32, 26, 0.12), 0 1px 4px rgba(10, 32, 26, 0.06);
+  --text-primary: #172724;
+  --text-secondary: #536762;
+  --text-tertiary: #7b8e89;
+  --sep: rgba(16, 48, 40, 0.09);
+  --input-bg: #ffffff;
+  --input-border: rgba(16, 48, 40, 0.18);
+  --btn-sec-bg: rgba(255, 255, 255, 0.9);
+  --btn-sec-hover: rgba(236, 245, 242, 0.95);
+  --btn-sec-border: rgba(16, 48, 40, 0.14);
+
+  --popup-bg: rgba(251, 253, 252, 0.86);
+  --popup-border: rgba(255, 255, 255, 0.72);
+  --popup-outer-border: rgba(16, 48, 40, 0.12);
+  --popup-shadow: 0 14px 36px rgba(8, 30, 24, 0.18), 0 2px 6px rgba(8, 30, 24, 0.08);
+  --popup-close-bg: rgba(244, 247, 246, 0.94);
+  --popup-close-color: #465b55;
+  --popup-otp-bg: rgba(0, 107, 96, 0.075);
+
+  --dock-bg: rgba(244, 249, 248, 0.56);
+  --dock-border: rgba(255, 255, 255, 0.65);
+
+  --glass-blur: blur(22px) saturate(165%);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(0, 0, 0, 0.04);
+  --glass-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.05) 45%, rgba(255, 255, 255, 0.16) 100%);
+}
+
+[data-theme="dark"] {
+  --brand: #138a7c;
+  --brand-hover: #17a090;
+  --brand-press: #0e7266;
+  --brand-soft: rgba(45, 212, 191, 0.15);
+  --brand-soft-border: rgba(45, 212, 191, 0.28);
+  --brand-text: #45dbc9;
+  --accent-blue: #3898ff;
+  --danger: #ff6961;
+  --danger-bg: #d9382e;
+  --danger-soft: rgba(255, 105, 97, 0.16);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --ready: #4ade80;
+  --ready-dot: #4ade80;
+
+  --studio-bg: #101716;
+  --studio-bar: rgba(24, 33, 31, 0.92);
+  --studio-border: rgba(255, 255, 255, 0.10);
+  --studio-text: #e6f1ee;
+  --studio-muted: #93aca6;
+
+  --wall-bg:
+    radial-gradient(ellipse 70% 62% at 20% 24%, #0f4c48 0%, transparent 60%),
+    radial-gradient(ellipse 68% 58% at 82% 20%, #16355e 0%, transparent 58%),
+    radial-gradient(ellipse 75% 68% at 58% 84%, #103b3a 0%, transparent 62%),
+    radial-gradient(ellipse 60% 54% at 12% 85%, #192948 0%, transparent 55%),
+    linear-gradient(140deg, #0b181b 0%, #101d2b 52%, #0a1b1b 100%);
+  --menubar-bg: rgba(20, 28, 27, 0.62);
+  --menubar-text: #f0f6f5;
+  --menubar-border: rgba(255, 255, 255, 0.10);
+  --menu-bg: rgba(31, 40, 39, 0.90);
+  --menu-border: rgba(255, 255, 255, 0.15);
+  --menu-hover: #138a7c;
+  --menu-hover-text: #ffffff;
+  --menu-sep: rgba(255, 255, 255, 0.11);
+
+  --win-bg: rgba(30, 38, 37, 0.88);
+  --win-header-bg: rgba(35, 44, 43, 0.74);
+  --win-card-bg: rgba(44, 55, 53, 0.76);
+  --win-card-border: rgba(255, 255, 255, 0.10);
+  --win-border: rgba(255, 255, 255, 0.16);
+  --win-shadow: 0 28px 66px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.35);
+  --win-inactive-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  --text-primary: #eef6f4;
+  --text-secondary: #a2b8b3;
+  --text-tertiary: #758c86;
+  --sep: rgba(255, 255, 255, 0.10);
+  --input-bg: rgba(20, 27, 26, 0.84);
+  --input-border: rgba(255, 255, 255, 0.16);
+  --btn-sec-bg: rgba(58, 72, 69, 0.78);
+  --btn-sec-hover: rgba(70, 88, 84, 0.88);
+  --btn-sec-border: rgba(255, 255, 255, 0.14);
+
+  --popup-bg: rgba(34, 44, 43, 0.84);
+  --popup-border: rgba(255, 255, 255, 0.19);
+  --popup-outer-border: rgba(0, 0, 0, 0.45);
+  --popup-shadow: 0 18px 42px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --popup-close-bg: rgba(48, 59, 57, 0.95);
+  --popup-close-color: #cfe0dc;
+  --popup-otp-bg: rgba(45, 212, 191, 0.12);
+
+  --dock-bg: rgba(28, 38, 37, 0.52);
+  --dock-border: rgba(255, 255, 255, 0.20);
+
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  --glass-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, 0.06) 100%);
+}
+
+/* Material Generation Toggle: macOS 26 Liquid Glass vs macOS 14-15 Vibrancy */
+[data-material="glass"] {
+  --glass-blur: blur(32px) saturate(215%);
+}
+[data-material="glass"] .mac-window {
+  background: color-mix(in srgb, var(--win-bg) 76%, transparent);
+  border-color: color-mix(in srgb, var(--popup-border) 75%, var(--win-border));
+  box-shadow: var(--win-shadow), inset 0 1.5px 0 rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(0, 0, 0, 0.05);
+}
+[data-theme="dark"][data-material="glass"] .mac-window {
+  box-shadow: var(--win-shadow), inset 0 1.5px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+[data-material="glass"] .sms-card {
+  background: color-mix(in srgb, var(--popup-bg) 68%, transparent);
+  border-color: color-mix(in srgb, var(--popup-border) 82%, var(--popup-outer-border));
+  backdrop-filter: blur(36px) saturate(230%);
+  -webkit-backdrop-filter: blur(36px) saturate(230%);
+  box-shadow: var(--popup-shadow), inset 0 1.5px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(0, 0, 0, 0.06);
+}
+[data-theme="dark"][data-material="glass"] .sms-card {
+  box-shadow: var(--popup-shadow), inset 0 1.5px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(0, 0, 0, 0.38);
+}
+[data-material="glass"] .sms-card::before {
+  opacity: 1;
+}
+[data-material="vibrancy"] .sms-card {
+  background: var(--win-bg);
+  border-color: var(--win-border);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+}
+[data-material="vibrancy"] .sms-card::before {
+  opacity: 0;
+}
+[data-material="vibrancy"] .mac-window {
+  background: color-mix(in srgb, var(--win-bg) 96%, transparent);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+}
+
+/* Reduced Motion */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  color: var(--studio-text);
+  background: var(--studio-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.studio-shell {
+  max-width: 1460px;
+  margin: 0 auto;
+  padding: 10px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Top Prototype Studio Control Bar */
+.studio-controls {
+  background: var(--studio-bar);
+  border: 1px solid var(--studio-border);
+  border-radius: 13px;
+  padding: 7px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.studio-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  justify-content: space-between;
+}
+.studio-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.studio-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--studio-muted);
+  margin-right: 2px;
+}
+.studio-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand-text);
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-soft-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.pill-btn, .seg-btn {
+  appearance: none;
+  border: 1px solid var(--studio-border);
+  background: transparent;
+  color: var(--studio-text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  white-space: nowrap;
+}
+.pill-btn:hover, .seg-btn:hover {
+  background: var(--brand-soft);
+  border-color: var(--brand-soft-border);
+}
+.pill-btn.active, .seg-btn.active {
+  background: var(--brand);
+  color: #fff;
+  border-color: transparent;
+}
+.seg-group {
+  display: inline-flex;
+  background: rgba(128, 150, 145, 0.13);
+  padding: 2px;
+  border-radius: 9px;
+  gap: 2px;
+}
+.seg-group .seg-btn {
+  border: none;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+.studio-select {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--studio-text);
+  background: var(--input-bg);
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+/* Sub-scenario strip (for Pairing stages, Main states, SMS triggers) */
+.scenario-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--studio-border);
+}
+.scenario-strip .pill-btn {
+  font-size: 11.5px;
+  padding: 3px 8px;
+}
+.scenario-strip .pill-btn.warn {
+  border-color: rgba(198, 40, 40, 0.25);
+}
+
+/* Authentic macOS Desktop Stage */
+.desktop-stage {
+  position: relative;
+  width: 100%;
+  height: 626px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--wall-bg);
+  border: 1px solid var(--studio-border);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.14);
+  user-select: none;
+}
+
+/* Subtle macOS Wallpaper organic waves */
+.desktop-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 28% 58%, rgba(255, 255, 255, 0.22) 0%, transparent 45%),
+    radial-gradient(circle at 76% 42%, rgba(0, 145, 130, 0.14) 0%, transparent 48%);
+  pointer-events: none;
+}
+[data-theme="dark"] .desktop-stage::before {
+  background:
+    radial-gradient(circle at 26% 60%, rgba(28, 175, 158, 0.16) 0%, transparent 46%),
+    radial-gradient(circle at 78% 36%, rgba(56, 130, 246, 0.15) 0%, transparent 48%);
+}
+
+/* Top macOS Menu Bar */
+.mac-menubar {
+  position: relative;
+  z-index: 60;
+  height: 28px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--menubar-bg);
+  border-bottom: 1px solid var(--menubar-border);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  color: var(--menubar-text);
+  font-size: 13px;
+}
+.menubar-left, .menubar-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+}
+.menubar-item {
+  position: relative;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--menubar-text);
+  border: none;
+  background: transparent;
+  font-family: var(--font-sans);
+}
+.menubar-item.app-name {
+  font-weight: 700;
+}
+.menubar-item:hover, .menubar-item.open {
+  background: rgba(128, 145, 140, 0.22);
+}
+.status-item-btn {
+  position: relative;
+  padding: 0 8px;
+}
+
+/* Native macOS NSMenu dropdown */
+.ns-menu {
+  position: absolute;
+  top: 30px;
+  min-width: 228px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22), var(--glass-specular);
+  backdrop-filter: blur(28px) saturate(200%);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  z-index: 95;
+  display: none;
+  flex-direction: column;
+  gap: 1px;
+}
+.ns-menu.open { display: flex; }
+.ns-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--text-primary);
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  width: 100%;
+}
+.ns-menu-item:hover:not(:disabled):not(.status-row) {
+  background: var(--menu-hover);
+  color: var(--menu-hover-text);
+}
+.ns-menu-item:hover:not(:disabled):not(.status-row) .menu-shortcut {
+  color: rgba(255, 255, 255, 0.82);
+}
+.ns-menu-item:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+  opacity: 0.65;
+}
+.ns-menu-item.status-row {
+  cursor: default;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 5px 10px;
+  justify-content: flex-start;
+  gap: 7px;
+}
+.ns-menu-sep {
+  height: 1px;
+  background: var(--menu-sep);
+  margin: 4px 8px;
+}
+.menu-shortcut {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+}
+
+/* Menu Bar Tooltip */
+.menubar-tooltip {
+  position: absolute;
+  top: 34px;
+  right: 98px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  z-index: 88;
+  white-space: nowrap;
+}
+.menubar-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Desktop Workspace Area */
+.desktop-workarea {
+  position: relative;
+  height: calc(100% - 28px);
+  width: 100%;
+  padding: 14px 20px 76px;
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+/* Windows Layer */
+.windows-layer {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  flex-wrap: nowrap;
+  z-index: 20;
+  max-width: 100%;
+}
+
+/* Standard macOS Window Chrome */
+.mac-window {
+  position: relative;
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  border-radius: 14px;
+  box-shadow: var(--win-shadow);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1), height 260ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 220ms ease, box-shadow 180ms ease, opacity 160ms ease, transform 180ms ease;
+}
+.mac-window.hidden-window {
+  display: none;
+}
+.mac-window.inactive {
+  box-shadow: var(--win-inactive-shadow);
+}
+.mac-titlebar {
+  height: 44px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--win-header-bg);
+  border-bottom: 1px solid var(--sep);
+  flex-shrink: 0;
+}
+.traffic-lights {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tl-btn {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 0.5px solid rgba(0, 0, 0, 0.16);
+  padding: 0;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 8px;
+  line-height: 1;
+  color: transparent;
+  transition: color 100ms ease, filter 100ms ease;
+}
+.traffic-lights:hover .tl-btn:not(.disabled) { color: rgba(0, 0, 0, 0.58); }
+.tl-close { background: #ff5f57; }
+.tl-min { background: #febc2e; }
+.tl-zoom.disabled {
+  background: rgba(128, 140, 138, 0.28);
+  border-color: rgba(128, 140, 138, 0.2);
+  cursor: default;
+}
+.mac-window.inactive .tl-btn {
+  background: rgba(128, 140, 138, 0.28);
+  border-color: rgba(128, 140, 138, 0.2);
+}
+
+.titlebar-center {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.titlebar-brand img {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+/* Readiness Pill */
+.readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: 185px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.readiness-pill.ready {
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--ready);
+}
+.readiness-pill.not-ready {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.status-dot.ready { background: var(--ready-dot); }
+.status-dot.not-ready { background: #f59e0b; }
+
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+.icon-btn:hover {
+  background: rgba(128, 148, 144, 0.16);
+  color: var(--text-primary);
+}
+.icon-btn.active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+
+/* Main Window Dimensions (Approved Variant A) */
+#main-window {
+  width: 396px;
+  height: 504px;
+}
+#main-window.welcome-size { width: 428px; height: 504px; }
+
+.window-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 18px 20px;
+}
+
+/* Buttons */
+.btn {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--btn-sec-border);
+  background: var(--btn-sec-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 120ms ease, transform 80ms ease, border-color 120ms ease;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) { background: var(--btn-sec-hover); }
+.btn:active:not(:disabled) { transform: scale(0.985); }
+.btn:disabled { opacity: 0.48; cursor: default; }
+.btn-primary {
+  background: var(--brand);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+.btn-primary:hover:not(:disabled) { background: var(--brand-hover); }
+.btn-primary:active:not(:disabled) { background: var(--brand-press); }
+.btn-danger {
+  background: var(--danger-bg);
+  color: #ffffff;
+  border-color: transparent;
+}
+.btn-danger:hover:not(:disabled) { filter: brightness(0.92); }
+.btn-sm {
+  height: 26px;
+  font-size: 12px;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+.btn-pill {
+  border-radius: 999px;
+}
+
+/* Inputs */
+.mac-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--input-border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.mac-input:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.mac-input.invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+.mac-select {
+  height: 28px;
+  padding: 0 26px 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--input-border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+/* Native macOS Switch */
+.mac-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(128, 145, 142, 0.34);
+  cursor: pointer;
+  padding: 2px;
+  transition: background 160ms ease;
+  flex-shrink: 0;
+}
+.mac-switch.on { background: var(--brand); }
+.mac-switch::after {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transform: translateX(0);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mac-switch.on::after { transform: translateX(16px); }
+
+/* ================= WELCOME SCREEN ================= */
+.welcome-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  justify-content: space-between;
+  gap: 14px;
+}
+.welcome-art-stage {
+  position: relative;
+  width: 100%;
+  height: 196px;
+  border-radius: 16px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.welcome-svg {
+  width: 100%;
+  height: 100%;
+}
+/* Welcome SVG animation */
+@keyframes glideEnvelope {
+  0%, 14% { offset-distance: 0%; opacity: 0; transform: scale(0.8); }
+  18% { opacity: 1; transform: scale(1); }
+  35% { offset-distance: 100%; opacity: 1; transform: scale(1); }
+  39%, 100% { offset-distance: 100%; opacity: 0; transform: scale(0.85); }
+}
+@keyframes phoneSmsPop {
+  0%, 4% { opacity: 0; transform: translateY(-6px); }
+  12%, 86% { opacity: 1; transform: translateY(0); }
+  94%, 100% { opacity: 0; transform: translateY(0); }
+}
+@keyframes macNotifPop {
+  0%, 34% { opacity: 0; transform: translate(12px, -6px) scale(0.92); }
+  42%, 86% { opacity: 1; transform: translate(0, 0) scale(1); }
+  94%, 100% { opacity: 0; transform: translate(8px, 0) scale(0.96); }
+}
+.anim-phone-sms { animation: phoneSmsPop 6.4s ease-in-out infinite; }
+.anim-mac-notif { animation: macNotifPop 6.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.anim-flight {
+  offset-path: path("M 88 106 Q 198 10 302 98");
+  animation: glideEnvelope 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.reduce-motion .anim-phone-sms,
+.reduce-motion .anim-mac-notif {
+  animation: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+.reduce-motion .anim-flight {
+  animation: none !important;
+  opacity: 0 !important;
+}
+
+.welcome-copy h1 {
+  margin: 0 0 8px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+.welcome-copy p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.welcome-chips {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.welcome-chip {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  color: var(--text-secondary);
+}
+
+/* Variant B Welcome: Centered Sculptural Liquid Glass */
+[data-variant="B"] .welcome-view {
+  align-items: center;
+  text-align: center;
+  padding-top: 6px;
+}
+[data-variant="B"] .welcome-art-stage {
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  border-radius: 22px;
+  box-shadow: var(--glass-specular);
+  height: 202px;
+}
+[data-variant="B"] .welcome-copy h1 { font-size: 28px; }
+[data-variant="B"] .welcome-cta-row {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+[data-variant="B"] .welcome-cta {
+  height: 38px;
+  padding: 0 28px;
+  border-radius: 999px;
+  font-size: 14px;
+}
+
+/* Variant C Welcome: Compact Utility */
+[data-variant="C"] .welcome-art-stage { height: 186px; }
+[data-variant="C"] .welcome-copy h1 { font-size: 21px; }
+[data-variant="C"] .welcome-copy p { font-size: 13px; }
+[data-variant="C"] .welcome-chips { display: flex; }
+[data-variant="C"] .welcome-cta { width: 100%; height: 34px; }
+
+/* ================= MAIN / DEVICES VIEW ================= */
+.main-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+}
+.resume-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-soft-border);
+  font-size: 12px;
+  color: var(--brand-text);
+  font-weight: 500;
+}
+.hero-card {
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  border-radius: 14px;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.hero-illustration {
+  width: 124px;
+  height: 62px;
+}
+.hero-pair-btn {
+  width: 100%;
+  height: 36px;
+  font-size: 13.5px;
+}
+
+/* Variant B Main: Horizontal Glass Split Hero + Floating Separate Device Cards */
+[data-variant="B"] .hero-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-radius: 18px;
+  box-shadow: var(--glass-specular);
+  gap: 12px;
+}
+[data-variant="B"] .hero-illustration {
+  width: 68px;
+  height: 44px;
+  flex-shrink: 0;
+}
+[data-variant="B"] .hero-copy-b {
+  display: flex !important;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+[data-variant="B"] .hero-pair-btn {
+  width: auto;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+.hero-copy-b { display: none; }
+.hero-copy-b strong { font-size: 13.5px; color: var(--text-primary); }
+.hero-copy-b span { font-size: 11.5px; color: var(--text-secondary); }
+
+/* Variant C Main: Compact Utility Toolbar Strip (no big hero card unless empty/error) */
+[data-variant="C"] .hero-card.compact-hide {
+  display: none;
+}
+.utility-action-strip {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+}
+[data-variant="C"] .utility-action-strip {
+  display: flex;
+}
+.utility-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.utility-meta strong { font-size: 12.5px; color: var(--text-primary); }
+.utility-meta span { font-size: 11px; color: var(--text-secondary); }
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.device-list-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 4px 2px 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(110, 130, 125, 0.42) transparent;
+}
+.device-list-wrap::-webkit-scrollbar {
+  width: 6px;
+}
+.device-list-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+.device-list-wrap::-webkit-scrollbar-thumb {
+  background: rgba(110, 130, 125, 0.38);
+  border-radius: 999px;
+}
+.device-list-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(110, 130, 125, 0.62);
+}
+.device-list {
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+[data-variant="B"] .device-list {
+  background: transparent;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: visible;
+}
+.device-row {
+  border-bottom: 1px solid var(--sep);
+}
+.device-row:last-child { border-bottom: none; }
+[data-variant="B"] .device-row {
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  border-radius: 16px;
+  box-shadow: var(--glass-specular);
+  overflow: hidden;
+}
+.device-row-head {
+  height: 46px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+[data-variant="C"] .device-row-head { height: 40px; padding: 0 11px; }
+.device-row-head:hover { background: var(--brand-soft); }
+.device-name {
+  flex: 1;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.repair-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning);
+  background: var(--warning-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--text-tertiary);
+  transition: transform 160ms ease;
+  flex-shrink: 0;
+}
+.device-row.expanded .chevron { transform: rotate(180deg); }
+.device-row-editor-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease;
+}
+.device-row.expanded .device-row-editor-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.device-row-editor-inner {
+  overflow: hidden;
+}
+.device-row-editor {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--sep);
+  background: rgba(128, 150, 145, 0.045);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.editor-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.inline-error {
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.35;
+}
+.inline-info {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+.empty-state-box {
+  padding: 18px 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  border-radius: 12px;
+}
+.empty-state-box.is-error {
+  border-color: rgba(198, 40, 40, 0.25);
+  color: var(--danger);
+}
+
+/* ================= PAIRING / ADD DEVICE / RECOVERY ================= */
+.pairing-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  gap: 14px;
+}
+.pairing-subheader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pairing-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pairing-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+}
+.qr-frame {
+  width: 176px;
+  height: 176px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid var(--win-card-border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  display: grid;
+  place-items: center;
+  margin-top: 8px;
+  flex-shrink: 0;
+  position: relative;
+}
+[data-variant="B"] .qr-frame {
+  border-radius: 22px;
+  box-shadow: 0 12px 30px rgba(0, 107, 96, 0.14);
+}
+[data-theme="dark"] .qr-frame.non-qr {
+  background: var(--win-card-bg);
+}
+.qr-status {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--brand-text);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.qr-status.problem { color: var(--danger); }
+.qr-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  text-align: center;
+  max-width: 290px;
+  line-height: 1.45;
+}
+.pairing-name-form {
+  width: 100%;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+}
+@keyframes qrPulse {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
+}
+.qr-skel-pulse { animation: qrPulse 1.5s ease-in-out infinite; }
+.qr-skel-pulse.d1 { animation-delay: 0.25s; }
+.qr-skel-pulse.d2 { animation-delay: 0.5s; }
+
+/* ================= SEPARATE SETTINGS WINDOW ================= */
+#settings-window {
+  width: 484px;
+  max-height: 520px;
+}
+[data-variant="B"] #settings-window {
+  width: 508px;
+  border-radius: 22px;
+}
+[data-variant="C"] #settings-window {
+  width: 464px;
+  border-radius: 12px;
+}
+@keyframes panelReveal {
+  from { opacity: 0; transform: translateY(-5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.reveal-fade {
+  animation: panelReveal 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.settings-titlebar {
+  height: auto;
+  padding: 10px 14px 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.settings-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+}
+.settings-win-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+/* Settings Toolbar Tabs per Variant */
+.settings-tabs {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.settings-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 16px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  transition: background 140ms ease, color 140ms ease;
+}
+.settings-tab:hover { background: rgba(128, 148, 144, 0.14); color: var(--text-primary); }
+.settings-tab.active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  border-color: var(--brand-soft-border);
+}
+/* Variant B: macOS 26 Segmented Glass Pill Tabs */
+[data-variant="B"] .settings-tabs {
+  background: rgba(128, 148, 144, 0.14);
+  padding: 3px;
+  border-radius: 999px;
+  align-self: center;
+  gap: 2px;
+}
+[data-variant="B"] .settings-tab {
+  flex-direction: row;
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  gap: 6px;
+}
+[data-variant="B"] .settings-tab.active {
+  background: var(--win-card-bg);
+  color: var(--text-primary);
+  border-color: var(--win-card-border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.10);
+}
+/* Variant C: Compact horizontal inline tabs */
+[data-variant="C"] .settings-tab {
+  flex-direction: row;
+  padding: 4px 12px;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.settings-body {
+  padding: 16px 18px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#settings-window.animating-height .settings-body {
+  overflow-y: hidden;
+}
+.settings-section {
+  background: var(--win-card-bg);
+  border: 1px solid var(--win-card-border);
+  border-radius: 12px;
+  overflow: visible;
+}
+[data-variant="B"] .settings-section {
+  border-radius: 18px;
+  box-shadow: var(--glass-specular);
+}
+[data-variant="C"] .settings-section {
+  background: transparent;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.setting-row {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--sep);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.setting-row:last-child { border-bottom: none; }
+.setting-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.setting-label-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.setting-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.setting-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.setting-control-col {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+/* Variant C: Classic macOS Inspector Right-Aligned Colon Label Form */
+[data-variant="C"] .setting-row {
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--sep);
+}
+[data-variant="C"] .setting-row-main {
+  justify-content: flex-start;
+  gap: 14px;
+}
+[data-variant="C"] .setting-label-col {
+  width: 148px;
+  flex: 0 0 148px;
+  text-align: right;
+}
+[data-variant="C"] .setting-label::after {
+  content: ":";
+}
+[data-variant="C"] .setting-control-col {
+  flex: 1;
+  justify-content: flex-start;
+}
+
+/* Shortcut Recorder */
+.shortcut-pill {
+  min-width: 96px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--input-border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
+}
+.shortcut-pill.unassigned {
+  font-weight: 400;
+  color: var(--text-tertiary);
+  letter-spacing: 0;
+  font-size: 12px;
+}
+.shortcut-pill.recording {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+  color: var(--brand-text);
+  background: var(--brand-soft);
+}
+.shortcut-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11.5px;
+}
+.shortcut-test-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+.mini-chip {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--sep);
+  background: rgba(128, 148, 144, 0.10);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+.mini-chip:hover {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+
+/* Custom Display Dropdown (max 3 visible rows, scrollable when > 3, matching Windows) */
+.display-picker-wrap {
+  position: relative;
+}
+.display-dropdown {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  min-width: 204px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
+  z-index: 90;
+  display: none;
+  flex-direction: column;
+}
+.display-dropdown.open { display: flex; }
+.display-dropdown-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 102px; /* 3 rows x 32px + 2 gaps x 2px + 2px slack */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.display-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  flex-shrink: 0;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+}
+.display-opt:hover { background: var(--menu-hover); color: #fff; }
+.display-opt .check { width: 14px; font-weight: 700; }
+
+/* Custom AI Form */
+.ai-field-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+.ai-field-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ai-field-row label {
+  width: 112px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.api-key-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+.api-key-wrap .mac-input { padding-right: 54px; }
+.reveal-btn {
+  position: absolute;
+  right: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--brand-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--brand-soft); }
+
+/* ================= TOP-RIGHT FLOATING SMS POPUPS (Approved Variant B) ================= */
+.sms-stack-anchor {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  width: 376px;
+  max-height: calc(100% - 88px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  z-index: 50;
+  pointer-events: none;
+}
+
+.sms-card {
+  position: relative;
+  width: 100%;
+  background: var(--popup-bg);
+  border: 1px solid var(--popup-outer-border);
+  border-radius: 22px;
+  box-shadow: var(--popup-shadow);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  padding: 13px 16px 12px;
+  pointer-events: auto;
+  cursor: pointer;
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+.sms-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--glass-sheen);
+  pointer-events: none;
+  opacity: 0;
+}
+
+/* Hover close (x) circle in top-left corner */
+.sms-close-x {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--win-border);
+  background: var(--popup-close-bg);
+  color: var(--popup-close-color);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.86);
+  transition: opacity 130ms ease, transform 130ms ease;
+  z-index: 4;
+}
+.sms-card:hover .sms-close-x,
+.sms-close-x:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.sms-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sms-app-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.sms-app-meta img {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.sms-app-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.sms-inline-sender {
+  display: none;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-variant="C"] .sms-inline-sender { display: inline; }
+[data-variant="C"] .sms-footer { display: none; }
+
+.sms-extracting {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--brand-text);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+.sms-extracting.fading-out {
+  opacity: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+}
+.dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--brand-text);
+  opacity: 0.3;
+  animation: dotPulse 1.1s ease-in-out infinite;
+}
+.dots i:nth-child(2) { animation-delay: 0.22s; }
+.dots i:nth-child(3) { animation-delay: 0.44s; }
+@keyframes dotPulse {
+  0%, 100% { opacity: 0.28; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+/* Smooth grid-row height expansion when AI finishes extracting an OTP */
+.sms-otp-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 0;
+  transition: grid-template-rows 310ms cubic-bezier(0.22, 1, 0.36, 1), margin 310ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sms-otp-collapse.collapsed {
+  grid-template-rows: 0fr;
+  margin: -3.5px 0;
+}
+.sms-otp-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+.sms-otp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sms-otp-collapse:not(.collapsed) .sms-otp-row {
+  background: var(--popup-otp-bg);
+  border: 1px solid var(--brand-soft-border);
+  border-radius: 13px;
+  padding: 5px 8px 5px 12px;
+}
+.sms-otp-code {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1) 60ms, transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
+}
+.sms-otp-collapse.collapsed .sms-otp-code {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.sms-copy-btn {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #ffffff;
+  border-color: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1) 110ms, transform 260ms cubic-bezier(0.22, 1, 0.36, 1) 110ms, background 120ms ease;
+}
+.sms-copy-btn:hover:not(:disabled) {
+  background: var(--brand-hover);
+}
+.sms-otp-collapse.collapsed .sms-copy-btn {
+  opacity: 0;
+  transform: translateX(8px);
+}
+.copy-kbd {
+  display: none;
+  font-size: 10.5px;
+  opacity: 0.72;
+  margin-left: 3px;
+}
+[data-variant="C"] .copy-kbd { display: inline; }
+
+.sms-body {
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--text-primary);
+  max-height: 98px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-right: 4px;
+}
+.sms-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.sms-sender {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sms-ttl {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  opacity: 0.75;
+}
+
+/* ================= DISPLAY IDENTIFICATION OVERLAYS ================= */
+.display-overlay-badge {
+  position: absolute;
+  left: 36px;
+  bottom: 84px;
+  z-index: 80;
+  pointer-events: none;
+  display: none;
+  align-items: flex-end;
+  gap: 12px;
+}
+.display-overlay-badge.visible { display: flex; }
+.display-numeral {
+  font-size: 92px;
+  font-weight: 800;
+  line-height: 0.9;
+  color: var(--brand);
+  -webkit-text-stroke: 4px #ffffff;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.28));
+}
+.display-mini-group {
+  display: flex;
+  gap: 8px;
+}
+.display-mini-second {
+  width: 112px;
+  height: 74px;
+  border-radius: 10px;
+  background: var(--wall-bg);
+  border: 1.5px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+  position: relative;
+  overflow: hidden;
+}
+.display-mini-label {
+  position: absolute;
+  top: 5px;
+  left: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--menubar-text);
+  background: var(--menubar-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.display-mini-num {
+  position: absolute;
+  left: 9px;
+  bottom: 6px;
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 0.9;
+  color: var(--brand);
+  -webkit-text-stroke: 2px #ffffff;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.25));
+}
+
+/* ================= LOCK SCREEN & QUIT OVERLAYS ================= */
+.lock-overlay, .quit-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 85;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  backdrop-filter: blur(28px) brightness(0.65);
+  -webkit-backdrop-filter: blur(28px) brightness(0.65);
+  background: rgba(8, 18, 18, 0.54);
+  color: #ffffff;
+  text-align: center;
+  padding: 24px;
+}
+.lock-overlay.visible, .quit-overlay.visible { display: flex; }
+.lock-clock {
+  font-size: 64px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.lock-sub {
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.84);
+  max-width: 440px;
+  line-height: 1.5;
+}
+
+/* ================= macOS DOCK ================= */
+.mac-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  height: 58px;
+  padding: 6px 10px;
+  border-radius: 18px;
+  background: var(--dock-bg);
+  border: 1px solid var(--dock-border);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.22), var(--glass-specular);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  z-index: 40;
+}
+.dock-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, width 180ms ease;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+}
+.dock-icon:hover { transform: translateY(-5px) scale(1.08); }
+.dock-dot {
+  position: absolute;
+  bottom: -5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--menubar-text);
+  opacity: 0.78;
+}
+.dock-sep {
+  width: 1px;
+  height: 30px;
+  background: var(--menu-sep);
+  margin: 0 2px;
+}
+.dock-pinglide {
+  background: linear-gradient(145deg, #f3fcf8 0%, #ddf4eb 100%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+}
+[data-material="glass"] .dock-pinglide {
+  box-shadow: 0 4px 14px rgba(0, 107, 96, 0.24), inset 0 1.5px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(0, 107, 96, 0.18);
+}
+[data-theme="dark"] .dock-pinglide {
+  background: linear-gradient(145deg, #163a35 0%, #0d2522 100%);
+  border: 1px solid rgba(69, 219, 201, 0.34);
+}
+[data-theme="dark"][data-material="glass"] .dock-pinglide {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42), inset 0 1.5px 0 rgba(125, 245, 230, 0.35), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+.dock-pinglide img {
+  width: 32px;
+  height: 32px;
+}
+.dock-pinglide.hidden-dock {
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  margin-left: -9px;
+  pointer-events: none;
+}
+
+/* Desktop HUD pill showing Policy & Toast feedback */
+.desktop-hud {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 280px;
+}
+.hud-chip {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--menubar-text);
+  background: var(--menubar-bg);
+  border: 1px solid var(--menubar-border);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  padding: 4px 9px;
+  border-radius: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Live State Inspector below desktop */
+.state-strip {
+  background: var(--studio-bar);
+  border: 1px solid var(--studio-border);
+  border-radius: 12px;
+  padding: 9px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  font-size: 11.5px;
+  color: var(--studio-muted);
+}
+.state-kv {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.state-kv strong {
+  color: var(--studio-text);
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Responsive fallback for narrow preview widths */
+@media (max-width: 1220px) {
+  #settings-window {
+    position: absolute;
+    left: 42px;
+    top: 26px;
+    z-index: 32;
+  }
+  #main-window.active-front { z-index: 36; }
+  #settings-window.active-front { z-index: 36; }
+}
+@media (max-width: 980px) {
+  .desktop-stage { height: 790px; }
+  .windows-layer { flex-direction: column; gap: 12px; width: 100%; }
+  #settings-window { left: 16px; top: 24px; max-width: calc(100% - 32px); }
+  #main-window { max-width: calc(100% - 32px); }
+  .sms-stack-anchor { width: 324px; }
+}
+</style>
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- Top Interactive Prototype Studio Controls -->
+    <header class="studio-controls" aria-label="Prototype controls">
+      <div class="studio-row">
+        <div class="studio-group">
+          <span class="studio-badge">APPROVED · #153 macOS UI</span>
+          <div class="seg-group" id="surface-nav" role="tablist" aria-label="Surfaces">
+            <button class="seg-btn" data-surface="welcome">Welcome</button>
+            <button class="seg-btn" data-surface="pairing">First Pairing</button>
+            <button class="seg-btn active" data-surface="main">Main · Devices</button>
+            <button class="seg-btn" data-surface="add-device">Add Device</button>
+            <button class="seg-btn" data-surface="recovery">Recovery</button>
+            <button class="seg-btn" data-surface="settings-general">Settings · General</button>
+            <button class="seg-btn" data-surface="settings-ai">Settings · AI</button>
+            <button class="seg-btn" data-surface="menubar">Menu Bar Only</button>
+          </div>
+        </div>
+
+        <div class="studio-group">
+          <div class="seg-group" id="theme-toggle">
+            <button class="seg-btn active" data-theme-val="light">Light</button>
+            <button class="seg-btn" data-theme-val="dark">Dark</button>
+          </div>
+          <div class="seg-group" id="material-toggle">
+            <button class="seg-btn active" data-material-val="glass">macOS 26 Liquid Glass</button>
+            <button class="seg-btn" data-material-val="vibrancy">macOS 14–15 Vibrancy</button>
+          </div>
+          <div class="seg-group" id="lang-toggle">
+            <button class="seg-btn active" data-lang-val="zh">简体中文</button>
+            <button class="seg-btn" data-lang-val="en">English</button>
+          </div>
+          <button class="pill-btn" id="reduce-motion-btn" aria-pressed="false">Reduce Motion</button>
+        </div>
+      </div>
+
+      <div class="studio-row scenario-strip" id="scenario-strip">
+        <div class="studio-group" id="context-presets"></div>
+        <div class="studio-group">
+          <span class="studio-label">SMS</span>
+          <button class="pill-btn" id="btn-send-otp">+ OTP SMS</button>
+          <button class="pill-btn" id="btn-send-batch">+ AI Batch (3)</button>
+          <button class="pill-btn" id="btn-send-long">+ Long SMS</button>
+          <button class="pill-btn" id="btn-send-longcode">+ Long Code</button>
+          <button class="pill-btn" id="btn-send-nootp">+ Text Only</button>
+          <button class="pill-btn" id="btn-lock-sim">Lock / Unlock</button>
+          <button class="pill-btn" id="btn-clear-sms">Clear Popups</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Authentic macOS Desktop Stage -->
+    <main class="desktop-stage" id="desktop-stage">
+      <!-- Top macOS Menu Bar -->
+      <div class="mac-menubar" id="mac-menubar">
+        <div class="menubar-left" id="menubar-left"></div>
+        <div class="menubar-right">
+          <button class="menubar-item status-item-btn" id="status-item-btn" aria-label="Pin Glide Menu Bar Item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M4.2 5.4c3.2 2.2 6.4 2.8 9.2 4.9 1.6 1.2 2.2 2.7 3.8 2.8.8-1.4 2.2-2.2 3.8-1.9.7.1 1.4.5 1.8 1-.8.5-1.5.8-2.1 1.4-.9 3.7-4.5 6.8-9.5 7-2.9.1-5.6-.8-7.4-2.4 2.2.3 4.8-.1 6.7-1.6-1.9-1.1-4.8-3.6-6.3-7.6-.5-1.2-.5-2.5 0-3.6zm4.1 3.7 3.7 2.4 3.4-2.1-1-.9-2.4 1.5-2.7-1.7-1 .8z"/>
+            </svg>
+          </button>
+          <span class="menubar-item" style="cursor:default;opacity:0.85;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>
+          </span>
+          <span class="menubar-item" style="cursor:default;font-variant-numeric:tabular-nums;" id="menubar-clock">Sun 23:52</span>
+        </div>
+
+        <!-- Hover Tooltip for NSStatusItem -->
+        <div class="menubar-tooltip" id="menubar-tooltip"></div>
+
+        <!-- App Menu Dropdowns (Pin Glide / Edit / Window) -->
+        <div class="ns-menu" id="app-menu-dropdown" style="left: 42px;"></div>
+        <div class="ns-menu" id="edit-menu-dropdown" style="left: 112px;"></div>
+        <div class="ns-menu" id="window-menu-dropdown" style="left: 162px;"></div>
+
+        <!-- NSStatusItem Menu (left & right click) -->
+        <div class="ns-menu" id="tray-menu-dropdown" style="right: 84px;"></div>
+      </div>
+
+      <!-- Desktop Workarea -->
+      <div class="desktop-workarea" id="desktop-workarea">
+        <div class="windows-layer" id="windows-layer">
+          <!-- Main Standard Window -->
+          <section class="mac-window" id="main-window" aria-label="Pin Glide Main Window">
+            <div class="mac-titlebar" id="main-titlebar"></div>
+            <div class="window-body" id="main-body"></div>
+          </section>
+
+          <!-- Separate Native macOS Settings Window -->
+          <section class="mac-window hidden-window" id="settings-window" aria-label="Pin Glide Settings Window">
+            <div class="mac-titlebar settings-titlebar" id="settings-titlebar"></div>
+            <div class="settings-body" id="settings-body"></div>
+          </section>
+        </div>
+
+        <!-- Top-Right Downward-Stacking Floating SMS Popups -->
+        <aside class="sms-stack-anchor" id="sms-stack" aria-label="Floating SMS Popups"></aside>
+
+        <!-- Multi-Display Identification Overlay (bottom-left 48pt when Display picker opens) -->
+        <div class="display-overlay-badge" id="display-overlay">
+          <div class="display-numeral">1</div>
+          <div class="display-mini-group" id="display-mini-group"></div>
+        </div>
+
+        <!-- Floating macOS NSPopUpButton Display Menu (unclipped outside Settings window) -->
+        <div class="display-dropdown" id="floating-display-dropdown"></div>
+
+        <!-- Subtle bottom-left live macOS Policy HUD -->
+        <div class="desktop-hud" id="desktop-hud"></div>
+
+        <!-- Bottom macOS Dock -->
+        <nav class="mac-dock" id="mac-dock" aria-label="macOS Dock">
+          <div class="dock-icon" title="Finder" style="background:linear-gradient(90deg,#3993fa 0 50%,#dceeff 50% 100%);">
+            <svg width="26" height="26" viewBox="0 0 28 28" fill="none"><circle cx="9.5" cy="11" r="1.5" fill="#143a70"/><circle cx="18.5" cy="11" r="1.5" fill="#143a70"/><path d="M14.5 6.5c-1.4 3.2-2.2 6.5-2.2 9.2h2.4" stroke="#143a70" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 18.2c1.7 1.8 3.6 2.5 5.5 2.5s3.8-.7 5.5-2.5" stroke="#143a70" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <span class="dock-dot"></span>
+          </div>
+          <div class="dock-icon" title="Safari" style="background:linear-gradient(180deg,#64cbff,#1b77e5);">
+            <svg width="26" height="26" viewBox="0 0 28 28" fill="none"><circle cx="14" cy="14" r="10.5" stroke="rgba(255,255,255,0.88)" stroke-width="1.6"/><polygon points="14,14 19.5,8.5 15.8,15.8" fill="#ff5449"/><polygon points="14,14 8.5,19.5 12.2,12.2" fill="#ffffff"/></svg>
+          </div>
+          <div class="dock-icon" title="Messages" style="background:linear-gradient(180deg,#64ee78,#20c640);">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="#ffffff"><path d="M12 4C6.9 4 3 7.3 3 11.4c0 2.3 1.3 4.3 3.3 5.7L5.5 20l3.4-1.4c1 .3 2 .4 3.1.4 5.1 0 9-3.3 9-7.6S17.1 4 12 4z"/></svg>
+          </div>
+          <div class="dock-icon" title="Notes" style="background:linear-gradient(180deg,#facc15 0 28%,#fefefe 28% 100%);">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><line x1="5" y1="11" x2="19" y2="11" stroke="#cbd5e1" stroke-width="1.4"/><line x1="5" y1="15" x2="19" y2="15" stroke="#cbd5e1" stroke-width="1.4"/><line x1="5" y1="19" x2="15" y2="19" stroke="#cbd5e1" stroke-width="1.4"/></svg>
+          </div>
+          <div class="dock-sep"></div>
+          <div class="dock-icon dock-pinglide" id="dock-pinglide" title="Pin Glide">
+            <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAcIUlEQVR42tV9a7BlR3Xet1b33udx3/fOnRnNjKSRRm8JIRCIgJGEFQjG4OINKVdMCqpiV0yIy+AEyq4QOy4X4Ap5YBviKhemKriCYxd2HjyMiU0AG4yQwRIChGQkjTQzmtd9n8feu3t9+bHPfZ/nnSuJdJ26d59zenf3+vZaq9davbqPXCyagv0sBOTSKvzIFt9j3Fs/5qBGZGudgUD8/4OU7CBf+xLP4SgbiCYggxqSgR/KsDhL19v7NyNdPpGdpHUFi5t/SUhJ6GBq+g2fgwBl/w+ld6Xed1G6f8s+92yQxN3VuoK1o52S0AHUjI5E7yJdWxixkc1+R5N7dr0EsBMs6XK1f2XoNvcAS79uh9ESQyiKnWARozF8v+53972/GAw1iO1E9a5FDFYU3cRwn0gaou8uhO1z2RBDDq41xAQyhM7aC0l7oLwrPdLj+tJb7lptgAk4KljDdbwPXLJbG3TV1tLn5s13MrTZ0ZfAnmBdEr0jy+Dwg+autzKoEsG9TaY7S0+wnnltPGrZNIj2cNOeyB5VDEcYz+i8Ket/d1z0p2tLncHT/yBk+zbg94CG9ceYO/6PVLbOXNz8UPqL9gaTPb3ysBfOquvTJKTs6SdsRWGnw8gtr6e3jAyWAH+zrKns8jIvqfT3fbeXZ0+bjgYWgVTw7u/qh0+6GQ8Stj/DGAUA2f3+GYr6jAAWAS9YDrKY4Vd/gF8/6WcSJIIwAqWjKmAZVOUZEsCRwQLgBCtBVjKpke9/CP/0Id8ymfWIRBwM1CC3owtM3P52z0X2pZXRwBJBbshyMmCK/OTjvPvb7tOLbsrLpMKIwN54dJmq+gx+oPHZn3Dp2tolcuCICr7EgmCBouAk+cNl+8cP4PXf0/+7pmNeZj08EInIYUY2zOClR2UOddNQZdjao9lZJCoOXiTLzSkKogIK+Nkz+OKi3DUrPz0v/3CKRzxJtIicMEJlz0pY1nmKfSt0G+ho/QwRywVkoWgOixTggCb1H/y5nlyK9QrMAR7ikCSkx5oAXq6alJdN8ZWTvL0uRz1TkUC0jQVBQHYCN4wi61+nF+sNbHskHToiWCg5y8vLv6JfP2m1CkwoHp2Xo/MQj0zZVviER2u4dRwvGpMX1eS6VA46SYFA5GQOWCcoJ5fscHWNVo4MxDBlgBju6NOAmvDEJL4OkWiQzqoGCJIkxOgdpzwFuGD8XMs+s2D1hEerclNNnl/T26p6XeIOq6tBAeRkAcZ14PYkqv0XB6TH9dMA1u62FXjuDP7AsVz4AYnYWQ0qERND+Vdp444CgnYm2hNt/tlKrCd2qIJrqvKc1D03SW7wlSMuGYdfB84IDoHa8GSzx/VGO/1BHwWsHYMSIDe8cNrcuMQGQIPBBGKU0jh0IEuAKKSZSaQ4OmONdICCC2bfKMK9LlR9MZ/wRMXd4tNbfP1GHT8k1QS+gBWIBLTnrLBnBpFu8A0L/Wg6q2y4gNx1r/v+qVA1lqhAIUKoUQGlOBMHOIqaOMKZqKmLmlCdpS6m3hIfEx8SF9UViS/GXTjk5Tpfvd1PP0fnDmNMgDbCBmR7WdXa79Kds/pAHYgDCe45yO9fEM1iNApAkigdRRJUgQopJEhQSKoBMFDNYCQt0AIRjVWKgydxkfE+W/2eLR50J292U3fIZdfLnIe0EPaqzp4RsPrYNgIE8jUH+LExkEBRrlqz8/hJIfNIi0RC75GAnYiOkaDRAm19fYplgoAQZqhSPBKDW2T8a7t4v168Xqfu0itukrkCFmD6LDPWaGK4CaCIvPw7+NuzsZrHGDvxJoGVVz9/bSX18fPn88dyroYIGJypjxVv3ps6UzXnovOWeEtdrDhLXExdrPhYd6g5qzlWlZDCq71AL3utOzGFtIngnlW83Hvf/ysjgQtBIGYdWqqfX2ZVaaQIRQihKKLwiSz87FWVj9xYe/3B5K7Z5LoJV/fIwGWzdowZYxA6hVPo+o3riwqdpYUABkKhAvewLX8zXrjKTR7VehvxWeSvITlrm1AS8MAq5a6H8ORikeQWQ6SR1gmYBNAg7ziefPj62rSXQEbiQrBH2uGBRv63zeyBrP1YkS0zh4Sa45hnzaPmLVXzzrxaokwdU2UiSERyKUh9T+3mF/u5FRZPG38NMvkHgNXDaQrEAY/fvKDveyxM5SHLDNFoRjMIBYQii7xp2v/WjWN3T7uFgl5QV0lEAKwYT+XF97PsgXbrwXbzh6F91rJcCq+xrhjzqDvxSq/mBE6gQG5WQH5j8uY7kulVPn3y2A+vgZzV/ebST8wg9zxqDy+FJI+xiIyRRtAIisApWobUya+cqP+ry6sEViMVEMAJUpGKikIKcjHGx4rse3nzgWztB3njydhalmLcYVxFdT0wQmmajUv68QPPOeSSnHzmpXFkO2ujRGLG4Q9X8bbHw1ge8izQWPJXqXkIOAFFsjy87LL6R64Zu6WmFwNFoAABA0moiAdS0VTEgOUYVxlOWvMTjdN/l6+4WFomiBSBuxjsnvrcR+dPNC3qcObEPmZl7t2NdYLFiDdPyBsOuJVU0qpKAiSABz2gFGEEyXjdVPKl86077zv/u+fzaa8VQSAEcBAvooABTdr5GFYtziVagf+bJ+wv/ypnJurRjpJFzaM2C6lZ8r+XVv7X2vKU83GXftgtAr0zy3rf83SABUAEGfmBeb1ywuWpuFSQgInAEw50VMcc/MC1kx++tt6g/vMHF3764eWFiFkvgZu0BkKBQ94VxG+eXn3hfSff+90nnlgKcysVV3GEFtQ8ahEkL4SFfvTchQbN7eKsbrmOkO4JWntZCr4UsESBFnGl43866K2qWhFNVVOIF3jAQZQQ5hbefcXUZ2+Zvm5M/+j02p0PXPzThexA4hxQkATmvAD42PnmS7977n0PnzuThbuPTH/pVTe//8ar1wJFNZoUUfKo7aCp+W+stv9ipTHhNA4RsTOwfBE0lhfYm3d5KWARgAcWI15bk38zn6ymmlZES6Q8xAucwMGJti2+dDr58m3zP3N0/GQjf8tDC//y8dUCcjBxicgnL7Zf9tDFd/79hUfW2nfM1P/oliOfvf3KO+fHEirgIiRQg2mIGqJG06xwf7zQ7J3p2vk8ggLU4ceRVOFT+JokNSQeYnsCay/L9zubECwY3zvpHg3pxxfb0yJtFQuCSFAAoSARnC+s7uQT10y9bCr9148t/fap1a+utF4zU/nSWvHVlQwhXj+e/tLhibfO1WsqiyFaZAJn8AGMQKQEU4tK04q5ryxkp47FaS+hW0a1gQpMSbLI/Du28DiXmmh74RTSgzJ+pczOYSxHNIw2pe4DWOVzbBg/MuMXmf7JSntatC00Ld1qQEjAiwRiIdjbD9buGE/e+fjKlxcb969mJjhS9b9wbOrt8/UDXhejtYOpiABVKMQHRIJGMZNoalE99Ymm3bdW/NRsZSnQbac4kjXVSPxhdubPw5llWUsljgnHFTVFhRhHeoMc+jG9sgKfIW7JQhkA3b6BFQElf382jcL/udyaEs2CiQEUpxJZPm1xgguFnai6z1w3/TvnKp9fbLx4svbPDtSuqvqlYBeCOYEXIRCBCdGa+GUaKQaJVKMYRU0Q8PWl7PVz1R2rSIGcVH0sFr+28vj9YXHayaSrOrFcreUogAhXhH/FJ35oy2/Smw5jLMAI5IgR7O9LDQ/WgMRcBQogIT85U/lZ8FMrrSkViwBxJlpFpW4SgQCIYCWaF3nP4fovHKqnIg2z80UJ02ZnAZwWd0CSx1EkIgYxwihlFBYi964WbdumdAM5rfqtPPu5CycXrDXnqoG2ZlYoC6cFkZMtZUVREff3bHyc372K02NIj+rYNToxI2mDMfSWzeHBGiqZtyA8+Psz1YMOH1luT4jVoB86v6bkC8fSo15nnFRFAORkIzIQyzBBaaZuswWMnBR3tat+Ha0Ealz310Ug4p0+uBZOZ3E+lYKdwNGU02+3i7eePt2wOO2SJmOgRicGgdBgESiADHBiiuqjUjzinxIgD6JZerde9lPpwbqo9Zg49iCG/bwnFQQgGv/jVPVa79631AzgYrB3nl0d8/6Qlyu9uzHVGyv+htRf7uVQ4iZFnMCInMjJSFjpkgoAvCSp/4EsRrCMKJYJ6xRUHM7ldu9qeON8mgUjMOH00Ty++bGz54o47bVplkalJ2lmStK8mCCYeNCJcykscOG0/+EiV6JePVaZmclvn8pv8LUc3eHaA1gDWEwBChYi3zmW3JqMv2uxeX8rn/YSoz2R89Gs+MtVAqgKZp1enrirE3dDJbkx1WtSdyz10169IBBNs4bZHb4+55JlF8UJVNBR5hQAyj9ZyN40nwZiwulC4JsfPv94I59OtGVM/XplKj0pLFGOAkf6ii48VTx4X3OpoS+5+uC/v+bwndP1GedbjDnYS9Pv3TccWAIxqVih/MZa+78sN0OwydIujBSWfqQV5eKrQaNNAkcTvS71zxurPH8sfc5EejhNUpFfXHnqo4sLU4W2clihFhXRibkYJRX3lVsP3DrmLuR83YMXv7bSGPc0ic6b90w9vTfvkXikntVEKh7eSTrmLjyydv8XL6Szkx946Yl3Hp93wKpZILVv/PppBEuAACTApMoXs/Bvl5tfa2a1yAoZI2gmhk7gz4jIEC0LMRSGQIR4LPHPq7k3XTZ9zaHa25pnFlYDg4QcFpTR0dSZNAr5J4fH//PlE6++99zXl1v1VKJGdRRH5+kT8wm8R5ogTSVNJPGo1Hx7oX3/p344cWDyU6++7VWHZy4WOSFOulKwTYz2EvwbqZRGwJRIG/hEo/3h5cbJdjFOuMhgRCy11PorlFNmtIJZHqxVILcrhPUbJpaOp2GpKILEAItKc4xiJtVade5C9uiZVnVcTQyO6iGeksB5uhRJKmkqSSKVVOA1HU+e+OPvN05nn3n7na84PH02z1Md1o3pVa97ys7e+MsDK2Qg3zVe/fLhmffMTbhEliWqo3rSmYlFWGSMYKAFMoJeUE19NdGTWXjoGxftTJZOp87DJVAP8aYJfYoiZKdnXK3u8qWc7cjMLDPLYDksSAwSTSM1UleCtzSZP3t26eGF333d819xeOZsViLVz2faA2ftTwlERTCh+u28+ODS6qdXG4xWj4jBYjBEMhCRCERuzI2FoTDNY2y0mRdzLzuUXDGWLRWhgJnSpDNHqncq7YdXsjMtrarWnKSiFXEVSEUtgSVarbkTY9krjzS+8D+eeC6P/97rbj+XtxMdMTVpE6xL2g42rJyWUjkukoh8ttX+9YtL31xrVE1csBCMgQhAMBSwLCI3BCILbOdsFmgXky+crd02HyJDI1pA6RTQRFUq1SSczRqPr8ZmiF6soqg6VHFgSq6fjbfNtE6MZSuh+Orn7JOvvLNaQeTWMM1eVqSfluST3aVcOJxSbZIfW1790PmLS+1sjBoKWm4SyKJkLjI35AHtiKxgM+NaXjlaH3/BvD82gcSbwQoiikC9977mioh8MehqNi/ZtZXsmpniyGQxnoTcLFc9s1j8ZOvGl14+v1IUru+81xWHZ1QMd5RIOMGMc9/OsvecPf8XSyu1CCtguSFfxyuLyIksop2jHZAXttZGZHKgUrlqIjkyoTM1V02c9+1GUTTs2JjcflRvrrfm0HIIOdmMlhsU0pbiSs69xd3cZDFkSHpH2R9Hem+lnK3Ph3h9kn7m8qO/Wkk/9NT5mgcizUFKv1bLtBODSrnaIdUERQhnG8XjS2DUqiPEsnDk8tqr7jpwy4larWKtws6se9hlLoGBOXlMJ7m5S35kMXo2wSpLImjQhPjgoYNXJMm7Tp6qeDCSjlKm3QhFQAWciFMEgwqqXhNlDHE5G5v0P/7ay573YzNS5YWiiNEcSmDpII4QUMEIOYhxbvrJIyuckcDqnZB4CaVcVSNwLoSfn5u9GML7T56uOYkdpAyln10mh6jAKUwBWhGtFa+9Y/blr71sYtada7djw0StBFZRhmlZBm4jbVwqB6Ueensz+wvW06j7BfAiF0P4pfkDn19e/uuLqzWVKISA5YLDRoxOAS9xzZJU737dFTe+aLKZ54urLVUTEJECqiABnNCJBCARtGEnMDmBtIWw5wSAZ18Mt+JVGL3gvUcOv3ZlTaJADFuTIQQCikNoxKnDlTvfcHjmqD+9mpEmAsQSWJb8FwVexYMeQkgGuVZnLzFP4kcFrEgAnE68E73v/jNVIZyUazHS2SNEEUIR1sJlN0284NUHkNiZxcwJN6qVC04q9AIqgiERiYJMrKbVa2U6R9yzDD7LYBEwAkCimHQOIl87t/JrX330i996dPofXZFXKOzkqZYzGMmYxSteNHPDXTOreV6shZKVylYE69OAShQa4RRRUFFpIt4ms/OoNLbJ4I/8bMh1jARIFXWnTuRcHj//5NJ//cH5Lzxyvlhe89XE8iBp2kmBBgCSFmO8+u4DR587sbDWpkUBYaRFBSCdOUBBb6QTAzwQlSQM/k49bDtV+9M7G+4dHa7r6ERQVUkEAXgq5/9ZbH7uzNqfnV49eW4FzbaDJamLjUy8WjCawUzAGA2wa+45OHO8srjUZhkiLjOcyrRDhYOo0IlSSdJRjKhSL1q4Jzl8k0w0LkG1jwxWojCiWF+f3JpwsXuzbjlrqSARSYSJiAI5cD7wW434jZXiywvZNxdaTy000M4RQiKURGM7xBC14qTq2AplH0Ue0ppeeftc9YBbWsyAEkR2gvKljRk72XGuzJoWpQBEE6hK5S3JsQC7FG01GlhOcK4tYx4zKT07sePdh5JsRHwIFJQmcTbgVJBH2vZgO36nEb63Vpxq5NYqUAQURWomoJlZEREiSBbRHarQC4MBDEWozyRHb532VawtZwQsmtC4nisogICq66vyWs4EHVxWYL+cHr9aa8v7kdI1FFgG1BWPrMnP3StXj9uVk3qozvkKphLWPVInEBiYE2uGJcP5wHMFTxd2prDzhS0WFoqIGBAiLCYW0xAYgoVoRfmhwQzRyov02JhFWrRYhKnLavMnJqOF1moBkmZkmWIIQIQATAWOEEUQcYAoCohQnmJ4a3LZ6/zBlU2kdin17hlJ3XX/UGApsBrw8oP2xmP64QdEa2aKMvUDDig5TddzloUQbiRkKOkZa7QyumcxWowhRISI0EGHZqBBaEXwcxV3uN5aakM5e9XkxHyt1c5DCAJuSB+JLYdjicqWQ74EAvGQpxh+Ij343srx5jZzodtmqC6lu+4fQQyXAj5wKx9ty6eflOkKc6xvT7aNY9woWqaeWZkbb0aa0Ri4yTtixmCIhNlmQNlIMxFUb5nOi5BUZPzopK9oc61tsUTIpGNIlDkBlA44ZHl6Csst3EqV0whvqB76YP24wWz/Dq8YbTZsGn/vdlzI5cvnMV5FMHQesVFKz1U6O5Y79lGZ621GMymhIRGts33TCLMydZ6gZaF+45ibTSpAdaIWo7UbuRlppEUA0oEJAESEIAh1IiKlj+NU1oTm9F+MXfHu6mUFLK47npt8dAk+22jxLAMqgmaUN35Dvnqe41V0ctK0w1ncEMAyJ4QRZmCElYop0oJYRIyMETHAAixaXlgrn7iuMnZ9XaHiNC9iDGbBbF30sP5cyt0JogKhKpyT8lU4Nr3dWh3/5YljP5FMrTJ21NH+7TocOfgXgaqgMHnH38mfPslaCoBGQks5IGCAlZKIUvoYYZE0sUCLYgYLDAEWwRBahTDM3pRMnqjHgnlgESxGMtIirUzqXd+MrgoRikJV1Ik4mDJzMC9XVao/Mzb/jvqBWfHLFso8nNFj5f1OJxl9o5MgGryiqvh3P9AP/gCgVd1mdp3IOl4suazDXLQoFtGxJwMshCwwD2Oz8eAtSTLtWk3LA4vAGGGBjLZpm7ATlDKhKaMyKODgvRyqpM+vT76mPv2TlakjmqwyFuBwVkKfHTeXAla3CRfArMdnzusvfgcPL8UkQaKM605vKYykgRE0MAoNDLTIaCGPiGF8PD98PE4cde2IZsuyyCIgFESEGbNoeexIdJmuCyeVxE0n/nAlPV6t3lKt31qp3VoZO+7SBNKg5TDdclZWn+PLtq+dSud5DMLrkmLwgZj2WAryHx7BRx+zlZzeMXEEynws66gtRpoZLRSGIjoXDkxlR4+1pw7FTGVxDa0cWURRwAKyYI0iInIiSa6uVI5X0qOV5Ei1eihNDiXJvE/mvZ9xflxdAolkm5aB7MQH+xArW4/i3Ha0jXQ4t/O9cP2YQO5o6lIXLCKRCKY8vrsmv/Mo/9upuJjb+g5eIzuWFKxIkuLARHZsrnVovlUbLxqGxZau5mgFyQoUBfKApTw6yo+PT75p7sCLJ8avqFTqTv36fsNIBjCQgTSgdIz7rJH2YaadoO5mro2tJbKO3lBgDXG+YCTqDnXFI0389zP4wuLaqbxZkKlgqhJna9nseGt6opVUi0xtJZfFtq4V2ozSLqRVYK3gcm6xsHsmZ9935NhdExNepEXLzeL6Makb+npz8/7ou+d37cvlEF91ZhcOAmvgwVU7Ias5jKk0GU5x5RE7d1qWliRbQ2iarAZdyrQRtBllNchqISsFGgWzgBmpvqQ2+bbZg6+YmnaC5RhJOpG+YjUcVtLFyhqisZF11l4MOBIRUEgiqpAGsrNce9JWT7FxKrYXYlgMXAnIgmP0U5JeqdVbqxMvrE+cSKsQrMRIsLP8Odp5QN1IFdl+rspeTdKN9vZ1kXVzNOshAE2gDkKggOWIOa1cD6yIG1NXESHRYszIcplnv8tejyrYshF182ofwCqVSQ9pLQN0snkApqwfpsa4fraNlhpphCNUeunsgXAMNFK3Tn7l/LhZ2Xdvp4fM9jj4pV/3W/PLuXlQCCDQ9cud499BUc+nMOSHw9TZII3bK26r7Ls3MuyTHKlss3T6NTa4H+7TkEboEgOiF9uM4Us/WGH3cTGXRl7/47hl27/16yHB7T62vmB1ly/ZdbFXavdn16R0/5C7WW94NuxeUwfcI7tb2aVL+pG8C1nZ0dooGHTP3eSmodqJB67DJD1a2Osz6nF4/lYnauuvMozczS5kOUQrncBnt8F0B3L7I9zZp2yrOAwZPb7X7rW2Me+WzYzc4m1s3NAjnrFBdm8Ee5SttIv0mG163NipspXrufOmvf2gxq5fGtjKugPhF/TTsdzxv1sLW6+kfzPrPWKTd7orqx7W/8YK/6hlyx27dNbwT71zuEff09b7b35kl6t+aO3giO6WFjc1xk6u5JB+bq9edKha/Rvrd9p6Vx4Y8vHuVQ9v6I39Ppe616+j7G/ZHifqbnCNZMft10BlpKZ2/zpK17b2OH1sx6hrF9hucA3p9A6lCHe93Q0Nhxag3WD1HNYepo/twyL7VO02TwxBw1CLyduNUtmaqjxKkQFgyWbTfSYR6fptn4WTIQgc8q4tmnwEsrdFuEa7q6+C3+SGvmzPYfhifS1gL+qmB+7c4Pqhm92Dxu9nOoza+rAzDrf4ayOOsfu3fcRtX0sX06GHNzoESQNyxES2aonRFGq3zrpDIwPeb7l/t9KQAaK88c16PGuPJHDgvVz3kDia1TNg1txBzM5JtF9kkD0+H1zK5NVtHvRQ8bnhyo6W96XIruvdZttAOdnK7gMniI32/x8n6pvaP704+gAAAABJRU5ErkJggg==" alt="Pin Glide" />
+            <span class="dock-dot"></span>
+          </div>
+        </nav>
+
+        <!-- Lock Screen Simulation Overlay -->
+        <div class="lock-overlay" id="lock-overlay">
+          <div class="lock-clock">23:52</div>
+          <div class="lock-sub" id="lock-sub"></div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+            <button class="btn btn-primary" id="lock-send-sms-btn"></button>
+            <button class="btn" id="lock-unlock-btn"></button>
+          </div>
+        </div>
+
+        <!-- Graceful Quit Simulation Overlay -->
+        <div class="quit-overlay" id="quit-overlay">
+          <div style="font-size:20px;font-weight:700;" id="quit-title"></div>
+          <div class="lock-sub" id="quit-desc"></div>
+          <button class="btn btn-primary" id="relaunch-btn"></button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Live State Inspector Strip -->
+    <section class="state-strip" id="state-strip" aria-label="Live prototype state"></section>
+  </div>
+
+  <script>(() => {
+  const APP_ICON_URI = "data:image/png;base64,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";
+
+  const QR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="152" height="152" viewBox="0 0 160 160" aria-label="Non-scannable preview QR">
+    <rect width="160" height="160" rx="6" fill="#ffffff"/>
+    <g fill="#1b302b">
+      <path fill-rule="evenodd" d="M12 12h40v40H12z M18 18v28h28V18z M24 24h16v16H24z M108 12h40v40h-40z M114 18v28h28V18z M120 24h16v16h-16z M12 108h40v40H12z M18 114v28h28v-28z M24 120h16v16H24z"/>
+      <path d="M66 14h10v20H66z M82 28h10v22H82z M62 44h12v12H62z M12 66h22v10H12z M42 62h14v30H42z M20 86h24v10H20z M64 68h12v12H64z M84 62h10v18H84z M108 64h24v12h-24z M138 64h10v28h-10z M66 92h26v10H66z M104 86h16v10h-16z M128 102h20v10h-20z M66 116h12v30H66z M88 108h10v24H88z M86 140h32v8H86z M112 116h12v12h-12z M136 124h12v24h-12z"/>
+    </g>
+  </svg>`;
+
+  const QR_LOADING_SVG = `<svg width="152" height="152" viewBox="0 0 160 160" aria-hidden="true">
+    <g fill="none" stroke="#5bb49c" stroke-width="2.5">
+      <rect class="qr-skel-pulse" x="14" y="14" width="38" height="38" rx="7"/>
+      <rect class="qr-skel-pulse d1" x="108" y="14" width="38" height="38" rx="7"/>
+      <rect class="qr-skel-pulse d2" x="14" y="108" width="38" height="38" rx="7"/>
+    </g>
+    <g fill="#5bb49c">
+      <rect class="qr-skel-pulse" x="25" y="25" width="16" height="16" rx="4"/>
+      <rect class="qr-skel-pulse d1" x="119" y="25" width="16" height="16" rx="4"/>
+      <rect class="qr-skel-pulse d2" x="25" y="119" width="16" height="16" rx="4"/>
+      <rect class="qr-skel-pulse" x="72" y="24" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse d1" x="88" y="42" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse d2" x="68" y="68" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse" x="88" y="76" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse d1" x="112" y="72" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse d2" x="72" y="108" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse" x="96" y="118" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse d1" x="122" y="106" width="10" height="10" rx="2.5"/>
+      <rect class="qr-skel-pulse d2" x="122" y="130" width="10" height="10" rx="2.5"/>
+    </g>
+  </svg>`;
+
+  const I18N = {
+    zh: {
+      appName: "鹊信",
+      edit: "编辑",
+      window: "窗口",
+      finder: "访达",
+      openApp: "打开鹊信",
+      settings: "设置…",
+      settingsTitle: "设置",
+      hideApp: "隐藏鹊信",
+      hideOthers: "隐藏其他",
+      showAll: "全部显示",
+      quitApp: "退出鹊信",
+      undo: "撤销",
+      redo: "重做",
+      cut: "剪切",
+      copy: "复制",
+      paste: "粘贴",
+      selectAll: "全选",
+      minimize: "最小化",
+      closeWin: "关闭窗口",
+      ready: "已就绪",
+      statusReady: "状态：已就绪",
+      notReadyReconnecting: "未就绪：正在重连",
+      notReadyOffline: "未就绪：无网络连接",
+      notReadyAsleep: "未就绪：Mac 已休眠",
+      statusPrefix: "状态：",
+      welcomeHeadline: "在 Mac 上接收短信",
+      welcomeSub: "新短信自动弹出，验证码一键复制。",
+      getStarted: "开始使用",
+      chipMenuBar: "菜单栏常驻",
+      chipShortcut: "全局快捷复制",
+      chipE2E: "本地端到端解密",
+      newSms: "新短信",
+      pairNew: "配对新设备",
+      pairSubB: "通过手机端鹊信扫码配对",
+      retry: "重试",
+      pairedDevices: "已配对设备",
+      needsRepair: "需要重新配对",
+      deviceName: "设备名称",
+      enterDeviceName: "输入设备名称",
+      cancel: "取消",
+      save: "保存",
+      delete: "删除",
+      done: "完成",
+      emptyRegistered: "还没有已配对的设备。",
+      emptyRevoked: "此接收端已被移除。",
+      emptyMissingCred: "无法读取本地接收凭据。",
+      emptyMalformed: "无法读取本地接收端注册信息。",
+      emptyUnavailable: "无法读取本地接收端注册信息。",
+      pairingTitle: "配对",
+      addDeviceTitle: "添加设备",
+      recoveryTitle: "恢复接收端",
+      registerNewReceiver: "注册新接收端",
+      refreshQr: "刷新二维码",
+      tryAgain: "重试",
+      scanHint: "打开手机上的鹊信，扫描二维码并确认。",
+      recoveryHint: "使用已授权手机上的鹊信扫描二维码，恢复此接收端。",
+      resumeBanner: "配对仍在进行中",
+      resumeBtn: "返回查看",
+      stage: {
+        preparing: "正在准备二维码…",
+        waiting: "等待扫码，剩余 ",
+        confirming: "正在配对…",
+        credentialReady: "正在准备接收端…",
+        checking: "正在核实注册结果…",
+        connecting: "正在连接接收服务…",
+        completed: "配对完成",
+        createFailed: "无法准备配对二维码。",
+        expired: "二维码已过期。",
+        canceled: "配对已取消。",
+        failed: "配对失败，请重试。",
+        enrollmentUnavailable: "无法核实本地注册状态。",
+        recoveryUnavailable: "无法恢复此接收端。",
+      },
+      nameErrEmpty: "请输入设备名称。",
+      nameErrLong: "设备名称不能超过 40 个字符。",
+      nameErrDup: "已存在同名的设备。",
+      tabGeneral: "通用",
+      tabAi: "AI 提取",
+      interfaceLang: "界面语言",
+      followSystem: "跟随系统",
+      launchAtLogin: "登录时启动",
+      loginApprovalNote: "请在“系统设置 › 通用 › 登录项与扩展”中允许鹊信在后台运行。",
+      openLoginItems: "打开登录项设置",
+      loginSaveErr: "无法更新登录项状态，请重试。",
+      copyShortcut: "复制验证码快捷键",
+      unassigned: "未设置",
+      clear: "清除",
+      recordingHint: "请按下快捷键组合…",
+      escCancel: "按 Esc 取消",
+      confirmUse: "仍然使用",
+      shortcutMenuConflict: "此快捷键与鹊信菜单项冲突，原有快捷键保持不变。",
+      shortcutSysConflict: "此快捷键已被 macOS 系统占用，原有快捷键保持不变。",
+      shortcutCommonConfirm: "这是 macOS 常用快捷键，是否确认使用？",
+      shortcutOrphanKeyUp: "未能捕获按键，此快捷键可能已被 macOS 或其他应用占用，请尝试其他组合。",
+      shortcutModOnly: "请同时按下修饰键和一个普通键；若按键无响应，该组合可能已被系统或其他应用占用。",
+      shortcutErr9868: "系统暂时拒绝注册此组合（-9868），原有快捷键保持不变。",
+      popupDisplay: "弹窗显示显示器",
+      displayPrimary: (n) => `显示器 ${n}（主显示器）`,
+      displayOther: (n) => `显示器 ${n}`,
+      displayUnavail: (n) => `显示器 ${n}（不可用）`,
+      popupDuration: "弹窗显示时长",
+      secUnit: "秒",
+      durationErr: "请输入正整数秒数。",
+      aiToggleLabel: "用 AI 提取验证码",
+      aiDisclosure: "开启后，本机会筛选所有已配对设备的短信，将匹配的短信全文直接发给所选模型提供商。",
+      modelSource: "模型来源",
+      builtIn: "内置 · 百炼",
+      custom: "自定义",
+      baseUrl: "Base URL",
+      modelName: "Model name",
+      apiKey: "API Key",
+      effort: "Reasoning Effort",
+      enterKey: "输入密钥",
+      effortPh: "选填，留空则省略",
+      show: "显示",
+      hide: "隐藏",
+      aiMissing: "请填写兼容 OpenAI 的接口信息。",
+      aiUrlErr: "请用 HTTPS 地址，本机回环地址可用 HTTP。",
+      aiModelErr: "请输入模型名称。",
+      aiKeyErr: "请输入 API Key。",
+      saveFailed: "保存失败，请重试。",
+      revealFailed: "无法读取密钥，请重新输入。",
+      extracting: "正在提取验证码",
+      copyCode: "复制验证码",
+      lockSub: "屏幕已锁定：所有可见短信弹窗已立即清除，Core 仍在后台签收并提取验证码。解锁后仅展示锁屏期间最新一条有效短信。",
+      lockSendSms: "模拟锁屏期间收到短信",
+      unlockBtn: "解锁 Mac",
+      quitTitle: "鹊信已优雅退出",
+      quitDesc: "已停止接收服务、落盘待清理记录、释放内存中的短信与验证码，并保持系统剪贴板不变。",
+      relaunch: "重新启动鹊信",
+      utilityTitle: "菜单栏常驻接收中",
+      utilitySub: (n) => `已连接 ${n} 台已配对设备`,
+    },
+    en: {
+      appName: "Pin Glide",
+      edit: "Edit",
+      window: "Window",
+      finder: "Finder",
+      openApp: "Open Pin Glide",
+      settings: "Settings…",
+      settingsTitle: "Settings",
+      hideApp: "Hide Pin Glide",
+      hideOthers: "Hide Others",
+      showAll: "Show All",
+      quitApp: "Quit Pin Glide",
+      undo: "Undo",
+      redo: "Redo",
+      cut: "Cut",
+      copy: "Copy",
+      paste: "Paste",
+      selectAll: "Select All",
+      minimize: "Minimize",
+      closeWin: "Close Window",
+      ready: "Ready",
+      statusReady: "Status: Ready",
+      notReadyReconnecting: "Not Ready: Reconnecting",
+      notReadyOffline: "Not Ready: No network",
+      notReadyAsleep: "Not Ready: Mac asleep",
+      statusPrefix: "Status: ",
+      welcomeHeadline: "Receive SMS on your Mac",
+      welcomeSub: "New messages pop up. Copy verification codes in one click.",
+      getStarted: "Get started",
+      chipMenuBar: "Menu Bar Resident",
+      chipShortcut: "Global Copy Shortcut",
+      chipE2E: "Local E2E Decryption",
+      newSms: "New SMS",
+      pairNew: "Pair a new device",
+      pairSubB: "Scan QR code with Pin Glide on your phone",
+      retry: "Retry",
+      pairedDevices: "Paired devices",
+      needsRepair: "Needs pairing again",
+      deviceName: "Device name",
+      enterDeviceName: "Enter device name",
+      cancel: "Cancel",
+      save: "Save",
+      delete: "Delete",
+      done: "Done",
+      emptyRegistered: "No devices paired yet.",
+      emptyRevoked: "This Receiver has been removed.",
+      emptyMissingCred: "Could not read the local Receiver credential.",
+      emptyMalformed: "Could not read the local Receiver registration.",
+      emptyUnavailable: "Could not read the local Receiver registration.",
+      pairingTitle: "Pairing",
+      addDeviceTitle: "Add a device",
+      recoveryTitle: "Recover Receiver",
+      registerNewReceiver: "Register a new Receiver",
+      refreshQr: "Refresh QR code",
+      tryAgain: "Try again",
+      scanHint: "Open Pin Glide on the other device, scan the QR code, and confirm.",
+      recoveryHint: "Scan this QR code with an authorized Sender to recover this Receiver.",
+      resumeBanner: "Pairing still in progress",
+      resumeBtn: "Resume view",
+      stage: {
+        preparing: "Preparing QR code…",
+        waiting: "Waiting for scan · ",
+        confirming: "Pairing…",
+        credentialReady: "Preparing the Receiver…",
+        checking: "Checking the registration result…",
+        connecting: "Connecting to the delivery service…",
+        completed: "Pairing complete",
+        createFailed: "Could not prepare the pairing QR code.",
+        expired: "The QR code has expired.",
+        canceled: "Pairing was canceled.",
+        failed: "Pairing failed. Please try again.",
+        enrollmentUnavailable: "Could not verify the local registration state.",
+        recoveryUnavailable: "This Receiver cannot be recovered.",
+      },
+      nameErrEmpty: "Enter a device name.",
+      nameErrLong: "Device name must be 40 characters or fewer.",
+      nameErrDup: "A device with this name already exists.",
+      tabGeneral: "General",
+      tabAi: "AI Extraction",
+      interfaceLang: "Interface language",
+      followSystem: "Follow system",
+      launchAtLogin: "Launch at login",
+      loginApprovalNote: "Allow Pin Glide in System Settings › General › Login Items & Extensions.",
+      openLoginItems: "Open Login Items Settings",
+      loginSaveErr: "Could not update Launch at login. Try again.",
+      copyShortcut: "Copy code shortcut",
+      unassigned: "Unassigned",
+      clear: "Clear",
+      recordingHint: "Press shortcut…",
+      escCancel: "Esc to cancel",
+      confirmUse: "Use anyway",
+      shortcutMenuConflict: "Conflicts with a Pin Glide menu shortcut. Previous shortcut unchanged.",
+      shortcutSysConflict: "Already used by macOS. Previous shortcut unchanged.",
+      shortcutCommonConfirm: "This is a common macOS shortcut. Use it anyway?",
+      shortcutOrphanKeyUp: "Could not capture the shortcut—it may already be in use by macOS or another app.",
+      shortcutModOnly: "Press a modifier with a key. No response may mean it is already used by macOS or another app.",
+      shortcutErr9868: "macOS declined this combination (-9868). Previous shortcut unchanged.",
+      popupDisplay: "Popup display",
+      displayPrimary: (n) => `Display ${n} (Primary)`,
+      displayOther: (n) => `Display ${n}`,
+      displayUnavail: (n) => `Display ${n} (Unavailable)`,
+      popupDuration: "Popup duration",
+      secUnit: "s",
+      durationErr: "Enter a positive whole number.",
+      aiToggleLabel: "Use AI to extract codes",
+      aiDisclosure: "When enabled, this Mac screens SMS from all paired Senders locally and sends the full text of matching messages directly to the selected model provider.",
+      modelSource: "Model source",
+      builtIn: "Built-in · Bailian",
+      custom: "Custom",
+      baseUrl: "Base URL",
+      modelName: "Model name",
+      apiKey: "API Key",
+      effort: "Reasoning Effort",
+      enterKey: "Enter API Key",
+      effortPh: "Optional; blank to omit",
+      show: "Show",
+      hide: "Hide",
+      aiMissing: "Enter OpenAI-compatible API details.",
+      aiUrlErr: "Use HTTPS. HTTP is allowed for loopback addresses.",
+      aiModelErr: "Enter a model name.",
+      aiKeyErr: "Enter an API Key.",
+      saveFailed: "Save failed. Retry.",
+      revealFailed: "Could not read the key. Enter it again.",
+      extracting: "Extracting code",
+      copyCode: "Copy code",
+      lockSub: "Screen locked: visible SMS popups cleared immediately while Core continues Receipts and extraction. Unlock reveals at most one highest-ordering qualifying SMS.",
+      lockSendSms: "Simulate SMS while locked",
+      unlockBtn: "Unlock Mac",
+      quitTitle: "Pin Glide quit gracefully",
+      quitDesc: "Delivery stopped, cleanup intents flushed, in-memory SMS & OTPs cleared, OS clipboard untouched.",
+      relaunch: "Relaunch Pin Glide",
+      utilityTitle: "Receiving in Menu Bar",
+      utilitySub: (n) => `${n} paired device${n === 1 ? "" : "s"} active`,
+    },
+  };
+
+  // Core Prototype State (in-memory only, per SKILL.md Rule 3)
+  const state = {
+    theme: "light",
+    material: "glass",
+    langMode: "zh", // "system" | "zh" | "en"
+    lang: "zh",
+    reduceMotion: false,
+    readiness: "ready", // "ready" | "reconnecting" | "offline" | "asleep"
+
+    // Windows & Presence
+    mainOpen: true,
+    settingsOpen: false,
+    activeWindow: "main",
+    openMenu: null, // "app" | "edit" | "window" | "tray" | null
+    quit: false,
+
+    // Main screen mode
+    mainView: "devices", // "welcome" | "pairing" | "devices" | "add-device" | "recovery"
+    registrationStatus: "Registered", // "Unregistered" | "Registered" | "Revoked" | "MissingCredential" | "Malformed" | "Unavailable"
+    devices: [
+      { id: "p1", name: "Pixel 9 Pro", needsRepair: false },
+      { id: "p2", name: "备用机", needsRepair: false },
+      { id: "p3", name: "小米 15 Ultra", needsRepair: false },
+      { id: "p4", name: "测试机", needsRepair: false },
+    ],
+    expandedDeviceId: null,
+    deviceDraft: "",
+    deviceError: "",
+
+    // Pairing / Add Device / Recovery state
+    pairingStage: "waiting", // preparing | waiting | confirming | credentialReady | checking | connecting | completed | createFailed | expired | canceled | failed | enrollmentUnavailable | recoveryUnavailable
+    pairingCountdown: 298,
+    pairingNameDraft: "",
+    pairingNameError: "",
+    backgroundPairing: null, // { mode: "add-device" | "recovery", stage }
+
+    // Settings state
+    settingsTab: "general", // "general" | "ai"
+    loginStatus: "enabled", // "enabled" | "disabled" | "requiresApproval" | "error"
+    shortcut: "⌥⌘V", // canonical string or ""
+    shortcutRecording: false,
+    shortcutPreview: "",
+    shortcutPendingCommon: "",
+    shortcutError: "",
+    shortcutInfo: "",
+    displayCount: 4,
+    savedDisplay: 1,
+    displayPickerOpen: false,
+    popupDuration: 30,
+    popupDurationDraft: "30",
+    popupDurationError: "",
+
+    // AI Settings state
+    aiEnabled: true,
+    aiSource: "builtin", // "builtin" | "custom"
+    aiSavedCustom: null, // { baseUrl, model, key, effort }
+    aiDraft: { baseUrl: "", model: "", key: "", effort: "" },
+    aiKeyRevealed: false,
+    aiReuseKey: false,
+    aiFailSave: false,
+    aiFailReveal: false,
+    aiFeedback: "",
+    aiFeedbackError: false,
+
+    // Popups & Lock/Clipboard state
+    popups: [], // [{ id, sms, otp, fullOtp, sender, extracting, createdAt, duration, remaining }]
+    nextPopupId: 1,
+    latestOtp: "482913",
+    lastClipboard: "",
+    locked: false,
+    lockedCandidates: [],
+    lastEvent: "Prototype ready",
+  };
+
+  let countdownInterval = null;
+  let heuristicTimer = null;
+  let autoPlayTimers = [];
+  let settingsHeightTimer = null;
+
+  const $ = (sel) => document.querySelector(sel);
+  const t = () => I18N[state.lang];
+
+  function escapeHtml(str) {
+    return String(str)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function readinessInfo() {
+    const tr = t();
+    if (state.readiness === "ready") return { ok: true, short: tr.ready, full: tr.statusReady, tip: `${tr.appName} · ${tr.ready}` };
+    const map = {
+      reconnecting: tr.notReadyReconnecting,
+      offline: tr.notReadyOffline,
+      asleep: tr.notReadyAsleep,
+    };
+    const msg = map[state.readiness] || tr.notReadyReconnecting;
+    return { ok: false, short: msg, full: `${tr.statusPrefix}${msg}`, tip: `${tr.appName} · ${msg}` };
+  }
+
+  function clearAutoPlay() {
+    autoPlayTimers.forEach((id) => clearTimeout(id));
+    autoPlayTimers = [];
+  }
+
+  function cancelShortcutCapture() {
+    clearTimeout(heuristicTimer);
+    state.shortcutRecording = false;
+    state.shortcutPreview = "";
+    state.shortcutPendingCommon = "";
+  }
+
+  function closeDisplayPicker() {
+    state.displayPickerOpen = false;
+    $("#display-overlay").classList.remove("visible");
+    const dd = $("#floating-display-dropdown");
+    if (dd) dd.classList.remove("open");
+  }
+
+  function discardIncompleteAiDraft() {
+    state.aiKeyRevealed = false;
+    state.aiFailReveal = false;
+    if (state.aiSavedCustom) {
+      state.aiDraft = {
+        baseUrl: state.aiSavedCustom.baseUrl,
+        model: state.aiSavedCustom.model,
+        key: "",
+        effort: state.aiSavedCustom.effort,
+      };
+      state.aiReuseKey = true;
+      state.aiFeedback = "";
+      state.aiFeedbackError = false;
+    } else {
+      state.aiDraft = { baseUrl: "", model: "", key: "", effort: "" };
+      state.aiReuseKey = false;
+      state.aiFeedback = t().aiMissing;
+      state.aiFeedbackError = false;
+    }
+  }
+
+  function cleanupSettingsTransient() {
+    cancelShortcutCapture();
+    closeDisplayPicker();
+    discardIncompleteAiDraft();
+  }
+
+  function canExtractAi() {
+    return state.aiEnabled && (state.aiSource === "builtin" || Boolean(state.aiSavedCustom));
+  }
+
+  // ================= SURFACE SWITCHING =================
+  function selectSurface(surface) {
+    clearAutoPlay();
+    state.quit = false;
+    state.openMenu = null;
+    closeDisplayPicker();
+
+    if (surface === "welcome") {
+      state.registrationStatus = "Unregistered";
+      state.mainOpen = true;
+      state.settingsOpen = false;
+      state.mainView = "welcome";
+      state.activeWindow = "main";
+      state.backgroundPairing = null;
+    } else if (surface === "pairing") {
+      state.registrationStatus = "Unregistered";
+      state.mainOpen = true;
+      state.settingsOpen = false;
+      state.mainView = "pairing";
+      state.pairingStage = "waiting";
+      state.pairingCountdown = 298;
+      state.activeWindow = "main";
+    } else if (surface === "main") {
+      if (state.registrationStatus === "Unregistered") state.registrationStatus = "Registered";
+      state.mainOpen = true;
+      state.mainView = "devices";
+      state.activeWindow = "main";
+    } else if (surface === "add-device") {
+      if (state.registrationStatus === "Unregistered") state.registrationStatus = "Registered";
+      state.mainOpen = true;
+      state.mainView = "add-device";
+      state.pairingStage = "waiting";
+      state.pairingCountdown = 295;
+      state.activeWindow = "main";
+    } else if (surface === "recovery") {
+      state.registrationStatus = "MissingCredential";
+      state.mainOpen = true;
+      state.mainView = "recovery";
+      state.pairingStage = "waiting";
+      state.pairingCountdown = 292;
+      state.activeWindow = "main";
+    } else if (surface === "settings-general") {
+      if (state.registrationStatus === "Unregistered") state.registrationStatus = "Registered";
+      state.settingsOpen = true;
+      state.settingsTab = "general";
+      state.activeWindow = "settings";
+      if (state.mainView === "welcome") state.mainView = "devices";
+    } else if (surface === "settings-ai") {
+      if (state.registrationStatus === "Unregistered") state.registrationStatus = "Registered";
+      state.settingsOpen = true;
+      state.settingsTab = "ai";
+      state.activeWindow = "settings";
+      if (state.mainView === "welcome") state.mainView = "devices";
+    } else if (surface === "menubar") {
+      if (state.registrationStatus === "Unregistered") state.registrationStatus = "Registered";
+      cleanupSettingsTransient();
+      state.mainOpen = false;
+      state.settingsOpen = false;
+      state.openMenu = "tray";
+    }
+
+    document.querySelectorAll("#surface-nav .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.surface === surface);
+    });
+    state.lastEvent = `Navigated to ${surface}`;
+    renderAll();
+  }
+
+  // ================= CONTEXT PRESET STRIP =================
+  function renderContextPresets() {
+    const wrap = $("#context-presets");
+    wrap.innerHTML = "";
+    const addLabel = (txt) => {
+      const s = document.createElement("span");
+      s.className = "studio-label";
+      s.textContent = txt;
+      wrap.append(s);
+    };
+    const addBtn = (label, active, onClick, warn = false) => {
+      const b = document.createElement("button");
+      b.className = `pill-btn${active ? " active" : ""}${warn ? " warn" : ""}`;
+      b.textContent = label;
+      b.onclick = onClick;
+      wrap.append(b);
+    };
+
+    if (state.mainOpen && (state.mainView === "pairing" || state.mainView === "add-device" || state.mainView === "recovery")) {
+      addLabel("Stage");
+      const stages = state.mainView === "recovery"
+        ? ["preparing", "waiting", "confirming", "credentialReady", "connecting", "expired", "failed", "recoveryUnavailable"]
+        : ["preparing", "waiting", "confirming", "credentialReady", "checking", "connecting", "completed", "createFailed", "expired", "canceled", "failed", "enrollmentUnavailable"];
+      stages.forEach((st) => {
+        addBtn(st, state.pairingStage === st, () => {
+          clearAutoPlay();
+          state.pairingStage = st;
+          state.pairingNameError = "";
+          renderAll();
+        }, ["createFailed", "expired", "canceled", "failed", "enrollmentUnavailable", "recoveryUnavailable"].includes(st));
+      });
+      addBtn("▶ Auto-play", false, () => playPairingSequence());
+    } else if (state.settingsOpen && state.settingsTab === "general") {
+      const tr = t();
+      addLabel(state.lang === "zh" ? "通用测试" : "General Sim");
+      addBtn("Login: Enabled", state.loginStatus === "enabled", () => { state.loginStatus = "enabled"; renderAll(); });
+      addBtn("Login: Approval", state.loginStatus === "requiresApproval", () => { state.loginStatus = "requiresApproval"; renderAll(); });
+      addBtn("Login: Error", state.loginStatus === "error", () => { state.loginStatus = "error"; renderAll(); }, true);
+      addBtn("Display 5 Unavail", state.savedDisplay === 5, () => { state.savedDisplay = state.savedDisplay === 5 ? 1 : 5; renderAll(); });
+      addLabel(state.lang === "zh" ? "快捷键模拟" : "Shortcut Sim");
+      const simSc = (kind) => {
+        state.shortcutError = "";
+        state.shortcutInfo = "";
+        state.shortcutPendingCommon = "";
+        if (kind === "valid") {
+          cancelShortcutCapture();
+          state.shortcut = "⌥⌘V";
+          state.lastEvent = "Registered Carbon hotkey ⌥⌘V";
+        } else if (kind === "common") {
+          state.shortcutRecording = false;
+          state.shortcutPendingCommon = "⌘C";
+          state.lastEvent = "Common macOS shortcut ⌘C requires explicit confirmation";
+        } else if (kind === "sys") {
+          cancelShortcutCapture();
+          state.shortcutError = tr.shortcutSysConflict;
+          state.lastEvent = "CopySymbolicHotKeys blocked ⌘Space";
+        } else if (kind === "orphan") {
+          state.shortcutRecording = true;
+          state.shortcutError = tr.shortcutOrphanKeyUp;
+          state.lastEvent = "Tier 1 heuristic (500ms orphaned keyUp): likely swallowed by another app";
+        } else if (kind === "modonly") {
+          state.shortcutRecording = true;
+          state.shortcutInfo = tr.shortcutModOnly;
+          state.lastEvent = "Tier 2 heuristic (500ms modifier-only release)";
+        } else if (kind === "fire") {
+          triggerGlobalShortcutCopy();
+        }
+        renderAll();
+      };
+      addBtn("⌥⌘V", false, () => simSc("valid"));
+      addBtn(state.lang === "zh" ? "常用 ⌘C" : "Common ⌘C", false, () => simSc("common"));
+      addBtn(state.lang === "zh" ? "冲突 ⌘Space" : "System ⌘Space", false, () => simSc("sys"), true);
+      addBtn(state.lang === "zh" ? "吞键提示" : "Orphaned keyUp", false, () => simSc("orphan"), true);
+      addBtn(state.lang === "zh" ? "纯修饰键提示" : "Modifiers Only", false, () => simSc("modonly"));
+      addBtn(state.lang === "zh" ? "触发复制" : "Trigger Copy", false, () => simSc("fire"));
+    } else if (state.settingsOpen && state.settingsTab === "ai") {
+      addLabel("AI Sim");
+      addBtn("Fill Custom Example", false, () => {
+        state.aiEnabled = true;
+        state.aiSource = "custom";
+        state.aiDraft = { baseUrl: "https://api.example.com/v1", model: "qwen-plus", key: "sk-demo-98123", effort: "low" };
+        state.aiReuseKey = false;
+        saveCustomAi(true);
+      });
+      addBtn(`Save Fail: ${state.aiFailSave ? "ON" : "OFF"}`, state.aiFailSave, () => {
+        state.aiFailSave = !state.aiFailSave;
+        renderAll();
+      }, true);
+      addBtn(`Key Read Fail: ${state.aiFailReveal ? "ON" : "OFF"}`, state.aiFailReveal, () => {
+        state.aiFailReveal = !state.aiFailReveal;
+        renderAll();
+      }, true);
+    } else if (state.mainOpen && state.mainView === "devices") {
+      addLabel("Main State");
+      const hasRepair = state.devices.some((d) => d.needsRepair);
+      addBtn("4 Healthy", state.registrationStatus === "Registered" && state.devices.length >= 4 && !hasRepair, () => {
+        state.registrationStatus = "Registered";
+        state.devices = [
+          { id: "p1", name: "Pixel 9 Pro", needsRepair: false },
+          { id: "p2", name: state.lang === "zh" ? "备用机" : "Work Phone", needsRepair: false },
+          { id: "p3", name: state.lang === "zh" ? "小米 15 Ultra" : "Xiaomi 15 Ultra", needsRepair: false },
+          { id: "p4", name: state.lang === "zh" ? "测试机" : "Test Phone", needsRepair: false },
+        ];
+        state.expandedDeviceId = null;
+        renderAll();
+      });
+      addBtn("4 (1 Needs Repair)", state.registrationStatus === "Registered" && hasRepair, () => {
+        state.registrationStatus = "Registered";
+        state.devices = [
+          { id: "p1", name: "Pixel 9 Pro", needsRepair: false },
+          { id: "p2", name: state.lang === "zh" ? "备用机" : "Work Phone", needsRepair: false },
+          { id: "p3", name: state.lang === "zh" ? "小米 15 Ultra" : "Xiaomi 15 Ultra", needsRepair: false },
+          { id: "p4", name: "Galaxy S24", needsRepair: true },
+        ];
+        state.expandedDeviceId = "p4";
+        renderAll();
+      });
+      addBtn("2 Healthy", state.registrationStatus === "Registered" && state.devices.length === 2 && !hasRepair, () => {
+        state.registrationStatus = "Registered";
+        state.devices = [
+          { id: "p1", name: "Pixel 9 Pro", needsRepair: false },
+          { id: "p2", name: state.lang === "zh" ? "备用机" : "Work Phone", needsRepair: false },
+        ];
+        state.expandedDeviceId = null;
+        renderAll();
+      });
+      addBtn("Empty (0)", state.registrationStatus === "Registered" && state.devices.length === 0, () => {
+        state.registrationStatus = "Registered";
+        state.devices = [];
+        state.expandedDeviceId = null;
+        renderAll();
+      });
+      ["MissingCredential", "Revoked", "Malformed", "Unavailable"].forEach((rs) => {
+        addBtn(rs, state.registrationStatus === rs, () => {
+          state.registrationStatus = rs;
+          state.devices = [];
+          state.expandedDeviceId = null;
+          renderAll();
+        }, true);
+      });
+    } else {
+      addLabel("Tip");
+      const tip = document.createElement("span");
+      tip.style.cssText = "font-size:11.5px;color:var(--studio-muted);";
+      tip.textContent = state.lang === "zh"
+        ? "点击顶部菜单栏图标、窗口红点关闭或体验设置与短信弹窗交互。"
+        : "Click the Menu Bar icon, close windows to test .accessory policy, or interact with Settings and SMS popups.";
+      wrap.append(tip);
+    }
+  }
+
+  function playPairingSequence() {
+    clearAutoPlay();
+    const seq = state.mainView === "recovery"
+      ? ["preparing", "waiting", "confirming", "credentialReady", "connecting"]
+      : ["preparing", "waiting", "confirming", "credentialReady", "checking", "connecting", "completed"];
+    seq.forEach((st, i) => {
+      autoPlayTimers.push(setTimeout(() => {
+        state.pairingStage = st;
+        renderAll();
+        if (state.mainView === "recovery" && st === "connecting") {
+          autoPlayTimers.push(setTimeout(() => {
+            state.registrationStatus = "Registered";
+            state.devices = [{ id: "p1", name: "Pixel 9 Pro", needsRepair: false }];
+            state.mainView = "devices";
+            state.backgroundPairing = null;
+            state.lastEvent = "Recovery reconciled -> returned to Main (no naming step)";
+            renderAll();
+          }, 900));
+        }
+      }, i * 850));
+    });
+  }
+
+  // ================= MENU BAR & ACTIVATION POLICY =================
+  function renderMenuBar() {
+    const tr = t();
+    const policyRegular = state.mainOpen || state.settingsOpen;
+    const left = $("#menubar-left");
+    const appleSvg = `<svg width="13" height="15" viewBox="0 0 170 170" fill="currentColor" aria-hidden="true"><path d="M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.35.13-9.13-1.9-14.34-6.08-3.69-3.03-7.61-7.82-11.77-14.37-5.93-9.36-10.67-20.13-14.22-32.33-3.55-12.19-5.32-23.91-5.32-35.14 0-13.85 3.47-25.27 10.42-34.25 6.95-8.98 15.63-13.59 26.04-13.84 4.12 0 9.6 1.29 16.46 3.87 6.86 2.58 11.26 3.9 13.21 3.96 1.45 0 6.33-1.56 14.63-4.68 8.3-3.12 15.27-4.41 20.91-3.87 15.49 1.25 27.14 7.37 34.96 18.37-13.85 8.4-20.66 20.15-20.44 35.25.22 11.76 4.4 21.55 12.54 29.36 5.66 5.42 12.22 8.75 19.68 9.99-1.58 4.86-3.36 9.57-5.34 14.13zM119.22 31.01c0 9.21-3.36 17.81-10.07 25.79-8.11 9.48-17.92 14.95-28.56 14.08-.14-1.15-.22-2.36-.22-3.63 0-8.84 3.84-18.3 11.53-27.02 3.68-4.22 8.36-7.73 14.04-10.53 5.68-2.8 11.04-4.35 16.09-4.63.14 1.98.2 3.96.2 5.94z"/></svg>`;
+
+    if (policyRegular) {
+      left.innerHTML = `
+        <span class="menubar-item" style="cursor:default;">${appleSvg}</span>
+        <button class="menubar-item app-name ${state.openMenu === "app" ? "open" : ""}" data-menu="app">${tr.appName}</button>
+        <button class="menubar-item ${state.openMenu === "edit" ? "open" : ""}" data-menu="edit">${tr.edit}</button>
+        <button class="menubar-item ${state.openMenu === "window" ? "open" : ""}" data-menu="window">${tr.window}</button>
+      `;
+    } else {
+      left.innerHTML = `
+        <span class="menubar-item" style="cursor:default;">${appleSvg}</span>
+        <span class="menubar-item app-name" style="cursor:default;opacity:0.75;">${tr.finder}</span>
+        <span class="menubar-item" style="cursor:default;opacity:0.55;font-size:11.5px;">(.accessory · LSUIElement)</span>
+      `;
+    }
+
+    left.querySelectorAll("[data-menu]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        state.openMenu = state.openMenu === btn.dataset.menu ? null : btn.dataset.menu;
+        renderMenus();
+      };
+    });
+
+    $("#menubar-tooltip").textContent = tr.appName;
+
+    // Dock visibility reflects ActivationPolicy
+    $("#dock-pinglide").classList.toggle("hidden-dock", !policyRegular);
+
+    renderMenus();
+  }
+
+  function renderMenus() {
+    const tr = t();
+    const unregistered = state.registrationStatus === "Unregistered";
+
+    const appDrop = $("#app-menu-dropdown");
+    appDrop.classList.toggle("open", state.openMenu === "app");
+    appDrop.innerHTML = `
+      <button class="ns-menu-item" id="m-app-settings" ${unregistered ? "disabled" : ""}><span>${tr.settings}</span><span class="menu-shortcut">⌘,</span></button>
+      <div class="ns-menu-sep"></div>
+      <button class="ns-menu-item" id="m-app-hide"><span>${tr.hideApp}</span><span class="menu-shortcut">⌘H</span></button>
+      <button class="ns-menu-item" disabled><span>${tr.hideOthers}</span><span class="menu-shortcut">⌥⌘H</span></button>
+      <button class="ns-menu-item" disabled><span>${tr.showAll}</span></button>
+      <div class="ns-menu-sep"></div>
+      <button class="ns-menu-item" id="m-app-quit"><span>${tr.quitApp}</span><span class="menu-shortcut">⌘Q</span></button>
+    `;
+
+    const editDrop = $("#edit-menu-dropdown");
+    editDrop.classList.toggle("open", state.openMenu === "edit");
+    editDrop.innerHTML = `
+      <button class="ns-menu-item" disabled><span>${tr.undo}</span><span class="menu-shortcut">⌘Z</span></button>
+      <button class="ns-menu-item" disabled><span>${tr.redo}</span><span class="menu-shortcut">⇧⌘Z</span></button>
+      <div class="ns-menu-sep"></div>
+      <button class="ns-menu-item" disabled><span>${tr.cut}</span><span class="menu-shortcut">⌘X</span></button>
+      <button class="ns-menu-item" disabled><span>${tr.copy}</span><span class="menu-shortcut">⌘C</span></button>
+      <button class="ns-menu-item" disabled><span>${tr.paste}</span><span class="menu-shortcut">⌘V</span></button>
+      <button class="ns-menu-item" disabled><span>${tr.selectAll}</span><span class="menu-shortcut">⌘A</span></button>
+    `;
+
+    const winDrop = $("#window-menu-dropdown");
+    winDrop.classList.toggle("open", state.openMenu === "window");
+    winDrop.innerHTML = `
+      <button class="ns-menu-item" id="m-win-min"><span>${tr.minimize}</span><span class="menu-shortcut">⌘M</span></button>
+      <button class="ns-menu-item" id="m-win-close"><span>${tr.closeWin}</span><span class="menu-shortcut">⌘W</span></button>
+    `;
+
+    const trayDrop = $("#tray-menu-dropdown");
+    trayDrop.classList.toggle("open", state.openMenu === "tray");
+    $("#status-item-btn").classList.toggle("open", state.openMenu === "tray");
+    trayDrop.innerHTML = `
+      <button class="ns-menu-item" id="m-tray-open"><span>${tr.openApp}</span></button>
+      <button class="ns-menu-item" id="m-tray-settings" ${unregistered ? "disabled" : ""}><span>${tr.settings}</span><span class="menu-shortcut">⌘,</span></button>
+      <div class="ns-menu-sep"></div>
+      <button class="ns-menu-item" id="m-tray-quit"><span>${tr.quitApp}</span><span class="menu-shortcut">⌘Q</span></button>
+    `;
+
+    const openSettingsAction = () => {
+      if (unregistered) return;
+      state.openMenu = null;
+      state.settingsOpen = true;
+      state.activeWindow = "settings";
+      renderAll();
+    };
+    const quitAction = () => {
+      state.openMenu = null;
+      cleanupSettingsTransient();
+      state.quit = true;
+      state.popups = [];
+      renderAll();
+    };
+    const hideAllWindows = () => {
+      state.openMenu = null;
+      cleanupSettingsTransient();
+      state.mainOpen = false;
+      state.settingsOpen = false;
+      state.lastEvent = "Windows hidden -> ActivationPolicy reverted to .accessory";
+      renderAll();
+    };
+
+    const bind = (id, fn) => { const el = $(id); if (el) el.onclick = (e) => { e.stopPropagation(); fn(); }; };
+    bind("#m-app-settings", openSettingsAction);
+    bind("#m-tray-settings", openSettingsAction);
+    bind("#m-app-hide", hideAllWindows);
+    bind("#m-win-min", hideAllWindows);
+    bind("#m-win-close", () => {
+      state.openMenu = null;
+      if (state.activeWindow === "settings" && state.settingsOpen) {
+        cleanupSettingsTransient();
+        state.settingsOpen = false;
+        state.activeWindow = "main";
+      } else {
+        state.mainOpen = false;
+      }
+      renderAll();
+    });
+    bind("#m-app-quit", quitAction);
+    bind("#m-tray-quit", quitAction);
+    bind("#m-tray-open", () => {
+      state.openMenu = null;
+      state.mainOpen = true;
+      state.activeWindow = "main";
+      if (state.registrationStatus === "Unregistered" && state.mainView !== "pairing") {
+        state.mainView = "welcome";
+      } else if (state.backgroundPairing) {
+        state.mainView = state.backgroundPairing.mode;
+      }
+      state.lastEvent = "Opened Main Window -> ActivationPolicy switched to .regular";
+      renderAll();
+    });
+  }
+
+  // ================= MAIN WINDOW =================
+  function renderMainWindow() {
+    const win = $("#main-window");
+    const tr = t();
+
+    win.classList.toggle("hidden-window", !state.mainOpen);
+    win.classList.toggle("inactive", state.activeWindow !== "main");
+    win.classList.toggle("active-front", state.activeWindow === "main");
+    win.classList.toggle("welcome-size", state.mainView === "welcome");
+
+    if (!state.mainOpen) return;
+
+    const showGear = state.registrationStatus !== "Unregistered" && state.mainView === "devices";
+
+    $("#main-titlebar").innerHTML = `
+      <div class="traffic-lights">
+        <button class="tl-btn tl-close" id="main-close" title="Close (⌘W — hides to Menu Bar)">×</button>
+        <button class="tl-btn tl-min" id="main-min" title="Minimize (⌘M)">−</button>
+        <button class="tl-btn tl-zoom disabled" disabled aria-label="Zoom disabled"></button>
+      </div>
+      <div class="titlebar-center">
+        <span class="titlebar-brand">
+          <img src="${APP_ICON_URI}" alt="${tr.appName}" />
+          <span>${tr.appName}</span>
+        </span>
+      </div>
+      ${showGear ? `<button class="icon-btn ${state.settingsOpen ? "active" : ""}" id="main-settings-btn" title="${tr.settings} (⌘,)" aria-label="${tr.settingsTitle}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>` : ""}
+    `;
+
+    $("#main-close").onclick = (e) => {
+      e.stopPropagation();
+      if (state.mainView === "add-device" || state.mainView === "recovery") {
+        state.backgroundPairing = { mode: state.mainView, stage: state.pairingStage };
+      }
+      state.mainOpen = false;
+      state.lastEvent = "Main closed (⌘W) -> reception/pairing continues in Menu Bar";
+      renderAll();
+    };
+    $("#main-min").onclick = (e) => {
+      e.stopPropagation();
+      state.mainOpen = false;
+      renderAll();
+    };
+    const gearBtn = $("#main-settings-btn");
+    if (gearBtn) {
+      gearBtn.onclick = (e) => {
+        e.stopPropagation();
+        state.settingsOpen = true;
+        state.activeWindow = "settings";
+        renderAll();
+      };
+    }
+
+    const body = $("#main-body");
+    if (state.mainView === "welcome") {
+      renderWelcome(body);
+    } else if (state.mainView === "devices") {
+      renderDevices(body);
+    } else {
+      renderPairing(body);
+    }
+  }
+
+  function renderWelcome(container) {
+    const tr = t();
+    const isDark = state.theme === "dark";
+    const bgOrb = isDark ? "#133a35" : "#ddf3ea";
+    const strokeCol = isDark ? "#438a7c" : "#8eb5a6";
+    const surfaceFill = isDark ? "#1b2e2b" : "#f7fffb";
+    const screenFill = isDark ? "#112220" : "#eaf6f0";
+    const cardFill = isDark ? "#233633" : "#ffffff";
+    const codeCol = isDark ? "#e7f7f4" : "#15362e";
+
+    container.innerHTML = `
+      <div class="welcome-view">
+        <div class="welcome-art-stage">
+          <svg class="welcome-svg" viewBox="0 0 384 226" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phone to Mac SMS illustration">
+            <ellipse cx="192" cy="116" rx="176" ry="96" fill="${bgOrb}" opacity="0.78"/>
+            <circle cx="302" cy="64" r="54" fill="${isDark ? "#184742" : "#cdeee4"}" opacity="0.7"/>
+            <path d="M 88 106 Q 198 10 302 98" fill="none" stroke="${strokeCol}" stroke-width="2.5" stroke-dasharray="3 8" stroke-linecap="round"/>
+
+            <!-- Android Phone -->
+            <rect x="24" y="66" width="102" height="122" rx="16" fill="${surfaceFill}" stroke="${strokeCol}" stroke-width="1.4"/>
+            <rect x="31" y="73" width="88" height="108" rx="11" fill="${screenFill}"/>
+            <rect x="44" y="83" width="28" height="3.5" rx="2" fill="${strokeCol}" opacity="0.5"/>
+            <rect x="40" y="138" width="54" height="5" rx="2.5" fill="${strokeCol}" opacity="0.35"/>
+            <rect x="40" y="150" width="38" height="5" rx="2.5" fill="${strokeCol}" opacity="0.25"/>
+            <g class="anim-phone-sms">
+              <rect x="36" y="96" width="78" height="30" rx="8" fill="#006b60"/>
+              <path d="M 45 106 h 13 v 10 h -13 z M 45 106 l 6.5 5 l 6.5 -5" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
+              <rect x="64" y="106" width="40" height="3.5" rx="1.7" fill="#e6fff6"/>
+              <rect x="64" y="114" width="26" height="3.5" rx="1.7" fill="#98dcc9"/>
+            </g>
+
+            <!-- Sleek MacBook with Notch -->
+            <rect x="166" y="76" width="184" height="114" rx="11" fill="${surfaceFill}" stroke="${strokeCol}" stroke-width="1.4"/>
+            <rect x="172" y="82" width="172" height="101" rx="7" fill="${screenFill}"/>
+            <!-- MacBook Notch & Menu Bar -->
+            <rect x="172" y="82" width="172" height="10" rx="3" fill="${isDark ? "#1a302d" : "#d7ebe3"}"/>
+            <rect x="242" y="82" width="32" height="6" rx="2.5" fill="${isDark ? "#0d1716" : "#223430"}"/>
+            <!-- MacBook Base -->
+            <rect x="148" y="189" width="220" height="9" rx="4.5" fill="${isDark ? "#2c443f" : "#c8ded5"}" stroke="${strokeCol}" stroke-width="1.2"/>
+            <rect x="236" y="189" width="44" height="3.5" rx="2" fill="${strokeCol}" opacity="0.5"/>
+
+            <!-- Flying Envelope -->
+            <g class="anim-flight">
+              <rect x="-14" y="-14" width="28" height="28" rx="8" fill="#006b60"/>
+              <path d="M -7 -4 h 14 v 9 h -14 z M -7 -4 l 7 5 l 7 -5" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
+            </g>
+
+            <!-- Top-Right macOS Notification Card -->
+            <g class="anim-mac-notif">
+              <rect x="206" y="98" width="154" height="68" rx="12" fill="${cardFill}" stroke="${strokeCol}" stroke-width="1.1"/>
+              <image href="${APP_ICON_URI}" x="217" y="109" width="22" height="22"/>
+              <text x="245" y="121" font-size="11" font-weight="600" fill="${isDark ? "#9ab5af" : "#4b6660"}">${tr.newSms}</text>
+              <text x="218" y="152" font-size="23" font-weight="700" font-family="ui-monospace, SF Mono, Menlo, monospace" fill="${codeCol}">482913</text>
+              <circle cx="337" cy="144" r="11" fill="${isDark ? "rgba(69,219,201,0.18)" : "#e2f3eb"}"/>
+              <path d="M 332 144 l 3.5 3.5 l 6.5 -7" fill="none" stroke="${isDark ? "#45dbc9" : "#006b60"}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+          </svg>
+        </div>
+
+        <div class="welcome-copy">
+          <h1>${tr.welcomeHeadline}</h1>
+          <p>${tr.welcomeSub}</p>
+          <div class="welcome-chips">
+            <span class="welcome-chip">${tr.chipMenuBar}</span>
+            <span class="welcome-chip">${tr.chipShortcut}</span>
+            <span class="welcome-chip">${tr.chipE2E}</span>
+          </div>
+        </div>
+
+        <div class="welcome-cta-row">
+          <button class="btn btn-primary welcome-cta" id="welcome-start-btn">${tr.getStarted}</button>
+        </div>
+      </div>
+    `;
+
+    $("#welcome-start-btn").onclick = () => {
+      state.mainView = "pairing";
+      state.pairingStage = "preparing";
+      state.pairingCountdown = 300;
+      state.lastEvent = "Get started -> preparing first pairing QR";
+      renderAll();
+      clearAutoPlay();
+      autoPlayTimers.push(setTimeout(() => {
+        if (state.mainView === "pairing" && state.pairingStage === "preparing") {
+          state.pairingStage = "waiting";
+          renderAll();
+        }
+      }, 950));
+    };
+  }
+
+  function renderDevices(container) {
+    const tr = t();
+    const isUnavailable = state.registrationStatus === "Unavailable";
+    const isRegistered = state.registrationStatus === "Registered";
+    const pairLabel = isUnavailable ? tr.retry : tr.pairNew;
+    const compactHideHero = isRegistered && state.devices.length > 0;
+
+    let emptyMsg = "";
+    let isErrState = false;
+    if (state.registrationStatus === "Revoked") { emptyMsg = tr.emptyRevoked; isErrState = true; }
+    else if (state.registrationStatus === "MissingCredential") { emptyMsg = tr.emptyMissingCred; isErrState = true; }
+    else if (state.registrationStatus === "Malformed") { emptyMsg = tr.emptyMalformed; isErrState = true; }
+    else if (state.registrationStatus === "Unavailable") { emptyMsg = tr.emptyUnavailable; isErrState = true; }
+    else if (state.devices.length === 0) { emptyMsg = tr.emptyRegistered; }
+
+    const phoneIconSvg = `<svg width="16" height="18" viewBox="0 0 18 22" fill="none" stroke="currentColor" stroke-width="1.6" style="color:var(--brand-text);flex-shrink:0;"><rect x="2.5" y="1.5" width="13" height="19" rx="3"/><line x1="7" y1="17" x2="11" y2="17" stroke-linecap="round"/></svg>`;
+    const chevSvg = `<svg class="chevron" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.25 7 8.75l3.5-3.5"/></svg>`;
+
+    const heroSvg = `<svg class="hero-illustration" viewBox="0 0 128 66" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <rect x="8" y="3" width="112" height="60" rx="30" fill="var(--brand-soft)"/>
+      <rect x="18" y="14" width="54" height="34" rx="5" fill="var(--win-card-bg)" stroke="var(--brand-text)" stroke-width="2"/>
+      <line x1="12" y1="51" x2="78" y2="51" stroke="var(--brand-text)" stroke-width="2.2" stroke-linecap="round"/>
+      <rect x="85" y="20" width="24" height="38" rx="5" fill="var(--win-card-bg)" stroke="var(--brand-text)" stroke-width="2"/>
+      <line x1="94" y1="52" x2="100" y2="52" stroke="var(--brand-text)" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="77" cy="37" r="12" fill="var(--brand)"/>
+      <path d="M72 37h10M77 32v10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+    </svg>`;
+
+    let listHtml = "";
+    if (emptyMsg) {
+      listHtml = `<div class="empty-state-box ${isErrState ? "is-error" : ""}">${escapeHtml(emptyMsg)}</div>`;
+    } else {
+      listHtml = `<div class="device-list">${state.devices.map((dev) => {
+        const exp = state.expandedDeviceId === dev.id;
+        return `
+          <div class="device-row ${exp ? "expanded" : ""}" data-dev-id="${dev.id}">
+            <div class="device-row-head" role="button" tabindex="0" aria-expanded="${exp}">
+              ${phoneIconSvg}
+              <span class="device-name">${escapeHtml(dev.name)}</span>
+              ${dev.needsRepair ? `<span class="repair-badge">${tr.needsRepair}</span>` : ""}
+              ${chevSvg}
+            </div>
+            <div class="device-row-editor-wrap">
+              <div class="device-row-editor-inner">
+                ${dev.needsRepair ? `
+                  <div class="device-row-editor">
+                    <div class="editor-actions">
+                      <button class="btn btn-danger btn-sm" data-delete-dev="${dev.id}">${tr.delete}</button>
+                    </div>
+                  </div>
+                ` : `
+                  <div class="device-row-editor">
+                    <label class="editor-label" for="edit-${dev.id}">${tr.deviceName}</label>
+                    <input class="mac-input ${exp && state.deviceError ? "invalid" : ""}" id="edit-${dev.id}" type="text" value="${escapeHtml(exp ? state.deviceDraft : dev.name)}" placeholder="${tr.enterDeviceName}" />
+                    ${exp && state.deviceError ? `<div class="inline-error">${escapeHtml(state.deviceError)}</div>` : ""}
+                    <div class="editor-actions">
+                      <button class="btn btn-sm" data-cancel-dev="${dev.id}">${tr.cancel}</button>
+                      <button class="btn btn-primary btn-sm" data-save-dev="${dev.id}">${tr.save}</button>
+                    </div>
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")}</div>`;
+    }
+
+    container.innerHTML = `
+      <div class="main-view">
+        ${state.backgroundPairing ? `
+          <div class="resume-banner">
+            <span>● ${tr.resumeBanner}</span>
+            <button class="btn btn-sm btn-primary" id="resume-bg-pair">${tr.resumeBtn}</button>
+          </div>
+        ` : ""}
+
+        <div class="utility-action-strip">
+          <div class="utility-meta">
+            <strong>${tr.utilityTitle}</strong>
+            <span>${tr.utilitySub(state.devices.length)}</span>
+          </div>
+          <button class="btn btn-primary btn-sm" id="utility-pair-btn">+ ${pairLabel}</button>
+        </div>
+
+        <div class="hero-card ${compactHideHero ? "compact-hide" : ""}">
+          ${heroSvg}
+          <div class="hero-copy-b">
+            <strong>${pairLabel}</strong>
+            <span>${tr.pairSubB}</span>
+          </div>
+          <button class="btn btn-primary hero-pair-btn" id="hero-pair-btn">${pairLabel}</button>
+        </div>
+
+        <div style="display:flex;flex-direction:column;flex:1;min-height:0;">
+          <div class="section-header">
+            <span class="section-title">${tr.pairedDevices}</span>
+            ${state.devices.length > 0 ? `<span style="font-size:11px;color:var(--text-tertiary);">${state.devices.length}</span>` : ""}
+          </div>
+          <div class="device-list-wrap">${listHtml}</div>
+        </div>
+      </div>
+    `;
+
+    const triggerPair = () => {
+      if (state.registrationStatus === "Unavailable") {
+        state.registrationStatus = "Registered";
+        state.devices = [{ id: "p1", name: "Pixel 9 Pro", needsRepair: false }];
+        state.lastEvent = "Retry succeeded -> storage readable, delivery resumed";
+        renderAll();
+        return;
+      }
+      if (state.registrationStatus === "MissingCredential") {
+        state.mainView = "recovery";
+      } else if (state.registrationStatus === "Revoked" || state.registrationStatus === "Malformed") {
+        state.mainView = "pairing";
+      } else {
+        state.mainView = "add-device";
+      }
+      state.pairingStage = "waiting";
+      state.pairingCountdown = 298;
+      renderAll();
+    };
+
+    const hb = $("#hero-pair-btn");
+    if (hb) hb.onclick = triggerPair;
+    const ub = $("#utility-pair-btn");
+    if (ub) ub.onclick = triggerPair;
+    const rb = $("#resume-bg-pair");
+    if (rb) {
+      rb.onclick = () => {
+        state.mainView = state.backgroundPairing.mode;
+        state.pairingStage = state.backgroundPairing.stage;
+        state.backgroundPairing = null;
+        renderAll();
+      };
+    }
+
+    const revealExpandedRow = (rowEl, smooth = true) => {
+      const wrap = container.querySelector(".device-list-wrap");
+      if (!wrap || !rowEl) return;
+      const scrollNow = () => {
+        const wRect = wrap.getBoundingClientRect();
+        const rRect = rowEl.getBoundingClientRect();
+        const pad = 6;
+        if (rRect.bottom > wRect.bottom - pad) {
+          wrap.scrollTo({
+            top: wrap.scrollTop + (rRect.bottom - wRect.bottom) + pad,
+            behavior: smooth && !state.reduceMotion ? "smooth" : "auto",
+          });
+        } else if (rRect.top < wRect.top + pad) {
+          wrap.scrollTo({
+            top: Math.max(0, wrap.scrollTop - (wRect.top - rRect.top) - pad),
+            behavior: smooth && !state.reduceMotion ? "smooth" : "auto",
+          });
+        }
+      };
+      if (state.reduceMotion) {
+        scrollNow();
+      } else {
+        // Scroll cleanly once the grid-template-rows expand animation reveals the full editor
+        setTimeout(scrollNow, 130);
+        setTimeout(scrollNow, 255);
+      }
+    };
+
+    container.querySelectorAll(".device-row-head").forEach((head) => {
+      head.onclick = () => {
+        const row = head.parentElement;
+        const id = row.dataset.devId;
+        const closing = state.expandedDeviceId === id;
+        if (closing) {
+          state.expandedDeviceId = null;
+          state.deviceError = "";
+        } else {
+          const dev = state.devices.find((d) => d.id === id);
+          state.expandedDeviceId = id;
+          state.deviceDraft = dev ? dev.name : "";
+          state.deviceError = "";
+        }
+        // Toggle class in-place so CSS grid-template-rows animates smoothly!
+        container.querySelectorAll(".device-row").forEach((r) => {
+          const isExp = r.dataset.devId === state.expandedDeviceId;
+          r.classList.toggle("expanded", isExp);
+          const h = r.querySelector(".device-row-head");
+          if (h) h.setAttribute("aria-expanded", String(isExp));
+        });
+        if (state.expandedDeviceId) {
+          const inp = $(`#edit-${state.expandedDeviceId}`);
+          if (inp) {
+            inp.value = state.deviceDraft;
+            inp.classList.remove("invalid");
+            const oldErr = inp.parentElement.querySelector(".inline-error");
+            if (oldErr) oldErr.remove();
+            setTimeout(() => inp.focus({ preventScroll: true }), 60);
+          }
+          revealExpandedRow(row, true);
+        }
+      };
+    });
+
+    if (state.expandedDeviceId) {
+      const expRow = container.querySelector(`.device-row[data-dev-id="${state.expandedDeviceId}"]`);
+      if (expRow) revealExpandedRow(expRow, false);
+    }
+
+    container.querySelectorAll(".device-row").forEach((row) => {
+      const id = row.dataset.devId;
+      const inp = row.querySelector(`#edit-${id}`);
+      if (inp) {
+        inp.oninput = () => {
+          state.deviceDraft = inp.value;
+          if (state.deviceError) {
+            state.deviceError = "";
+            const errEl = row.querySelector(".inline-error");
+            if (errEl) errEl.remove();
+            inp.classList.remove("invalid");
+          }
+        };
+        inp.onkeydown = (e) => {
+          if (e.key === "Enter") saveDeviceName(id);
+          if (e.key === "Escape") {
+            state.expandedDeviceId = null;
+            state.deviceError = "";
+            row.classList.remove("expanded");
+          }
+        };
+      }
+      const cancelBtn = row.querySelector(`[data-cancel-dev="${id}"]`);
+      if (cancelBtn) cancelBtn.onclick = () => { state.expandedDeviceId = null; state.deviceError = ""; row.classList.remove("expanded"); };
+      const saveBtn = row.querySelector(`[data-save-dev="${id}"]`);
+      if (saveBtn) saveBtn.onclick = () => saveDeviceName(id);
+      const delBtn = row.querySelector(`[data-delete-dev="${id}"]`);
+      if (delBtn) {
+        delBtn.onclick = () => {
+          state.devices = state.devices.filter((d) => d.id !== id);
+          state.expandedDeviceId = null;
+          state.lastEvent = "Deleted unreadable local Pairing (other Senders unaffected)";
+          renderAll();
+        };
+      }
+    });
+  }
+
+  function validateDeviceName(raw, excludeId = null) {
+    const tr = t();
+    const trimmed = raw.trim();
+    const codePoints = [...trimmed].length;
+    if (codePoints === 0) return { ok: false, error: tr.nameErrEmpty };
+    if (codePoints > 40) return { ok: false, error: tr.nameErrLong };
+    const lower = trimmed.toLowerCase();
+    const dup = state.devices.some((d) => d.id !== excludeId && d.name.trim().toLowerCase() === lower);
+    if (dup) return { ok: false, error: tr.nameErrDup };
+    return { ok: true, value: trimmed };
+  }
+
+  function saveDeviceName(id) {
+    const res = validateDeviceName(state.deviceDraft, id);
+    if (!res.ok) {
+      state.deviceError = res.error;
+      renderMainWindow();
+      const inp = $(`#edit-${id}`);
+      if (inp) inp.focus();
+      return;
+    }
+    const dev = state.devices.find((d) => d.id === id);
+    if (dev) dev.name = res.value;
+    state.expandedDeviceId = null;
+    state.deviceError = "";
+    state.lastEvent = `Renamed Sender to "${res.value}"`;
+    renderAll();
+  }
+
+  // ================= PAIRING / ADD DEVICE / RECOVERY =================
+  function formatCountdown(sec) {
+    const s = Math.max(0, sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function renderPairing(container) {
+    const tr = t();
+    const isAdd = state.mainView === "add-device";
+    const isRec = state.mainView === "recovery";
+    const st = state.pairingStage;
+    const loading = ["preparing", "confirming", "credentialReady", "checking", "connecting"].includes(st);
+    const waiting = st === "waiting";
+    const completed = st === "completed";
+    const problem = !loading && !waiting && !completed;
+
+    const title = isAdd ? tr.addDeviceTitle : isRec ? tr.recoveryTitle : tr.pairingTitle;
+    const showEscapeHeader = st === "enrollmentUnavailable" || (isRec && (waiting || (problem && st !== "recoveryUnavailable")));
+    const statusText = waiting ? `${tr.stage.waiting}${formatCountdown(state.pairingCountdown)}` : tr.stage[st];
+
+    let qrInner = "";
+    if (waiting) {
+      qrInner = QR_SVG;
+    } else if (loading) {
+      qrInner = QR_LOADING_SVG;
+    } else if (completed) {
+      qrInner = `<div style="width:68px;height:68px;border-radius:50%;background:var(--brand-soft);display:grid;place-items:center;">
+        <svg width="32" height="32" viewBox="0 0 28 28" fill="none" stroke="var(--brand-text)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 14.5 11.2 20.5 23 8.5"/></svg>
+      </div>`;
+    } else {
+      qrInner = `<div style="width:68px;height:68px;border-radius:50%;background:var(--danger-soft);display:grid;place-items:center;font-size:32px;font-weight:700;color:var(--danger);">!</div>`;
+    }
+
+    const problemActionLabel = st === "recoveryUnavailable" ? tr.registerNewReceiver
+      : st === "enrollmentUnavailable" ? tr.tryAgain : tr.refreshQr;
+
+    container.innerHTML = `
+      <div class="pairing-view">
+        <div class="pairing-subheader">
+          <div class="pairing-title-group">
+            ${(isAdd || isRec) ? `<button class="icon-btn" id="pair-back-btn" aria-label="Back">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.5 5.5 8l5 4.5"/></svg>
+            </button>` : ""}
+            <h2 class="pairing-title">${title}</h2>
+          </div>
+          ${showEscapeHeader ? `<button class="btn btn-sm" id="pair-escape-btn">${tr.registerNewReceiver}</button>` : ""}
+        </div>
+
+        <div class="qr-frame ${waiting ? "" : "non-qr"}">${qrInner}</div>
+
+        <div class="qr-status ${problem ? "problem" : ""}">${escapeHtml(statusText)}</div>
+        ${waiting ? `<div class="qr-hint">${isRec ? tr.recoveryHint : tr.scanHint}</div>` : ""}
+
+        ${problem ? `<button class="btn ${st === "recoveryUnavailable" ? "btn-primary" : ""}" id="pair-problem-btn">${problemActionLabel}</button>` : ""}
+
+        ${completed ? `
+          <div class="pairing-name-form">
+            <label class="editor-label" for="pair-name-input">${tr.deviceName}</label>
+            <input class="mac-input ${state.pairingNameError ? "invalid" : ""}" id="pair-name-input" type="text" value="${escapeHtml(state.pairingNameDraft)}" placeholder="${tr.enterDeviceName}" />
+            ${state.pairingNameError ? `<div class="inline-error">${escapeHtml(state.pairingNameError)}</div>` : ""}
+            <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+              <button class="btn btn-primary" id="pair-done-btn">${tr.done}</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `;
+
+    const backBtn = $("#pair-back-btn");
+    if (backBtn) {
+      backBtn.onclick = () => {
+        if (waiting || loading) {
+          state.backgroundPairing = { mode: state.mainView, stage: state.pairingStage };
+        }
+        state.mainView = "devices";
+        state.lastEvent = "Navigated back non-blockingly -> pairing stays active";
+        renderAll();
+      };
+    }
+
+    const escBtn = $("#pair-escape-btn");
+    if (escBtn) {
+      escBtn.onclick = () => {
+        state.mainView = "pairing";
+        state.pairingStage = "waiting";
+        state.pairingCountdown = 300;
+        state.lastEvent = "Escape hatch -> started fresh Receiver registration";
+        renderAll();
+      };
+    }
+
+    const probBtn = $("#pair-problem-btn");
+    if (probBtn) {
+      probBtn.onclick = () => {
+        if (st === "recoveryUnavailable") {
+          state.mainView = "pairing";
+        }
+        state.pairingStage = "preparing";
+        state.pairingCountdown = 300;
+        renderAll();
+        clearAutoPlay();
+        autoPlayTimers.push(setTimeout(() => {
+          state.pairingStage = "waiting";
+          renderAll();
+        }, 700));
+      };
+    }
+
+    const nameInp = $("#pair-name-input");
+    if (nameInp) {
+      nameInp.oninput = () => {
+        state.pairingNameDraft = nameInp.value;
+        if (state.pairingNameError) {
+          state.pairingNameError = "";
+          nameInp.classList.remove("invalid");
+          const e = container.querySelector(".inline-error");
+          if (e) e.remove();
+        }
+      };
+      nameInp.onkeydown = (e) => { if (e.key === "Enter") finishPairingNaming(); };
+    }
+    const doneBtn = $("#pair-done-btn");
+    if (doneBtn) doneBtn.onclick = finishPairingNaming;
+  }
+
+  function finishPairingNaming() {
+    const res = validateDeviceName(state.pairingNameDraft);
+    if (!res.ok) {
+      state.pairingNameError = res.error;
+      renderMainWindow();
+      const inp = $("#pair-name-input");
+      if (inp) inp.focus();
+      return;
+    }
+    state.registrationStatus = "Registered";
+    state.devices.push({ id: `p${Date.now()}`, name: res.value, needsRepair: false });
+    state.pairingNameDraft = "";
+    state.pairingNameError = "";
+    state.backgroundPairing = null;
+    state.mainView = "devices";
+    state.lastEvent = `Paired "${res.value}" -> entered Main Devices`;
+    renderAll();
+  }
+
+  // ================= SEPARATE SETTINGS WINDOW =================
+  function renderSettingsWindow(animateHeight = true) {
+    const win = $("#settings-window");
+    const tr = t();
+    const wasVisible = !win.classList.contains("hidden-window");
+    const prevHeight = wasVisible ? win.getBoundingClientRect().height : 0;
+
+    win.classList.toggle("hidden-window", !state.settingsOpen);
+    win.classList.toggle("inactive", state.activeWindow !== "settings");
+    win.classList.toggle("active-front", state.activeWindow === "settings");
+    if (!state.settingsOpen) {
+      clearTimeout(settingsHeightTimer);
+      win.style.height = "";
+      win.classList.remove("animating-height");
+      return;
+    }
+
+    const gearSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+    const sparkleSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.5l-1.9-5.4L5 10.2l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg>`;
+
+    $("#settings-titlebar").innerHTML = `
+      <div class="settings-top-row">
+        <div class="traffic-lights">
+          <button class="tl-btn tl-close" id="settings-close" title="Close Settings (⌘W)">×</button>
+          <button class="tl-btn tl-min" id="settings-min" title="Minimize">−</button>
+          <button class="tl-btn tl-zoom disabled" disabled aria-label="Zoom disabled"></button>
+        </div>
+        <span class="settings-win-title">${tr.settingsTitle}</span>
+        <span style="width:44px;"></span>
+      </div>
+      <div class="settings-tabs" role="tablist">
+        <button class="settings-tab ${state.settingsTab === "general" ? "active" : ""}" data-stab="general" role="tab">
+          ${gearSvg}<span>${tr.tabGeneral}</span>
+        </button>
+        <button class="settings-tab ${state.settingsTab === "ai" ? "active" : ""}" data-stab="ai" role="tab">
+          ${sparkleSvg}<span>${tr.tabAi}</span>
+        </button>
+      </div>
+    `;
+
+    $("#settings-close").onclick = (e) => {
+      e.stopPropagation();
+      cleanupSettingsTransient();
+      state.settingsOpen = false;
+      state.activeWindow = "main";
+      state.lastEvent = "Settings closed -> cancelled recorder, hid display overlays, discarded incomplete AI draft";
+      renderAll();
+    };
+    $("#settings-min").onclick = (e) => {
+      e.stopPropagation();
+      cleanupSettingsTransient();
+      state.settingsOpen = false;
+      renderAll();
+    };
+
+    $("#settings-titlebar").querySelectorAll("[data-stab]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (state.settingsTab !== btn.dataset.stab) {
+          cleanupSettingsTransient();
+          state.settingsTab = btn.dataset.stab;
+          renderAll();
+        }
+      };
+    });
+
+    const body = $("#settings-body");
+    if (state.settingsTab === "general") {
+      renderGeneralTab(body);
+    } else {
+      renderAiTab(body);
+    }
+
+    // Smooth macOS NSWindow.setFrame(animate: true) height transition without transient scrollbar flash
+    if (animateHeight && wasVisible && prevHeight > 0 && !state.reduceMotion) {
+      clearTimeout(settingsHeightTimer);
+      win.classList.add("animating-height");
+      win.style.transition = "none";
+      win.style.height = "auto";
+      const maxH = parseFloat(getComputedStyle(win).maxHeight) || 520;
+      const targetHeight = Math.min(maxH, Math.ceil(win.getBoundingClientRect().height));
+      if (Math.abs(targetHeight - prevHeight) > 1.5) {
+        win.style.height = `${prevHeight}px`;
+        void win.offsetHeight;
+        win.style.transition = "";
+        win.style.height = `${targetHeight}px`;
+        const finish = () => {
+          clearTimeout(settingsHeightTimer);
+          win.removeEventListener("transitionend", onEnd);
+          win.style.height = "";
+          win.classList.remove("animating-height");
+        };
+        const onEnd = (ev) => {
+          if (ev.target === win && ev.propertyName === "height") finish();
+        };
+        win.addEventListener("transitionend", onEnd);
+        settingsHeightTimer = setTimeout(finish, 300);
+      } else {
+        win.style.height = "";
+        win.style.transition = "";
+        win.classList.remove("animating-height");
+      }
+    } else {
+      win.style.height = "";
+      win.style.transition = "";
+      win.classList.remove("animating-height");
+    }
+  }
+
+  function displayLabel(n) {
+    const tr = t();
+    if (n > state.displayCount) return tr.displayUnavail(n);
+    return n === 1 ? tr.displayPrimary(n) : tr.displayOther(n);
+  }
+
+  function renderGeneralTab(container) {
+    const tr = t();
+    const loginOn = state.loginStatus === "enabled";
+    const scLabel = state.shortcutRecording
+      ? (state.shortcutPreview || tr.recordingHint)
+      : (state.shortcut || tr.unassigned);
+
+    container.innerHTML = `
+      <div class="settings-section">
+        <div class="setting-row">
+          <div class="setting-row-main">
+            <div class="setting-label-col"><span class="setting-label">${tr.interfaceLang}</span></div>
+            <div class="setting-control-col">
+              <select class="mac-select" id="set-lang-select">
+                <option value="system" ${state.langMode === "system" ? "selected" : ""}>${tr.followSystem}</option>
+                <option value="zh" ${state.langMode === "zh" ? "selected" : ""}>简体中文</option>
+                <option value="en" ${state.langMode === "en" ? "selected" : ""}>English</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-row-main">
+            <div class="setting-label-col"><span class="setting-label">${tr.launchAtLogin}</span></div>
+            <div class="setting-control-col">
+              <button class="mac-switch ${loginOn ? "on" : ""}" id="set-login-switch" role="switch" aria-checked="${loginOn}"></button>
+            </div>
+          </div>
+          ${state.loginStatus === "requiresApproval" ? `
+            <div class="setting-sub" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:2px;">
+              <span>${tr.loginApprovalNote}</span>
+              <button class="btn btn-sm" id="btn-open-login-items">${tr.openLoginItems}</button>
+            </div>
+          ` : ""}
+          ${state.loginStatus === "error" ? `<div class="inline-error">${tr.loginSaveErr}</div>` : ""}
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="setting-row">
+          <div class="setting-row-main">
+            <div class="setting-label-col">
+              <span class="setting-label">${tr.copyShortcut}</span>
+              ${state.shortcutRecording ? `<span class="setting-sub">${tr.escCancel}</span>` : ""}
+            </div>
+            <div class="setting-control-col">
+              <button class="shortcut-pill ${state.shortcutRecording ? "recording" : ""} ${!state.shortcut && !state.shortcutRecording ? "unassigned" : ""}" id="shortcut-recorder-btn">${escapeHtml(scLabel)}</button>
+              <button class="btn btn-sm" id="shortcut-clear-btn" ${!state.shortcut ? "disabled" : ""}>${tr.clear}</button>
+            </div>
+          </div>
+          ${state.shortcutPendingCommon ? `
+            <div class="shortcut-confirm-bar reveal-fade">
+              <span>${state.shortcutPendingCommon}: ${tr.shortcutCommonConfirm}</span>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" id="sc-cancel-common">${tr.cancel}</button>
+                <button class="btn btn-sm btn-primary" id="sc-confirm-common">${tr.confirmUse}</button>
+              </div>
+            </div>
+          ` : ""}
+          ${state.shortcutError ? `<div class="inline-error reveal-fade">${escapeHtml(state.shortcutError)}</div>` : ""}
+          ${state.shortcutInfo ? `<div class="inline-info reveal-fade">${escapeHtml(state.shortcutInfo)}</div>` : ""}
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="setting-row">
+          <div class="setting-row-main">
+            <div class="setting-label-col"><span class="setting-label">${tr.popupDisplay}</span></div>
+            <div class="setting-control-col">
+              <div class="display-picker-wrap">
+                <button class="btn btn-sm" id="display-picker-btn" style="min-width:176px;justify-content:space-between;">
+                  <span>${escapeHtml(displayLabel(state.savedDisplay))}</span>
+                  <span style="opacity:0.65;">▾</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-row-main">
+            <div class="setting-label-col"><span class="setting-label">${tr.popupDuration}</span></div>
+            <div class="setting-control-col">
+              <input class="mac-input ${state.popupDurationError ? "invalid" : ""}" id="set-duration-input" style="width:68px;text-align:right;font-variant-numeric:tabular-nums;" value="${escapeHtml(state.popupDurationDraft)}" />
+              <span style="font-size:12.5px;color:var(--text-secondary);">${tr.secUnit}</span>
+            </div>
+          </div>
+          ${state.popupDurationError ? `<div class="inline-error">${escapeHtml(state.popupDurationError)}</div>` : ""}
+        </div>
+      </div>
+    `;
+
+    $("#set-lang-select").onchange = (e) => {
+      state.langMode = e.target.value;
+      state.lang = state.langMode === "en" ? "en" : "zh";
+      syncLangButtons();
+      state.lastEvent = `Interface language changed live -> ${state.langMode}`;
+      renderAll();
+    };
+
+    $("#set-login-switch").onclick = () => {
+      state.loginStatus = state.loginStatus === "enabled" ? "disabled" : "enabled";
+      state.lastEvent = `SMAppService.mainApp -> ${state.loginStatus}`;
+      renderAll();
+    };
+    const openLoginBtn = $("#btn-open-login-items");
+    if (openLoginBtn) {
+      openLoginBtn.onclick = () => {
+        state.lastEvent = "Called SMAppService.openSystemSettingsLoginItems()";
+        renderStateStrip();
+      };
+    }
+
+    $("#shortcut-recorder-btn").onclick = (e) => {
+      e.stopPropagation();
+      state.shortcutRecording = !state.shortcutRecording;
+      state.shortcutPreview = "";
+      state.shortcutPendingCommon = "";
+      state.shortcutError = "";
+      state.shortcutInfo = "";
+      state.lastEvent = state.shortcutRecording ? "Option A+ Shortcut Recorder armed (paused active hotkey)" : "Shortcut recording cancelled";
+      renderAll();
+    };
+    $("#shortcut-clear-btn").onclick = () => {
+      cancelShortcutCapture();
+      state.shortcut = "";
+      state.shortcutError = "";
+      state.shortcutInfo = "";
+      state.lastEvent = "Cleared global copy shortcut";
+      renderAll();
+    };
+    const confC = $("#sc-confirm-common");
+    if (confC) {
+      confC.onclick = () => {
+        state.shortcut = state.shortcutPendingCommon;
+        cancelShortcutCapture();
+        state.shortcutError = "";
+        state.shortcutInfo = "";
+        state.lastEvent = `Confirmed common shortcut ${state.shortcut}`;
+        renderAll();
+      };
+    }
+    const cancC = $("#sc-cancel-common");
+    if (cancC) {
+      cancC.onclick = () => {
+        cancelShortcutCapture();
+        renderAll();
+      };
+    }
+
+    $("#display-picker-btn").onclick = (e) => {
+      e.stopPropagation();
+      state.displayPickerOpen = !state.displayPickerOpen;
+      const overlay = $("#display-overlay");
+      const dd = $("#floating-display-dropdown");
+      overlay.classList.toggle("visible", state.displayPickerOpen);
+
+      if (state.displayPickerOpen) {
+        const miniGroup = $("#display-mini-group");
+        if (miniGroup) {
+          miniGroup.innerHTML = Array.from({ length: state.displayCount - 1 }, (_, i) => i + 2).map((n) => `
+            <div class="display-mini-second">
+              <span class="display-mini-label">${escapeHtml(tr.displayOther(n))}</span>
+              <span class="display-mini-num">${n}</span>
+            </div>
+          `).join("");
+        }
+
+        const btnRect = $("#display-picker-btn").getBoundingClientRect();
+        const areaRect = $("#desktop-workarea").getBoundingClientRect();
+        dd.style.left = `${Math.max(8, btnRect.left - areaRect.left)}px`;
+        dd.style.top = `${btnRect.bottom - areaRect.top + 4}px`;
+        dd.style.right = "auto";
+        dd.style.minWidth = `${Math.max(196, btnRect.width)}px`;
+        dd.innerHTML = `
+          <div class="display-dropdown-scroll" id="display-dropdown-scroll">
+            ${Array.from({ length: state.displayCount }, (_, i) => i + 1).map((n) => `
+              <button class="display-opt" data-pick-display="${n}">
+                <span class="check">${state.savedDisplay === n ? "✓" : ""}</span>
+                <span>${escapeHtml(displayLabel(n))}</span>
+              </button>
+            `).join("")}
+          </div>
+        `;
+        dd.classList.add("open");
+        dd.onclick = (ev) => ev.stopPropagation();
+        dd.querySelectorAll("[data-pick-display]").forEach((opt) => {
+          opt.onclick = (ev) => {
+            ev.stopPropagation();
+            state.savedDisplay = Number(opt.dataset.pickDisplay);
+            closeDisplayPicker();
+            state.lastEvent = `Saved popup display -> Display ${state.savedDisplay}`;
+            renderAll();
+          };
+        });
+        if (state.savedDisplay > 3 && state.savedDisplay <= state.displayCount) {
+          const sc = $("#display-dropdown-scroll");
+          if (sc) sc.scrollTop = (state.savedDisplay - 3) * 34;
+        }
+        state.lastEvent = `Opened Display Picker (4 displays, max 3 visible + scroll) -> showing Display ID overlays 1–${state.displayCount}`;
+      } else {
+        dd.classList.remove("open");
+        state.lastEvent = "Closed Display Picker -> tore down overlays";
+      }
+      renderStateStrip();
+    };
+
+    const durInp = $("#set-duration-input");
+    const applyDuration = () => {
+      const raw = durInp.value.trim();
+      state.popupDurationDraft = raw;
+      if (!/^[1-9]\d*$/.test(raw)) {
+        state.popupDurationError = tr.durationErr;
+      } else {
+        state.popupDuration = Number(raw);
+        state.popupDurationError = "";
+        state.lastEvent = `Saved popup duration -> ${state.popupDuration}s (applies to new popups)`;
+      }
+      renderAll();
+    };
+    durInp.onblur = applyDuration;
+    durInp.onkeydown = (e) => { if (e.key === "Enter") applyDuration(); };
+  }
+
+  function validEndpointOrigin(val) {
+    if (!/^https?:\/\//i.test(val)) return null;
+    try {
+      const u = new URL(val);
+      if (u.protocol === "https:" || u.hostname === "localhost" || u.hostname === "[::1]" || /^127(?:\.\d+){3}$/.test(u.hostname)) {
+        return u.origin;
+      }
+    } catch { return null; }
+    return null;
+  }
+
+  function saveCustomAi(explicit = false) {
+    const tr = t();
+    const url = state.aiDraft.baseUrl.trim();
+    const origin = validEndpointOrigin(url);
+    const model = state.aiDraft.model.trim();
+    const hasKey = state.aiReuseKey || state.aiDraft.key.trim().length > 0;
+
+    if (!origin) {
+      state.aiFeedback = url || explicit ? tr.aiUrlErr : tr.aiMissing;
+      state.aiFeedbackError = Boolean(url || explicit);
+      renderAll();
+      return;
+    }
+    if (!model) {
+      state.aiFeedback = explicit ? tr.aiModelErr : tr.aiMissing;
+      state.aiFeedbackError = explicit;
+      renderAll();
+      return;
+    }
+    if (!hasKey) {
+      state.aiFeedback = explicit ? tr.aiKeyErr : tr.aiMissing;
+      state.aiFeedbackError = explicit;
+      renderAll();
+      return;
+    }
+    if (state.aiFailSave) {
+      state.aiFeedback = tr.saveFailed;
+      state.aiFeedbackError = true;
+      renderAll();
+      return;
+    }
+
+    state.aiSavedCustom = {
+      baseUrl: url,
+      model,
+      key: state.aiReuseKey && state.aiSavedCustom ? state.aiSavedCustom.key : state.aiDraft.key.trim(),
+      effort: state.aiDraft.effort.trim(),
+    };
+    state.aiDraft.key = "";
+    state.aiReuseKey = true;
+    state.aiKeyRevealed = false;
+    state.aiFeedback = "";
+    state.aiFeedbackError = false;
+    state.lastEvent = `Saved Custom AI model (${model} @ ${origin}) via core-settings.json`;
+    renderAll();
+  }
+
+  function renderAiTab(container) {
+    const tr = t();
+    const isCustom = state.aiSource === "custom";
+    const keyPlaceholder = state.aiReuseKey && !state.aiKeyRevealed ? "••••••••" : tr.enterKey;
+    const keyVal = state.aiKeyRevealed && state.aiReuseKey && state.aiSavedCustom
+      ? state.aiSavedCustom.key
+      : state.aiDraft.key;
+
+    container.innerHTML = `
+      <div class="settings-section">
+        <div class="setting-row">
+          <div class="setting-row-main">
+            <div class="setting-label-col">
+              <span class="setting-label">${tr.aiToggleLabel}</span>
+            </div>
+            <div class="setting-control-col">
+              <button class="mac-switch ${state.aiEnabled ? "on" : ""}" id="ai-enable-switch" role="switch" aria-checked="${state.aiEnabled}"></button>
+            </div>
+          </div>
+          <div class="setting-sub">${tr.aiDisclosure}</div>
+          ${state.aiFailSave && !state.aiEnabled ? `<div class="inline-error">${tr.saveFailed}</div>` : ""}
+        </div>
+      </div>
+
+      ${state.aiEnabled ? `
+        <div class="settings-section reveal-fade">
+          <div class="setting-row">
+            <div class="setting-row-main">
+              <div class="setting-label-col"><span class="setting-label">${tr.modelSource}</span></div>
+              <div class="setting-control-col">
+                <select class="mac-select" id="ai-source-select">
+                  <option value="builtin" ${!isCustom ? "selected" : ""}>${tr.builtIn}</option>
+                  <option value="custom" ${isCustom ? "selected" : ""}>${tr.custom}</option>
+                </select>
+              </div>
+            </div>
+
+            ${isCustom ? `
+              <div class="ai-field-grid reveal-fade">
+                <div class="ai-field-row">
+                  <label for="ai-url">${tr.baseUrl}</label>
+                  <input class="mac-input" id="ai-url" value="${escapeHtml(state.aiDraft.baseUrl)}" placeholder="https://api.example.com/v1" />
+                </div>
+                <div class="ai-field-row">
+                  <label for="ai-model">${tr.modelName}</label>
+                  <input class="mac-input" id="ai-model" value="${escapeHtml(state.aiDraft.model)}" placeholder="${tr.modelName}" />
+                </div>
+                <div class="ai-field-row">
+                  <label for="ai-key">${tr.apiKey}</label>
+                  <div class="api-key-wrap">
+                    <input class="mac-input" id="ai-key" type="${state.aiKeyRevealed ? "text" : "password"}" value="${escapeHtml(keyVal)}" placeholder="${keyPlaceholder}" />
+                    <button class="reveal-btn" id="ai-reveal-btn" type="button">${state.aiKeyRevealed ? tr.hide : tr.show}</button>
+                  </div>
+                </div>
+                <div class="ai-field-row">
+                  <label for="ai-effort">${tr.effort}</label>
+                  <input class="mac-input" id="ai-effort" value="${escapeHtml(state.aiDraft.effort)}" placeholder="${tr.effortPh}" />
+                </div>
+                ${state.aiFeedback ? `<div class="${state.aiFeedbackError ? "inline-error" : "inline-info"}">${escapeHtml(state.aiFeedback)}</div>` : ""}
+                ${state.aiFailReveal ? `<div class="inline-error">${tr.revealFailed}</div>` : ""}
+              </div>
+            ` : ""}
+          </div>
+        </div>
+      ` : ""}
+    `;
+
+    $("#ai-enable-switch").onclick = () => {
+      state.aiEnabled = !state.aiEnabled;
+      if (!state.aiEnabled) {
+        discardIncompleteAiDraft();
+        // Cancel any in-flight extraction on visible popups smoothly in-place
+        state.popups.forEach((p) => {
+          if (p.extracting) {
+            p.extracting = false;
+            p.pendingOtp = "";
+            finishSmsExtractionInDom(p.id, "");
+          }
+        });
+        state.lastEvent = "AI disabled -> cancelled in-flight extraction, discarded incomplete draft";
+      } else {
+        state.lastEvent = `AI enabled (${state.aiSource})`;
+      }
+      renderAll();
+    };
+
+    const srcSel = $("#ai-source-select");
+    if (srcSel) {
+      srcSel.onchange = () => {
+        discardIncompleteAiDraft();
+        state.aiSource = srcSel.value;
+        state.lastEvent = `AI model source -> ${state.aiSource}`;
+        renderAll();
+      };
+    }
+
+    if (state.aiEnabled && isCustom) {
+      const bindField = (id, prop) => {
+        const el = $(id);
+        if (!el) return;
+        el.oninput = () => {
+          const prevOrigin = validEndpointOrigin(state.aiDraft.baseUrl);
+          state.aiDraft[prop] = el.value;
+          if (prop === "baseUrl") {
+            const nextOrigin = validEndpointOrigin(el.value.trim());
+            if (prevOrigin !== nextOrigin) {
+              state.aiReuseKey = Boolean(state.aiSavedCustom && nextOrigin && nextOrigin === validEndpointOrigin(state.aiSavedCustom.baseUrl));
+              state.aiDraft.key = "";
+              state.aiKeyRevealed = false;
+            }
+          }
+          if (prop === "key") {
+            state.aiReuseKey = false;
+          }
+        };
+        el.onblur = () => saveCustomAi(false);
+        el.onkeydown = (e) => { if (e.key === "Enter") saveCustomAi(true); };
+      };
+      bindField("#ai-url", "baseUrl");
+      bindField("#ai-model", "model");
+      bindField("#ai-key", "key");
+      bindField("#ai-effort", "effort");
+
+      const revBtn = $("#ai-reveal-btn");
+      if (revBtn) {
+        revBtn.onclick = () => {
+          if (state.aiKeyRevealed) {
+            state.aiKeyRevealed = false;
+            renderSettingsWindow();
+            return;
+          }
+          if (state.aiFailReveal) {
+            state.lastEvent = "reveal_custom_key() failed -> inline error shown";
+            renderSettingsWindow();
+            return;
+          }
+          state.aiKeyRevealed = true;
+          renderSettingsWindow();
+        };
+      }
+    }
+  }
+
+  // ================= FLOATING TOP-RIGHT SMS POPUPS =================
+  function getDefaultSenderName(idx = 0) {
+    if (state.devices.length === 0) return state.lang === "zh" ? "我的设备" : "My Phone";
+    return state.devices[idx % state.devices.length].name;
+  }
+
+  function triggerGlobalShortcutCopy() {
+    if (state.locked) {
+      state.lastEvent = "Global shortcut ignored (screen locked)";
+      return;
+    }
+    if (!state.latestOtp) {
+      state.lastEvent = "Global shortcut no-op (no latest OTP)";
+      return;
+    }
+    state.lastClipboard = `${state.latestOtp} [TransientType + ConcealedType]`;
+    state.lastEvent = `Shortcut ${state.shortcut || "(manual)"} copied "${state.latestOtp}" silently with NSPasteboard privacy markers`;
+    renderStateStrip();
+  }
+
+  function pushSms({ sms, otp = "", senderIdx = 0, aiDelay = 0, animate = true }) {
+    const sender = getDefaultSenderName(senderIdx);
+    if (state.locked) {
+      // Locked interval: Core still authenticates & extracts; retain highest-ordering candidate
+      state.lockedCandidates.push({ sms, otp, sender });
+      if (otp) state.latestOtp = otp;
+      state.lastEvent = `Locked arrival queued (${state.lockedCandidates.length} in interval); popups stay hidden`;
+      renderStateStrip();
+      return;
+    }
+
+    const id = state.nextPopupId++;
+    const shouldExtract = canExtractAi() && aiDelay > 0;
+    const item = {
+      id,
+      sms,
+      otp: shouldExtract ? "" : otp,
+      pendingOtp: otp,
+      sender,
+      extracting: shouldExtract,
+      duration: state.popupDuration,
+      remaining: state.popupDuration,
+    };
+
+    if (!shouldExtract && otp) state.latestOtp = otp;
+
+    // Prepend (newest on TOP, stacking downward!)
+    state.popups.unshift(item);
+
+    // Enforce global max 5
+    while (state.popups.length > 5) {
+      state.popups.pop();
+    }
+
+    renderSmsStack(animate ? id : null, animate);
+    evictIfOverflow();
+
+    if (shouldExtract) {
+      setTimeout(() => {
+        const live = state.popups.find((p) => p.id === id);
+        if (!live || !live.extracting) return;
+        live.extracting = false;
+        if (live.pendingOtp) {
+          live.otp = live.pendingOtp;
+          state.latestOtp = live.pendingOtp;
+          state.lastEvent = `AI extracted code "${live.otp}" -> smoothly expanded popup height downward`;
+          finishSmsExtractionInDom(id, live.otp);
+          setTimeout(() => evictIfOverflow(), 330);
+        } else {
+          state.lastEvent = "AI returned no code -> faded out extracting status silently";
+          finishSmsExtractionInDom(id, "");
+        }
+        renderStateStrip();
+      }, aiDelay);
+    }
+
+    renderStateStrip();
+  }
+
+  function finishSmsExtractionInDom(id, otp) {
+    const anchor = $("#sms-stack");
+    const card = anchor.querySelector(`[data-popup-id="${id}"]`);
+    if (!card) return;
+    const statusEl = card.querySelector(".sms-extracting");
+    if (statusEl) {
+      statusEl.classList.add("fading-out");
+      setTimeout(() => statusEl.remove(), state.reduceMotion ? 0 : 160);
+    }
+    if (otp) {
+      const collapseEl = card.querySelector(".sms-otp-collapse");
+      const codeEl = card.querySelector(".sms-otp-code");
+      const copyBtn = card.querySelector("[data-copy-popup]");
+      if (codeEl) {
+        codeEl.textContent = otp;
+        codeEl.title = otp;
+      }
+      if (copyBtn) {
+        copyBtn.innerHTML = `<span>${t().copyCode}</span>${state.shortcut ? `<span class="copy-kbd">${escapeHtml(state.shortcut)}</span>` : ""}`;
+      }
+      if (collapseEl) {
+        // Trigger smooth grid-template-rows: 0fr -> 1fr expansion on next frame!
+        void collapseEl.offsetHeight;
+        requestAnimationFrame(() => {
+          collapseEl.classList.remove("collapsed");
+        });
+      }
+    }
+  }
+
+  function evictIfOverflow() {
+    const anchor = $("#sms-stack");
+    const maxH = $("#desktop-workarea").clientHeight - 88;
+    let changed = false;
+    while (state.popups.length > 1 && anchor.scrollHeight > maxH) {
+      const evicted = state.popups.pop();
+      changed = true;
+      const el = anchor.querySelector(`[data-popup-id="${evicted.id}"]`);
+      if (el) el.remove();
+    }
+    if (changed) renderStateStrip();
+  }
+
+  function dismissPopup(id, reason = "Dismissed popup") {
+    const anchor = $("#sms-stack");
+    const card = anchor.querySelector(`[data-popup-id="${id}"]`);
+    state.popups = state.popups.filter((p) => p.id !== id);
+    state.lastEvent = reason;
+    if (card && !state.reduceMotion && card.animate) {
+      const oldRects = new Map();
+      anchor.querySelectorAll(".sms-card").forEach((el) => {
+        const cid = Number(el.dataset.popupId);
+        if (cid !== id) oldRects.set(cid, el.getBoundingClientRect());
+      });
+      card.style.pointerEvents = "none";
+      const rect = card.getBoundingClientRect();
+      const areaRect = $("#desktop-workarea").getBoundingClientRect();
+      card.style.position = "absolute";
+      card.style.left = `${rect.left - areaRect.left}px`;
+      card.style.top = `${rect.top - areaRect.top}px`;
+      card.style.width = `${rect.width}px`;
+      card.style.zIndex = "45";
+      $("#desktop-workarea").append(card);
+      card.animate(
+        [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(16px)" }],
+        { duration: 170, easing: "ease-out" }
+      ).onfinish = () => card.remove();
+
+      // FLIP remaining cards upward smoothly
+      anchor.querySelectorAll(".sms-card").forEach((el) => {
+        const cid = Number(el.dataset.popupId);
+        if (oldRects.has(cid) && el.animate) {
+          const dy = oldRects.get(cid).top - el.getBoundingClientRect().top;
+          if (Math.abs(dy) > 1) {
+            el.animate(
+              [{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+              { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+            );
+          }
+        }
+      });
+    } else if (card) {
+      card.remove();
+    }
+    renderStateStrip();
+  }
+
+  function createSmsCardElement(p) {
+    const tr = t();
+    const phoneSvg = `<svg width="10" height="13" viewBox="0 0 12 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="1" width="9" height="14" rx="2"/><line x1="4.5" y1="12.5" x2="7.5" y2="12.5" stroke-linecap="round"/></svg>`;
+    const hasOtp = Boolean(p.otp);
+    const card = document.createElement("article");
+    card.className = "sms-card";
+    card.dataset.popupId = String(p.id);
+    card.innerHTML = `
+      <button class="sms-close-x" data-close-popup="${p.id}" aria-label="Dismiss" title="Dismiss">×</button>
+      <div class="sms-header">
+        <div class="sms-app-meta">
+          <img src="${APP_ICON_URI}" alt="${tr.appName}" />
+          <span class="sms-app-title">${tr.appName}</span>
+          <span class="sms-inline-sender">· ${escapeHtml(p.sender)}</span>
+        </div>
+        ${p.extracting ? `
+          <span class="sms-extracting">
+            <span class="dots"><i></i><i></i><i></i></span>
+            <span class="sms-extract-label">${tr.extracting}</span>
+          </span>
+        ` : ``}
+      </div>
+
+      <div class="sms-otp-collapse ${hasOtp ? "" : "collapsed"}">
+        <div class="sms-otp-collapse-inner">
+          <div class="sms-otp-row">
+            <span class="sms-otp-code" title="${escapeHtml(p.otp)}">${escapeHtml(p.otp)}</span>
+            <button class="btn sms-copy-btn" data-copy-popup="${p.id}">
+              <span>${tr.copyCode}</span>
+              ${state.shortcut ? `<span class="copy-kbd">${escapeHtml(state.shortcut)}</span>` : ""}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sms-body">${escapeHtml(p.sms)}</div>
+
+      <div class="sms-footer">
+        <span class="sms-sender">${phoneSvg}<span class="sms-sender-text">${escapeHtml(p.sender)}</span></span>
+      </div>
+    `;
+
+    card.onclick = () => dismissPopup(p.id, "Clicked popup -> dismissed immediately");
+    card.querySelector("[data-close-popup]").onclick = (e) => {
+      e.stopPropagation();
+      dismissPopup(p.id, "Clicked hover × -> dismissed popup");
+    };
+    card.querySelector("[data-copy-popup]").onclick = (e) => {
+      e.stopPropagation();
+      const item = state.popups.find((x) => x.id === p.id);
+      if (item && item.otp) {
+        state.lastClipboard = `${item.otp} [TransientType + ConcealedType]`;
+        try { navigator.clipboard?.writeText(item.otp).catch(() => {}); } catch {}
+        dismissPopup(p.id, `Copied full OTP "${item.otp}" silently (TransientType + ConcealedType) & dismissed`);
+      }
+    };
+    card.querySelector(".sms-body").addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+    return card;
+  }
+
+  function renderSmsStack(incomingId = null, shouldAnimate = true) {
+    const tr = t();
+    const anchor = $("#sms-stack");
+    const existing = new Map();
+    const oldRects = new Map();
+    anchor.querySelectorAll(".sms-card").forEach((el) => {
+      const id = Number(el.dataset.popupId);
+      existing.set(id, el);
+      oldRects.set(id, el.getBoundingClientRect());
+    });
+
+    const liveIds = new Set(state.popups.map((p) => p.id));
+    existing.forEach((el, id) => {
+      if (!liveIds.has(id)) el.remove();
+    });
+
+    // Reconcile DOM nodes in order WITHOUT destroying existing live cards!
+    state.popups.forEach((p, idx) => {
+      let card = existing.get(p.id);
+      if (!card) {
+        card = createSmsCardElement(p);
+      } else {
+        // Keep localized strings & shortcut hints synced in-place
+        const titleEl = card.querySelector(".sms-app-title");
+        if (titleEl) titleEl.textContent = tr.appName;
+        const extLabel = card.querySelector(".sms-extract-label");
+        if (extLabel) extLabel.textContent = tr.extracting;
+        const copyBtn = card.querySelector("[data-copy-popup]");
+        if (copyBtn) {
+          copyBtn.innerHTML = `<span>${tr.copyCode}</span>${state.shortcut ? `<span class="copy-kbd">${escapeHtml(state.shortcut)}</span>` : ""}`;
+        }
+      }
+      const refNode = anchor.children[idx] || null;
+      if (card !== refNode) {
+        anchor.insertBefore(card, refNode);
+      }
+    });
+
+    // FLIP downward glide for existing cards, slide-in for incoming card
+    if (shouldAnimate && !state.reduceMotion) {
+      anchor.querySelectorAll(".sms-card").forEach((card) => {
+        const id = Number(card.dataset.popupId);
+        if (!card.animate) return;
+        if (id === incomingId) {
+          card.animate(
+            [{ opacity: 0, transform: "translateX(18px) scale(0.98)" }, { opacity: 1, transform: "none" }],
+            { duration: 210, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+          );
+        } else if (oldRects.has(id)) {
+          const dy = oldRects.get(id).top - card.getBoundingClientRect().top;
+          if (Math.abs(dy) > 1) {
+            card.animate(
+              [{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+              { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+            );
+          }
+        }
+      });
+    }
+  }
+
+  // ================= OVERLAYS, HUD & STATE INSPECTOR =================
+  function renderOverlaysAndHud() {
+    const tr = t();
+    const policy = (state.mainOpen || state.settingsOpen) ? ".regular" : ".accessory";
+
+    $("#lock-overlay").classList.toggle("visible", state.locked);
+    $("#lock-sub").textContent = `${tr.lockSub}${state.lockedCandidates.length ? ` (${state.lockedCandidates.length} queued)` : ""}`;
+    $("#lock-send-sms-btn").textContent = tr.lockSendSms;
+    $("#lock-unlock-btn").textContent = tr.unlockBtn;
+
+    $("#quit-overlay").classList.toggle("visible", state.quit);
+    $("#quit-title").textContent = tr.quitTitle;
+    $("#quit-desc").textContent = tr.quitDesc;
+    $("#relaunch-btn").textContent = tr.relaunch;
+
+    $("#desktop-hud").innerHTML = `
+      <div class="hud-chip">Policy: ${policy} ${policy === ".accessory" ? "(no Dock / menu)" : "(Dock + App Menu)"}</div>
+      <div class="hud-chip">Material: ${state.material === "glass" ? "macOS 26 Liquid Glass" : "macOS 14–15 Vibrancy"} · ${state.theme}</div>
+    `;
+  }
+
+  function renderStateStrip() {
+    const policy = (state.mainOpen || state.settingsOpen) ? ".regular" : ".accessory";
+    const aiSummary = !state.aiEnabled ? "OFF" : state.aiSource === "builtin" ? "Built-in · Bailian" : (state.aiSavedCustom ? `Custom (${state.aiSavedCustom.model})` : "Custom (unconfigured)");
+    $("#state-strip").innerHTML = `
+      <span class="state-kv">Design <strong>Approved (A Windows + B SMS)</strong></span>
+      <span class="state-kv">ActivationPolicy <strong>${policy}</strong></span>
+      <span class="state-kv">Registration <strong>${state.registrationStatus}</strong></span>
+      <span class="state-kv">Shortcut <strong>${state.shortcut || "Unassigned"}</strong></span>
+      <span class="state-kv">Display <strong>#${state.savedDisplay} (${state.popupDuration}s)</strong></span>
+      <span class="state-kv">AI <strong>${escapeHtml(aiSummary)}</strong></span>
+      <span class="state-kv">Popups <strong>${state.popups.length}/5</strong></span>
+      <span class="state-kv">NSPasteboard <strong>${escapeHtml(state.lastClipboard || "—")}</strong></span>
+      <span class="state-kv" style="margin-left:auto;">Event <strong>${escapeHtml(state.lastEvent)}</strong></span>
+    `;
+  }
+
+  function renderAll() {
+    document.documentElement.dataset.theme = state.theme;
+    document.documentElement.dataset.material = state.material;
+    document.documentElement.classList.toggle("reduce-motion", state.reduceMotion);
+    renderContextPresets();
+    renderMenuBar();
+    renderMainWindow();
+    renderSettingsWindow();
+    renderSmsStack();
+    renderOverlaysAndHud();
+    renderStateStrip();
+  }
+
+  function syncLangButtons() {
+    document.querySelectorAll("#lang-toggle .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.langVal === state.lang);
+    });
+  }
+
+  // ================= EVENT WIRING =================
+  function wireEvents() {
+    // Surface switcher
+    document.querySelectorAll("#surface-nav .seg-btn").forEach((b) => {
+      b.onclick = () => selectSurface(b.dataset.surface);
+    });
+
+    // Theme, Material, Language, Reduce Motion
+    document.querySelectorAll("#theme-toggle .seg-btn").forEach((b) => {
+      b.onclick = () => {
+        state.theme = b.dataset.themeVal;
+        document.querySelectorAll("#theme-toggle .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        renderAll();
+      };
+    });
+    document.querySelectorAll("#material-toggle .seg-btn").forEach((b) => {
+      b.onclick = () => {
+        state.material = b.dataset.materialVal;
+        document.querySelectorAll("#material-toggle .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        renderAll();
+      };
+    });
+    document.querySelectorAll("#lang-toggle .seg-btn").forEach((b) => {
+      b.onclick = () => {
+        state.lang = b.dataset.langVal;
+        state.langMode = state.lang;
+        syncLangButtons();
+        renderAll();
+      };
+    });
+    $("#reduce-motion-btn").onclick = (e) => {
+      state.reduceMotion = !state.reduceMotion;
+      e.target.classList.toggle("active", state.reduceMotion);
+      e.target.setAttribute("aria-pressed", String(state.reduceMotion));
+      renderAll();
+    };
+
+    // Menu Bar StatusItem (left & right click open same native NSMenu, hover shows live tooltip)
+    const statusBtn = $("#status-item-btn");
+    const toggleTray = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.openMenu = state.openMenu === "tray" ? null : "tray";
+      $("#menubar-tooltip").classList.remove("visible");
+      renderMenus();
+    };
+    statusBtn.onclick = toggleTray;
+    statusBtn.oncontextmenu = toggleTray;
+    statusBtn.onmouseenter = () => {
+      if (state.openMenu !== "tray") $("#menubar-tooltip").classList.add("visible");
+    };
+    statusBtn.onmouseleave = () => $("#menubar-tooltip").classList.remove("visible");
+
+    // Window focus clicks & outside clicks close dropdown menus / display picker
+    $("#main-window").onmousedown = () => {
+      if (state.activeWindow !== "main") {
+        state.activeWindow = "main";
+        closeDisplayPicker();
+        cancelShortcutCapture();
+        renderAll();
+      }
+    };
+    $("#settings-window").onmousedown = () => {
+      if (state.activeWindow !== "settings") {
+        state.activeWindow = "settings";
+        renderAll();
+      }
+    };
+    $("#dock-pinglide").onclick = () => {
+      state.mainOpen = true;
+      state.activeWindow = "main";
+      renderAll();
+    };
+    document.addEventListener("click", () => {
+      let changed = false;
+      if (state.openMenu) { state.openMenu = null; changed = true; }
+      if (state.displayPickerOpen) { closeDisplayPicker(); changed = true; }
+      if (changed) renderAll();
+    });
+
+    // SMS Demo buttons
+    $("#btn-send-otp").onclick = () => pushSms({
+      sms: state.lang === "zh"
+        ? "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。"
+        : "[Pin Glide] Test SMS verification code: 482913. Do not use for real login.",
+      otp: "482913",
+      aiDelay: 1200,
+    });
+    $("#btn-send-batch").onclick = () => {
+      pushSms({ sms: "【鹊信】登录验证码 482913，5 分钟内有效。", otp: "482913", senderIdx: 0, aiDelay: 1900 });
+      pushSms({ sms: "【鹊信】订单 12345678 已送达前台，请及时领取。", otp: "", senderIdx: 1, aiDelay: 1200 });
+      pushSms({ sms: "G-038271 is your Google verification code.", otp: "038271", senderIdx: 1, aiDelay: 750 });
+    };
+    $("#btn-send-long").onclick = () => pushSms({
+      sms: state.lang === "zh"
+        ? "【鹊信】验证码 482913。\n\n短信原文第 1 段：所有内容按收到的原文完整显示，不省略、不改写。\n\n短信原文第 2 段：在卡片达到最大高度后，正文区域原生平滑滚动，顶部标题、验证码行与底部来源设备保持固定。\n\n短信原文第 3 段：继续滚动可查看全部条款与提示信息。"
+        : "[Pin Glide] Code 482913.\n\nParagraph 1: Original SMS text is displayed verbatim without rewriting or truncation.\n\nParagraph 2: Once the popup reaches max height, the body scrolls smoothly while the header, OTP row, and Sender footer stay pinned.\n\nParagraph 3: Scroll further to inspect the full message body.",
+      otp: "482913",
+      aiDelay: 0,
+    });
+    $("#btn-send-longcode").onclick = () => pushSms({
+      sms: state.lang === "zh"
+        ? "您的原始验证码为 ABC-482913-XYZ-LONG-ORIGINAL-VALUE。"
+        : "Your verification token is ABC-482913-XYZ-LONG-ORIGINAL-VALUE.",
+      otp: "ABC-482913-XYZ-LONG-ORIGINAL-VALUE",
+      aiDelay: 0,
+    });
+    $("#btn-send-nootp").onclick = () => pushSms({
+      sms: state.lang === "zh"
+        ? "【鹊信】您的包裹已送达前台。\n请于 20:00 前领取。"
+        : "[Pin Glide] Your package arrived at the front desk.\nPlease pick it up before 20:00.",
+      otp: "",
+      aiDelay: 0,
+    });
+    $("#btn-clear-sms").onclick = () => {
+      state.popups = [];
+      state.lastEvent = "Cleared all floating SMS popups";
+      renderAll();
+    };
+
+    // Lock / Unlock flow
+    $("#btn-lock-sim").onclick = () => {
+      state.locked = true;
+      state.lockedCandidates = [];
+      state.popups = [];
+      state.lastEvent = "Screen locked -> cleared visible popups immediately";
+      renderAll();
+    };
+    $("#lock-send-sms-btn").onclick = () => {
+      const code = String(100000 + Math.floor(Math.random() * 899999));
+      pushSms({
+        sms: state.lang === "zh"
+          ? `【鹊信】锁屏期间收到的验证码 ${code}，解锁后将自动展示。`
+          : `[Pin Glide] Verification code ${code} received while locked.`,
+        otp: code,
+      });
+      renderOverlaysAndHud();
+    };
+    $("#lock-unlock-btn").onclick = () => {
+      state.locked = false;
+      const latest = state.lockedCandidates[state.lockedCandidates.length - 1];
+      state.lockedCandidates = [];
+      renderAll();
+      if (latest) {
+        pushSms({ sms: latest.sms, otp: latest.otp, aiDelay: 0 });
+        state.lastEvent = `Unlocked -> displayed 1 highest-ordering locked-interval SMS (${latest.otp}) fully rendered`;
+        renderStateStrip();
+      } else {
+        state.lastEvent = "Unlocked -> global shortcut restored immediately";
+        renderStateStrip();
+      }
+    };
+
+    $("#relaunch-btn").onclick = () => {
+      state.quit = false;
+      state.mainOpen = true;
+      state.activeWindow = "main";
+      state.lastEvent = "Relaunched Pin Glide";
+      renderAll();
+    };
+
+    // Keyboard handling: Option A+ Shortcut Recorder
+    document.addEventListener("keydown", (e) => {
+      if (state.shortcutRecording) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          cancelShortcutCapture();
+          state.lastEvent = "Cancelled shortcut capture (Esc)";
+          renderAll();
+          return;
+        }
+        const mods = `${e.ctrlKey ? "⌃" : ""}${e.altKey ? "⌥" : ""}${e.shiftKey ? "⇧" : ""}${e.metaKey ? "⌘" : ""}`;
+        const isModOnly = ["Control", "Alt", "Shift", "Meta"].includes(e.key);
+        if (isModOnly) {
+          state.shortcutPreview = mods ? `${mods}…` : "";
+          renderSettingsWindow(false);
+          return;
+        }
+        if (!mods) {
+          state.shortcutError = t().shortcutModOnly;
+          renderAll();
+          return;
+        }
+        const keyLabel = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+        const chord = `${mods}${keyLabel}`;
+        const menuConflicts = new Set(["⌘Q", "⌘W", "⌘M", "⌘H", "⌘,"]);
+        const sysConflicts = new Set(["⌘Space", "⌃Space", "⇧⌘3", "⇧⌘4"]);
+        const commonList = new Set(["⌘C", "⌘V", "⌘X", "⌘A", "⌘S", "⌘F", "⌘T", "⌥⌘D"]);
+
+        if (menuConflicts.has(chord)) {
+          cancelShortcutCapture();
+          state.shortcutError = t().shortcutMenuConflict;
+        } else if (sysConflicts.has(chord)) {
+          cancelShortcutCapture();
+          state.shortcutError = t().shortcutSysConflict;
+        } else if (commonList.has(chord)) {
+          state.shortcutRecording = false;
+          state.shortcutPendingCommon = chord;
+          state.shortcutError = "";
+        } else {
+          cancelShortcutCapture();
+          state.shortcut = chord;
+          state.shortcutError = "";
+          state.shortcutInfo = "";
+          state.lastEvent = `Captured & registered shortcut ${chord}`;
+        }
+        renderAll();
+      }
+    });
+
+    // Live 1s timer for Pairing countdown & strict SMS popup countdown (no hover pause!)
+    countdownInterval = setInterval(() => {
+      if (state.mainOpen && (state.mainView === "pairing" || state.mainView === "add-device" || state.mainView === "recovery") && state.pairingStage === "waiting") {
+        state.pairingCountdown = Math.max(0, state.pairingCountdown - 1);
+        if (state.pairingCountdown === 0) {
+          state.pairingStage = "expired";
+          renderMainWindow();
+        } else {
+          const stEl = $("#main-body .qr-status");
+          if (stEl) stEl.textContent = `${t().stage.waiting}${formatCountdown(state.pairingCountdown)}`;
+        }
+      }
+      if (state.popups.length > 0 && !state.locked) {
+        state.popups.forEach((p) => { p.remaining -= 1; });
+        const expired = state.popups.filter((p) => p.remaining <= 0);
+        if (expired.length > 0) {
+          expired.forEach((p) => dismissPopup(p.id, "Oldest popup expired (strict countdown, no hover pause)"));
+        }
+      }
+    }, 1000);
+  }
+
+  // Boot approved macOS UI reference
+  function init() {
+    wireEvents();
+    renderAll();
+
+    // Seed two realistic top-right SMS popups on initial load (settled, no boot animation)
+    pushSms({
+      sms: "【鹊信】您的包裹已送达前台。\n请于 20:00 前领取。",
+      otp: "",
+      senderIdx: 1,
+      aiDelay: 0,
+      animate: false,
+    });
+    pushSms({
+      sms: "【鹊信】这是一条测试短信，验证码 482913。请勿用于真实登录。",
+      otp: "482913",
+      senderIdx: 0,
+      aiDelay: 0,
+      animate: false,
+    });
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
