@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4
+
+- Select first PATH match for Get-Command in Windows packaging scripts (#170)
+- Wire packaging --check guardrails, clean-room release workflows, static-CRT checks, and architecture docs (#168)
+- Cut over windows-app, quality gates, and CI to hydrated receiver-core v0.1.0 and single-stack rustls (#167)
+- Decouple Windows packaging version parsing from cargo metadata and enable prebuilt-nasm Cargo builds (#166)
+- Add Sigstore attestation verification, --update, and --local junction support to Core sync (#165)
+- Pin core.lock.json and add Core Source Bundle sync CLI (#163)
+- Add cross-platform quality tool lockfile, OS-aware installer, and CI status-gate evaluator (#162)
+
 ## 0.1.3
 
 - Choose the SMS popup display in Windows Settings (#141)
