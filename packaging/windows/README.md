@@ -248,8 +248,9 @@ Run the isolated installer lifecycle test after building:
   -Installer .\target\packaging\windows\Pin-Glide-Setup-x64-unsigned.exe
 ```
 
-The test verifies the actual installer's version resources against Cargo
-metadata, then uses synthetic state and unique file paths and registry names.
+The test verifies the actual installer's version resources against
+`crates/windows-app/Cargo.toml`, then uses synthetic state and unique file
+paths and registry names.
 It exercises rejected packaging origins, version metadata, first install, a
 running Receiver's instance guard, rollback after a blocked binary replacement
 or unreadable registry metadata, startup migration, uninstall retry, and clean

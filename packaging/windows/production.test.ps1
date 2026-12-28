@@ -44,12 +44,14 @@ if (!(Test-Path -LiteralPath $cargoConfigPath -PathType Leaf)) {
     throw 'Missing repository Cargo configuration (.cargo/config.toml).'
 }
 $cargoConfig = [IO.File]::ReadAllText($cargoConfigPath)
-$envSections = @([regex]::Split($cargoConfig, '(?m)(?=^\[)') | Where-Object {
-    $_.StartsWith("[env]`n", [StringComparison]::Ordinal) -or
-    $_.StartsWith("[env]`r`n", [StringComparison]::Ordinal)
-})
-if ($envSections.Count -ne 1 -or [regex]::Matches($envSections[0], '(?m)^AWS_LC_SYS_PREBUILT_NASM = "1"\r?$').Count -ne 1) {
-    throw 'Expected AWS_LC_SYS_PREBUILT_NASM = "1" under [env] in .cargo/config.toml.'
+$envMatches = [regex]::Matches($cargoConfig, '(?ms)^\[env\]\r?\n(.*?)(?=^\[|\z)')
+if ($envMatches.Count -ne 1) {
+    throw 'Expected one [env] section in .cargo/config.toml.'
+}
+$envBody = $envMatches[0].Groups[1].Value
+if ([regex]::Matches($envBody, '(?m)^AWS_LC_SYS_PREBUILT_NASM(?:\s*=|\s*\.)').Count -ne 1 -or
+    [regex]::Matches($envBody, '(?m)^AWS_LC_SYS_PREBUILT_NASM\s*=\s*"1"(?:\s*#[^\r\n]*)?\r?$').Count -ne 1) {
+    throw 'Expected a single AWS_LC_SYS_PREBUILT_NASM = "1" entry under [env] in .cargo/config.toml.'
 }
 
 & {
@@ -60,9 +62,12 @@ if ($envSections.Count -ne 1 -or [regex]::Matches($envSections[0], '(?m)^AWS_LC_
     $manifestPath = Join-Path $manifestDir 'Cargo.toml'
     try {
         New-Item -ItemType Directory -Force $manifestDir | Out-Null
+        $lockText = [IO.File]::ReadAllText((Join-Path $root 'Cargo.lock'))
+        $lockMatch = [regex]::Match($lockText, '(?m)^\[\[package\]\]\r?\nname = "windows-app"\r?\nversion = "([^"\r\n]+)"\r?$')
+        if (!$lockMatch.Success) { throw 'Expected windows-app package entry in Cargo.lock.' }
         $repoVersion = Get-WindowsProductVersion $root
-        if ($repoVersion -cnotmatch '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z') {
-            throw "Unexpected repository windows-app version: $repoVersion"
+        if ($repoVersion -cne $lockMatch.Groups[1].Value) {
+            throw "Repository windows-app version '$repoVersion' did not match Cargo.lock '$($lockMatch.Groups[1].Value)'."
         }
 
         $lfManifest = "[package]`nname = `"windows-app`"`nversion = `"1.2.3`"`n`n[dependencies]`nother = `"9.9.9`"`nversion = `"8.8.8`"`n"
@@ -77,9 +82,11 @@ if ($envSections.Count -ne 1 -or [regex]::Matches($envSections[0], '(?m)^AWS_LC_
             throw 'Expected Get-WindowsProductVersion to parse CRLF manifest at Windows resource limit.'
         }
 
+        $unicodeDigit = [char]0x0663
         $invalidManifests = @(
             @{ Content = "[dependencies]`nname = `"windows-app`"`nversion = `"1.2.3`"`n"; Error = 'windows-app' }
             @{ Content = "[package]`nname = `"other`"`nversion = `"1.2.3`"`n"; Error = 'windows-app' }
+            @{ Content = "[package]`nname = `"windows-app`"`nname = `"windows-app`"`nversion = `"1.2.3`"`n"; Error = 'windows-app' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2.3`"`n`n[package]`nname = `"windows-app`"`nversion = `"1.2.4`"`n"; Error = 'windows-app' }
             @{ Content = "[package]`nname = `"windows-app`"`n`n[dependencies]`nversion = `"1.2.3`"`n"; Error = 'version' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion.workspace = true`n"; Error = 'version' }
@@ -89,6 +96,7 @@ if ($envSections.Count -ne 1 -or [regex]::Matches($envSections[0], '(?m)^AWS_LC_
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"01.2.3`"`n"; Error = 'version' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2`"`n"; Error = 'version' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2.3-beta`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2.1$unicodeDigit`"`n"; Error = 'stable Cargo version' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"65536.0.0`"`n"; Error = 'Windows version resource' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"0.65536.0`"`n"; Error = 'Windows version resource' }
             @{ Content = "[package]`nname = `"windows-app`"`nversion = `"0.0.65536`"`n"; Error = 'Windows version resource' }

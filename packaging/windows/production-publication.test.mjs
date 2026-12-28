@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { releaseIdentity, preparePublication, publishRelease, readCandidate, recoverCandidate, runPublication } from "./production-publication.mjs";
+import { releaseIdentity, preparePublication, publishRelease, readCandidate, readPackageInfo, recoverCandidate, runPublication } from "./production-publication.mjs";
 
 const commit = "a".repeat(40);
 const newerCommit = "b".repeat(40);
@@ -106,19 +105,17 @@ function pathWithoutCargo(t) {
   return [fakeBin, ...filtered].join(delimiter);
 }
 
-test("publication package metadata comes from the Windows packaging helpers without cargo or .core", async (t) => {
+test("publication package metadata comes from the Windows packaging helpers without cargo or .core", (t) => {
   const env = { ...process.env, PATH: pathWithoutCargo(t) };
-  const output = execFileSync("powershell.exe", [
-    "-NoProfile", "-NonInteractive", "-File", "packaging/windows/production-package-info.ps1",
-  ], { encoding: "utf8", env });
-  const info = JSON.parse(output);
-  const manifest = readFileSync("crates/windows-app/Cargo.toml", "utf8");
-  const expectedVersion = /^\[package\]\r?\n(?:(?!^\[)[\s\S])*?^version = "([^"]+)"\r?$/m.exec(manifest)?.[1];
-  assert.ok(expectedVersion, "Expected version in crates/windows-app/Cargo.toml");
+  const info = readPackageInfo(undefined, env);
+  const lockText = readFileSync("Cargo.lock", "utf8");
+  const expectedVersion = /^\[\[package\]\]\r?\nname = "windows-app"\r?\nversion = "([^"\r\n]+)"\r?$/m.exec(lockText)?.[1];
+  assert.ok(expectedVersion, "Expected windows-app version in Cargo.lock");
   assert.equal(info.version, expectedVersion);
   assert.deepEqual(info.filenames, packageInfo.filenames);
 
-  // Verify production package info and prepare/recovery work in a minimal checkout with no Cargo.toml workspace or .core/.
+  // Verify production-publication.mjs loads package metadata and builds release identity
+  // from a minimal checkout with no root Cargo.toml, Cargo.lock, .core/, or cargo on PATH.
   const minimalRoot = mkdtempSync(join(tmpdir(), "minimal-release-"));
   t.after(() => rmSync(minimalRoot, { recursive: true, force: true }));
   mkdirSync(join(minimalRoot, "packaging/windows"), { recursive: true });
@@ -128,30 +125,11 @@ test("publication package metadata comes from the Windows packaging helpers with
   writeFileSync(join(minimalRoot, "crates/windows-app/Cargo.toml"), '[package]\nname = "windows-app"\nversion = "0.1.0"\n');
   assert.equal(existsSync(join(minimalRoot, ".core")), false);
   assert.equal(existsSync(join(minimalRoot, "Cargo.toml")), false);
+  assert.equal(existsSync(join(minimalRoot, "Cargo.lock")), false);
 
-  const isolatedInfo = JSON.parse(execFileSync("powershell.exe", [
-    "-NoProfile", "-NonInteractive", "-File", join(minimalRoot, "packaging/windows/production-package-info.ps1"),
-  ], { cwd: minimalRoot, encoding: "utf8", env }));
+  const isolatedInfo = readPackageInfo(minimalRoot, env);
   assert.deepEqual(isolatedInfo, packageInfo);
-
-  const directory = fixture(t);
-  const { api, state } = repository();
-  state.artifacts = [{ name: "production-release-candidate", expired: false }];
-  const outputFile = join(directory, "github-output");
-  const publicationEnv = {
-    GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main",
-    AUTHORIZED_COMMIT: commit, GITHUB_SHA: commit, GITHUB_RUN_ID: "123", GITHUB_OUTPUT: outputFile,
-  };
-  const publicationContext = {
-    env: publicationEnv, commit, packageInfo: isolatedInfo, changelog, api, directory,
-    download: (_runId, _name, destination) => writeCandidate(destination),
-  };
-  await runPublication("prepare", publicationContext);
-  assert.equal(readFileSync(outputFile, "utf8"), "plan=publish\n");
-  await runPublication("publish", publicationContext);
-  writeFileSync(outputFile, "");
-  await runPublication("prepare", { ...publicationContext, download: unexpectedDownload });
-  assert.equal(readFileSync(outputFile, "utf8"), "plan=complete\n");
+  assert.deepEqual(releaseIdentity(commit, isolatedInfo, changelog), identity);
 });
 
 test("candidate identity and digest must agree with the authorized release", (t) => {

@@ -28,7 +28,7 @@ function Get-WindowsProductVersion([string] $root) {
         throw 'Expected one version entry in the windows-app [package] section.'
     }
     $version = $versionMatches[0].Groups[1].Value
-    if ($version -cnotmatch '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z') {
+    if ($version -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
         throw "Expected a stable Cargo version in crates/windows-app/Cargo.toml, found '$version'."
     }
     foreach ($part in $Matches[1], $Matches[2], $Matches[3]) {

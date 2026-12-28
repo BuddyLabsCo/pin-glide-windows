@@ -98,17 +98,22 @@ function Assert-Registered {
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name UninstallString) -eq $uninstallCommand) 'Apps & features entry is missing the uninstaller'
 }
 
+function Resolve-CanonicalPath([string] $path) {
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        return (Get-Item -LiteralPath $path).FullName
+    }
+    return $path
+}
+
 function Assert-ShortcutResource($path, [string] $expectedModule, [int] $expectedId, [string] $message) {
     $actual = [BrandResources]::ShortcutResource($path)
     $suffix = ",$expectedId"
     Assert ($null -ne $actual -and $actual.EndsWith($suffix)) $message
     $actualModule = $actual.Substring(0, $actual.Length - $suffix.Length)
-    $resolvedActual = if (Test-Path -LiteralPath $actualModule -PathType Leaf) {
-        (Get-Item -LiteralPath $actualModule).FullName
-    } else {
-        $actualModule
-    }
-    Assert ($resolvedActual -eq $expectedModule) $message
+    $segments = $actualModule -split '[\\/]'
+    Assert ([IO.Path]::IsPathRooted($actualModule) -and $actualModule -match '\A[A-Za-z]:\\' -and
+        ($segments -notcontains '.') -and ($segments -notcontains '..')) $message
+    Assert ((Resolve-CanonicalPath $actualModule) -eq (Resolve-CanonicalPath $expectedModule)) $message
 }
 
 function Assert-LocalizedMetadata($language) {
