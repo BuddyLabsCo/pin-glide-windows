@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync,
-  statSync, symlinkSync, unlinkSync, writeFileSync,
+  lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync,
+  rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { homedir as osHomedir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve, sep, win32 } from "node:path";
@@ -46,10 +46,33 @@ Modes:
   --check               Verify .core/, .sync-state.json, hydrated metadata, and rust-toolchain.toml offline
   -h, --help            Show this help message`;
 
+const ALLOWED_FLAGS_BY_MODE = {
+  sync: new Set(["noCache", "verifyAttestation"]),
+  update: new Set(["noCache"]),
+  local: new Set(),
+  check: new Set(),
+};
+
 function assertValidReleaseTag(tag) {
   if (typeof tag !== "string" || !RELEASE_TAG_RE.test(tag)) {
     throw new Error(`Invalid release tag: ${JSON.stringify(tag)} (expected vX.Y.Z).\n${USAGE}`);
   }
+}
+
+function readFlagValue(argv, index, flag, missingMessage) {
+  const arg = argv[index];
+  if (arg === flag) {
+    const next = argv[index + 1];
+    if (!next || !next.trim() || next.startsWith("-")) {
+      throw new Error(`${missingMessage}\n${USAGE}`);
+    }
+    return { value: next, nextIndex: index + 1 };
+  }
+  const value = arg.slice(`${flag}=`.length);
+  if (!value.trim()) {
+    throw new Error(`${missingMessage}\n${USAGE}`);
+  }
+  return { value, nextIndex: index };
 }
 
 export function parseArgs(argv) {
@@ -91,40 +114,21 @@ export function parseArgs(argv) {
     }
     if (arg === "--update" || arg.startsWith("--update=")) {
       setMode("update", "--update");
-      let value;
-      if (arg === "--update") {
-        const next = argv[i + 1];
-        if (!next || next.startsWith("-")) {
-          throw new Error(`Missing release tag for --update (expected vX.Y.Z).\n${USAGE}`);
-        }
-        value = next;
-        i += 1;
-      } else {
-        value = arg.slice("--update=".length);
-        if (!value) {
-          throw new Error(`Missing release tag for --update (expected vX.Y.Z).\n${USAGE}`);
-        }
-      }
+      const { value, nextIndex } = readFlagValue(
+        argv,
+        i,
+        "--update",
+        "Missing release tag for --update (expected vX.Y.Z).",
+      );
+      i = nextIndex;
       assertValidReleaseTag(value);
       targetTag = value;
       continue;
     }
     if (arg === "--local" || arg.startsWith("--local=")) {
       setMode("local", "--local");
-      let value;
-      if (arg === "--local") {
-        const next = argv[i + 1];
-        if (!next || !next.trim() || next.startsWith("-")) {
-          throw new Error(`Missing path for --local.\n${USAGE}`);
-        }
-        value = next;
-        i += 1;
-      } else {
-        value = arg.slice("--local=".length);
-        if (!value.trim()) {
-          throw new Error(`Missing path for --local.\n${USAGE}`);
-        }
-      }
+      const { value, nextIndex } = readFlagValue(argv, i, "--local", "Missing path for --local.");
+      i = nextIndex;
       localPath = value;
       continue;
     }
@@ -132,17 +136,14 @@ export function parseArgs(argv) {
   }
 
   const effectiveMode = mode ?? "sync";
-  if (effectiveMode === "check" && noCache) {
-    throw new Error(`--check and --no-cache cannot be combined.\n${USAGE}`);
-  }
-  if (effectiveMode === "check" && verifyAttestation) {
-    throw new Error(`--check and --verify-attestation cannot be combined.\n${USAGE}`);
-  }
-  if (effectiveMode === "local" && noCache) {
-    throw new Error(`--local and --no-cache cannot be combined.\n${USAGE}`);
-  }
-  if (effectiveMode === "local" && verifyAttestation) {
-    throw new Error(`--local and --verify-attestation cannot be combined.\n${USAGE}`);
+  const allowed = ALLOWED_FLAGS_BY_MODE[effectiveMode];
+  for (const [flagKey, flagLabel, isSet] of [
+    ["noCache", "--no-cache", noCache],
+    ["verifyAttestation", "--verify-attestation", verifyAttestation],
+  ]) {
+    if (isSet && !allowed.has(flagKey)) {
+      throw new Error(`--${effectiveMode} and ${flagLabel} cannot be combined.\n${USAGE}`);
+    }
   }
   return {
     mode: effectiveMode,
@@ -168,9 +169,48 @@ export function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-function assertNonEmptyString(value, field) {
+function assertNonEmptyString(value, sourceName, field) {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: ${field} must be a non-empty string.`);
+    throw new Error(`Invalid ${sourceName}: ${field} must be a non-empty string.`);
+  }
+}
+
+function assertPlainFilename(value, sourceName, field) {
+  assertNonEmptyString(value, sourceName, field);
+  if (
+    basename(value) !== value ||
+    value.includes("/") ||
+    value.includes("\\") ||
+    value === "." ||
+    value === ".."
+  ) {
+    throw new Error(`Invalid ${sourceName}: ${field} must be a plain file name.`);
+  }
+}
+
+function validateServiceContract(contract, sourceName) {
+  if (!contract || typeof contract !== "object") {
+    throw new Error(`Invalid ${sourceName}: missing service_contract.`);
+  }
+  if (typeof contract.repository !== "string" || !REPO_RE.test(contract.repository)) {
+    throw new Error(`Invalid ${sourceName}: service_contract.repository must match owner/name.`);
+  }
+  assertNonEmptyString(contract.tag, sourceName, "service_contract.tag");
+  if (typeof contract.commit !== "string" || !SHA1_RE.test(contract.commit)) {
+    throw new Error(`Invalid ${sourceName}: service_contract.commit must be a 40-character lowercase hex SHA.`);
+  }
+}
+
+function validateAssetDescriptor(asset, sourceName, fieldPrefix) {
+  if (!asset || typeof asset !== "object") {
+    throw new Error(`Invalid ${sourceName}: missing ${fieldPrefix}.`);
+  }
+  assertPlainFilename(asset.filename, sourceName, `${fieldPrefix}.filename`);
+  if (typeof asset.sha256 !== "string" || !SHA256_RE.test(asset.sha256)) {
+    throw new Error(`Invalid ${sourceName}: ${fieldPrefix}.sha256 must be a 64-character lowercase hex SHA-256.`);
+  }
+  if (!Number.isSafeInteger(asset.size) || asset.size <= 0) {
+    throw new Error(`Invalid ${sourceName}: ${fieldPrefix}.size must be a positive integer.`);
   }
 }
 
@@ -197,7 +237,7 @@ export function loadLockfile(rootDir = DEFAULT_ROOT) {
   if (typeof lock.repository !== "string" || !REPO_RE.test(lock.repository)) {
     throw new Error(`Invalid ${LOCKFILE_NAME}: repository must match owner/name.`);
   }
-  assertNonEmptyString(lock.tag, "tag");
+  assertNonEmptyString(lock.tag, LOCKFILE_NAME, "tag");
   if (typeof lock.version !== "string" || !SEMVER_RE.test(lock.version)) {
     throw new Error(`Invalid ${LOCKFILE_NAME}: version must be X.Y.Z.`);
   }
@@ -207,38 +247,11 @@ export function loadLockfile(rootDir = DEFAULT_ROOT) {
   if (typeof lock.rust_toolchain !== "string" || !SEMVER_RE.test(lock.rust_toolchain)) {
     throw new Error(`Invalid ${LOCKFILE_NAME}: rust_toolchain must be X.Y.Z.`);
   }
-  if (!lock.service_contract || typeof lock.service_contract !== "object") {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: missing service_contract.`);
-  }
-  if (typeof lock.service_contract.repository !== "string" || !REPO_RE.test(lock.service_contract.repository)) {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: service_contract.repository must match owner/name.`);
-  }
-  assertNonEmptyString(lock.service_contract.tag, "service_contract.tag");
-  if (typeof lock.service_contract.commit !== "string" || !SHA1_RE.test(lock.service_contract.commit)) {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: service_contract.commit must be a 40-character lowercase hex SHA.`);
-  }
+  validateServiceContract(lock.service_contract, LOCKFILE_NAME);
   if (typeof lock.manifest_sha256 !== "string" || !SHA256_RE.test(lock.manifest_sha256)) {
     throw new Error(`Invalid ${LOCKFILE_NAME}: manifest_sha256 must be a 64-character lowercase hex SHA-256.`);
   }
-  if (!lock.asset || typeof lock.asset !== "object") {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: missing asset.`);
-  }
-  assertNonEmptyString(lock.asset.filename, "asset.filename");
-  if (
-    basename(lock.asset.filename) !== lock.asset.filename ||
-    lock.asset.filename.includes("/") ||
-    lock.asset.filename.includes("\\") ||
-    lock.asset.filename === "." ||
-    lock.asset.filename === ".."
-  ) {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: asset.filename must be a plain file name.`);
-  }
-  if (typeof lock.asset.sha256 !== "string" || !SHA256_RE.test(lock.asset.sha256)) {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: asset.sha256 must be a 64-character lowercase hex SHA-256.`);
-  }
-  if (!Number.isSafeInteger(lock.asset.size) || lock.asset.size <= 0) {
-    throw new Error(`Invalid ${LOCKFILE_NAME}: asset.size must be a positive integer.`);
-  }
+  validateAssetDescriptor(lock.asset, LOCKFILE_NAME, "asset");
   return lock;
 }
 
@@ -491,7 +504,7 @@ function defaultExtractTar(archivePath, destinationDir) {
 function replaceDirectoryAtomically(
   stageDir,
   targetDir,
-  { renameFn = renameSync, removeFn = removePath, warn = console.warn } = {},
+  { renameFn = renameSync, removeFn = removePath, warn = console.warn, onSwapped = null } = {},
 ) {
   const existing = lstatPath(targetDir);
   let backupDir = null;
@@ -502,18 +515,27 @@ function replaceDirectoryAtomically(
     );
     renameFn(targetDir, backupDir);
   }
+  let swappedToTarget = false;
   try {
     renameFn(stageDir, targetDir);
+    swappedToTarget = true;
+    if (onSwapped) {
+      onSwapped();
+    }
   } catch (error) {
-    if (backupDir) {
-      try {
-        renameFn(backupDir, targetDir);
-      } catch (rollbackError) {
-        throw new Error(
-          `Failed to swap ${CORE_DIR_NAME}/ (${error.message}); rollback from ${backupDir} also failed (${rollbackError.message}). Previous ${CORE_DIR_NAME}/ remains at ${backupDir}.`,
-          { cause: error },
-        );
+    try {
+      if (swappedToTarget) {
+        renameFn(targetDir, stageDir);
       }
+      if (backupDir) {
+        renameFn(backupDir, targetDir);
+      }
+    } catch (rollbackError) {
+      const backupNote = backupDir ? ` Previous ${CORE_DIR_NAME}/ remains at ${backupDir}.` : "";
+      throw new Error(
+        `Failed to swap ${CORE_DIR_NAME}/ (${error.message}); rollback${backupDir ? ` from ${backupDir}` : ""} also failed (${rollbackError.message}).${backupNote}`,
+        { cause: error },
+      );
     }
     throw error;
   }
@@ -569,20 +591,6 @@ export function parseSha256Sums(text) {
   return entries;
 }
 
-function assertPlainFilename(value, contextLabel) {
-  if (
-    typeof value !== "string" ||
-    value.trim() === "" ||
-    basename(value) !== value ||
-    value.includes("/") ||
-    value.includes("\\") ||
-    value === "." ||
-    value === ".."
-  ) {
-    throw new Error(`Invalid ${contextLabel}: filename must be a plain file name.`);
-  }
-}
-
 function parseReleaseManifest(manifestBytes, expectedTag) {
   const manifestSha256 = sha256Hex(manifestBytes);
   let manifest;
@@ -618,44 +626,17 @@ function parseReleaseManifest(manifestBytes, expectedTag) {
   if (typeof manifest.rust_toolchain !== "string" || !SEMVER_RE.test(manifest.rust_toolchain)) {
     throw new Error(`Invalid ${RELEASE_MANIFEST_NAME}: rust_toolchain must be X.Y.Z.`);
   }
-  if (!manifest.service_contract || typeof manifest.service_contract !== "object") {
-    throw new Error(`Invalid ${RELEASE_MANIFEST_NAME}: missing service_contract.`);
-  }
-  if (typeof manifest.service_contract.repository !== "string" || !REPO_RE.test(manifest.service_contract.repository)) {
-    throw new Error(`Invalid ${RELEASE_MANIFEST_NAME}: service_contract.repository must match owner/name.`);
-  }
-  if (typeof manifest.service_contract.tag !== "string" || manifest.service_contract.tag.trim() === "") {
-    throw new Error(`Invalid ${RELEASE_MANIFEST_NAME}: service_contract.tag must be a non-empty string.`);
-  }
-  if (typeof manifest.service_contract.commit !== "string" || !SHA1_RE.test(manifest.service_contract.commit)) {
-    throw new Error(
-      `Invalid ${RELEASE_MANIFEST_NAME}: service_contract.commit must be a 40-character lowercase hex SHA.`,
-    );
-  }
-  const rustSource = manifest.assets?.rust_source;
-  if (!rustSource || typeof rustSource !== "object") {
-    throw new Error(`Invalid ${RELEASE_MANIFEST_NAME}: missing assets.rust_source.`);
-  }
-  assertPlainFilename(rustSource.filename, `${RELEASE_MANIFEST_NAME} assets.rust_source`);
-  if (typeof rustSource.sha256 !== "string" || !SHA256_RE.test(rustSource.sha256)) {
-    throw new Error(
-      `Invalid ${RELEASE_MANIFEST_NAME}: assets.rust_source.sha256 must be a 64-character lowercase hex SHA-256.`,
-    );
-  }
-  if (!Number.isSafeInteger(rustSource.size) || rustSource.size <= 0) {
-    throw new Error(`Invalid ${RELEASE_MANIFEST_NAME}: assets.rust_source.size must be a positive integer.`);
-  }
+  validateServiceContract(manifest.service_contract, RELEASE_MANIFEST_NAME);
+  validateAssetDescriptor(manifest.assets?.rust_source, RELEASE_MANIFEST_NAME, "assets.rust_source");
   return { manifest, manifestSha256 };
 }
 
 function verifyManifestMatchesLock(manifest, manifestSha256, lock) {
+  // parseReleaseManifest already verified manifest.tag === lock.tag.
   if (manifestSha256 !== lock.manifest_sha256) {
     throw new Error(
       `${RELEASE_MANIFEST_NAME} manifest_sha256 mismatch: expected ${lock.manifest_sha256}, got ${manifestSha256}.`,
     );
-  }
-  if (manifest.tag !== lock.tag) {
-    throw new Error(`${RELEASE_MANIFEST_NAME} tag (${manifest.tag}) does not match ${LOCKFILE_NAME} (${lock.tag}).`);
   }
   if (manifest.version !== lock.version) {
     throw new Error(
@@ -723,17 +704,16 @@ function defaultRunGh(args, { env = process.env } = {}) {
   return result.stdout ?? "";
 }
 
-function verifyReleaseAttestation({
-  repository,
-  tag,
-  expectedCommit,
-  bundleFilename,
-  bundleSha256,
-  manifestSha256,
-  sha256SumsSha256,
-  env,
-  runGh,
-}) {
+function verifyReleaseAttestation(release, { env, runGh }) {
+  const {
+    repository,
+    tag,
+    commit,
+    bundleFilename,
+    bundleSha256,
+    manifestSha256,
+    sha256SumsSha256,
+  } = release;
   const raw = runGh(["release", "verify", tag, "-R", repository, "--format", "json"], { env });
   let parsed;
   try {
@@ -779,9 +759,9 @@ function verifyReleaseAttestation({
   const subjects = Array.isArray(matchedStatement.subject) ? matchedStatement.subject : [];
   const expectedPurl = `pkg:github/${repository}@${tag}`;
   const tagSubject = subjects.find((s) => s?.uri === expectedPurl) ?? subjects.find((s) => typeof s?.digest?.sha1 === "string");
-  if (!tagSubject || tagSubject.digest?.sha1 !== expectedCommit) {
+  if (!tagSubject || tagSubject.digest?.sha1 !== commit) {
     throw new Error(
-      `Attested release commit mismatch for ${repository}@${tag}: expected ${expectedCommit}, got ${tagSubject?.digest?.sha1 ?? "missing"}.`,
+      `Attested release commit mismatch for ${repository}@${tag}: expected ${commit}, got ${tagSubject?.digest?.sha1 ?? "missing"}.`,
     );
   }
 
@@ -805,8 +785,38 @@ function verifyReleaseAttestation({
   }
 }
 
-function verifyReleaseAssetAttestation({ repository, tag, archivePath, env, runGh }) {
+function verifyReleaseAssetAttestation(repository, tag, archivePath, { env, runGh }) {
   runGh(["release", "verify-asset", tag, archivePath, "-R", repository], { env });
+}
+
+async function fetchAndVerifyReleaseMetadata(repository, tag, { expectedLock = null, env, fetchImpl, runGh }) {
+  const [manifestBytes, sha256SumsBytes] = await Promise.all([
+    downloadReleaseFile(repository, tag, RELEASE_MANIFEST_NAME, { env, fetchImpl }),
+    downloadReleaseFile(repository, tag, SHA256SUMS_NAME, { env, fetchImpl }),
+  ]);
+  const { manifest, manifestSha256 } = parseReleaseManifest(manifestBytes, tag);
+  if (expectedLock) {
+    verifyManifestMatchesLock(manifest, manifestSha256, expectedLock);
+  }
+  const rustSource = manifest.assets.rust_source;
+  verifySha256Sums(sha256SumsBytes, {
+    bundleFilename: rustSource.filename,
+    bundleSha256: rustSource.sha256,
+    manifestSha256,
+  });
+  verifyReleaseAttestation(
+    {
+      repository,
+      tag,
+      commit: manifest.commit,
+      bundleFilename: rustSource.filename,
+      bundleSha256: rustSource.sha256,
+      manifestSha256,
+      sha256SumsSha256: sha256Hex(sha256SumsBytes),
+    },
+    { env, runGh },
+  );
+  return { manifest, manifestSha256 };
 }
 
 function isHydratedCoreUpToDate(coreDir, lock) {
@@ -849,38 +859,20 @@ async function obtainReleaseArchive(lock, { noCache, env, platform, homedir, fet
   return { archiveBytes, source: "download", cachePath };
 }
 
-function stageAndSwapCore({
-  rootDir,
-  lock,
-  archiveBytes,
-  source,
-  cachePath,
-  verifyAttestation,
-  env,
-  runGh,
-  extractTar,
-  rename,
-  removeBackup,
-  warn,
-}) {
+function stageAndSwapCore(rootDir, lock, archive, { verifyAttestation, onSwapped = null }, deps) {
+  const { env, runGh, extractTar, rename, removeBackup, warn } = deps;
   const coreDir = join(rootDir, CORE_DIR_NAME);
   const workDir = mkdtempSync(join(rootDir, `${CORE_DIR_NAME}.tmp-`));
   try {
     const archivePath = join(workDir, lock.asset.filename);
     const stageDir = join(workDir, "extracted");
     mkdirSync(stageDir, { recursive: true });
-    writeFileSync(archivePath, archiveBytes);
+    writeFileSync(archivePath, archive.archiveBytes);
     if (verifyAttestation) {
-      verifyReleaseAssetAttestation({
-        repository: lock.repository,
-        tag: lock.tag,
-        archivePath,
-        env,
-        runGh,
-      });
+      verifyReleaseAssetAttestation(lock.repository, lock.tag, archivePath, { env, runGh });
     }
-    if (source === "download" && cachePath) {
-      writeCacheAtomically(cachePath, archiveBytes, lock);
+    if (archive.source === "download" && archive.cachePath) {
+      writeCacheAtomically(archive.cachePath, archive.archiveBytes, lock);
     }
     extractTar(archivePath, stageDir);
     verifyHydratedCore(stageDir, lock, "staged bundle");
@@ -893,6 +885,7 @@ function stageAndSwapCore({
       renameFn: rename,
       removeFn: removeBackup,
       warn,
+      onSwapped,
     });
   } finally {
     rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -952,7 +945,16 @@ export async function syncCore({
     };
   }
 
-  const { archiveBytes, source, cachePath } = await obtainReleaseArchive(lock, {
+  if (verifyAttestation) {
+    await fetchAndVerifyReleaseMetadata(lock.repository, lock.tag, {
+      expectedLock: lock,
+      env,
+      fetchImpl,
+      runGh,
+    });
+  }
+
+  const archive = await obtainReleaseArchive(lock, {
     noCache,
     env,
     platform,
@@ -961,54 +963,22 @@ export async function syncCore({
     warn,
   });
 
-  if (verifyAttestation) {
-    const [manifestBytes, sha256SumsBytes] = await Promise.all([
-      downloadReleaseFile(lock.repository, lock.tag, RELEASE_MANIFEST_NAME, { env, fetchImpl }),
-      downloadReleaseFile(lock.repository, lock.tag, SHA256SUMS_NAME, { env, fetchImpl }),
-    ]);
-    const { manifest, manifestSha256 } = parseReleaseManifest(manifestBytes, lock.tag);
-    verifyManifestMatchesLock(manifest, manifestSha256, lock);
-    verifySha256Sums(sha256SumsBytes, {
-      bundleFilename: lock.asset.filename,
-      bundleSha256: lock.asset.sha256,
-      manifestSha256,
-    });
-    verifyReleaseAttestation({
-      repository: lock.repository,
-      tag: lock.tag,
-      expectedCommit: lock.commit,
-      bundleFilename: lock.asset.filename,
-      bundleSha256: lock.asset.sha256,
-      manifestSha256,
-      sha256SumsSha256: sha256Hex(sha256SumsBytes),
-      env,
-      runGh,
-    });
-  }
-
-  stageAndSwapCore({
+  stageAndSwapCore(
     rootDir,
     lock,
-    archiveBytes,
-    source,
-    cachePath,
-    verifyAttestation,
-    env,
-    runGh,
-    extractTar,
-    rename,
-    removeBackup,
-    warn,
-  });
+    archive,
+    { verifyAttestation },
+    { env, runGh, extractTar, rename, removeBackup, warn },
+  );
 
   log(
-    `Hydrated Core ${lock.tag} (${lock.commit.slice(0, 12)}) into ${CORE_DIR_NAME}/ from ${source}${verifyAttestation ? " (attestation verified)" : ""}.`,
+    `Hydrated Core ${lock.tag} (${lock.commit.slice(0, 12)}) into ${CORE_DIR_NAME}/ from ${archive.source}${verifyAttestation ? " (attestation verified)" : ""}.`,
   );
   return {
     status: "hydrated",
-    source,
+    source: archive.source,
     tag: lock.tag,
-    cachePath,
+    cachePath: archive.cachePath,
     attestationVerified: verifyAttestation,
   };
 }
@@ -1032,28 +1002,12 @@ export async function updateCore({
   const currentLock = loadLockfile(rootDir);
   const repository = currentLock.repository;
 
-  const [manifestBytes, sha256SumsBytes] = await Promise.all([
-    downloadReleaseFile(repository, targetTag, RELEASE_MANIFEST_NAME, { env, fetchImpl }),
-    downloadReleaseFile(repository, targetTag, SHA256SUMS_NAME, { env, fetchImpl }),
-  ]);
-  const { manifest, manifestSha256 } = parseReleaseManifest(manifestBytes, targetTag);
-  const rustSource = manifest.assets.rust_source;
-  verifySha256Sums(sha256SumsBytes, {
-    bundleFilename: rustSource.filename,
-    bundleSha256: rustSource.sha256,
-    manifestSha256,
-  });
-  verifyReleaseAttestation({
-    repository,
-    tag: targetTag,
-    expectedCommit: manifest.commit,
-    bundleFilename: rustSource.filename,
-    bundleSha256: rustSource.sha256,
-    manifestSha256,
-    sha256SumsSha256: sha256Hex(sha256SumsBytes),
+  const { manifest, manifestSha256 } = await fetchAndVerifyReleaseMetadata(repository, targetTag, {
     env,
+    fetchImpl,
     runGh,
   });
+  const rustSource = manifest.assets.rust_source;
 
   verifyRepoRustToolchain(rootDir, manifest.rust_toolchain, {
     sourceLabel: `${RELEASE_MANIFEST_NAME} (${targetTag})`,
@@ -1080,7 +1034,7 @@ export async function updateCore({
     },
   };
 
-  const { archiveBytes, source, cachePath } = await obtainReleaseArchive(nextLock, {
+  const archive = await obtainReleaseArchive(nextLock, {
     noCache,
     env,
     platform,
@@ -1097,22 +1051,19 @@ export async function updateCore({
   let lockCommitted = false;
   try {
     writeFileSync(tempLockPath, `${JSON.stringify(nextLock, null, 2)}\n`, "utf8");
-    stageAndSwapCore({
+    stageAndSwapCore(
       rootDir,
-      lock: nextLock,
-      archiveBytes,
-      source,
-      cachePath,
-      verifyAttestation: true,
-      env,
-      runGh,
-      extractTar,
-      rename,
-      removeBackup,
-      warn,
-    });
-    rename(tempLockPath, lockPath);
-    lockCommitted = true;
+      nextLock,
+      archive,
+      {
+        verifyAttestation: true,
+        onSwapped: () => {
+          rename(tempLockPath, lockPath);
+          lockCommitted = true;
+        },
+      },
+      { env, runGh, extractTar, rename, removeBackup, warn },
+    );
   } finally {
     if (!lockCommitted) {
       rmSync(tempLockPath, { force: true });
@@ -1120,7 +1071,7 @@ export async function updateCore({
   }
 
   log([
-    `Updated ${LOCKFILE_NAME} (${currentLock.tag} -> ${nextLock.tag}, ${nextLock.commit.slice(0, 12)}) and hydrated ${CORE_DIR_NAME}/ from ${source} (attestation verified).`,
+    `Updated ${LOCKFILE_NAME} (${currentLock.tag} -> ${nextLock.tag}, ${nextLock.commit.slice(0, 12)}) and hydrated ${CORE_DIR_NAME}/ from ${archive.source} (attestation verified).`,
     "Next steps (Cargo.lock was not modified; do NOT run an unconstrained `cargo update`):",
     "  1. Refresh Cargo.lock strictly for Core packages: cargo update -p receiver-core",
     "  2. Review `git diff Cargo.lock` to confirm unrelated Windows crates (e.g. `slint`, `windows-sys`) were not bumped.",
@@ -1133,8 +1084,8 @@ export async function updateCore({
     tag: nextLock.tag,
     version: nextLock.version,
     commit: nextLock.commit,
-    source,
-    cachePath,
+    source: archive.source,
+    cachePath: archive.cachePath,
     attestationVerified: true,
   };
 }
@@ -1149,6 +1100,27 @@ function isSameOrInsidePath(candidatePath, parentPath, platform) {
   if (candidate === parent) return true;
   const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
   return candidate.startsWith(prefix);
+}
+
+function pathTraversesDir(targetPath, forbiddenDir, platform) {
+  let prefix = resolve(targetPath);
+  while (true) {
+    let current = prefix;
+    const visited = new Set();
+    for (let depth = 0; depth < 40; depth += 1) {
+      if (isSameOrInsidePath(current, forbiddenDir, platform)) return true;
+      const key = platform === "win32" ? current.toLowerCase() : current;
+      if (visited.has(key)) break;
+      visited.add(key);
+      const stat = lstatPath(current);
+      if (!stat || !stat.isSymbolicLink()) break;
+      current = resolve(dirname(current), readlinkSync(current));
+    }
+    const parent = dirname(prefix);
+    if (parent === prefix) break;
+    prefix = parent;
+  }
+  return false;
 }
 
 export function linkLocalCore({
@@ -1180,7 +1152,7 @@ export function linkLocalCore({
   if (!targetStat.isDirectory()) {
     throw new Error(`Local Core checkout path is not a directory: ${resolvedTarget}`);
   }
-  if (isSameOrInsidePath(resolvedTarget, coreDir, platform)) {
+  if (pathTraversesDir(resolvedTarget, coreDir, platform)) {
     throw new Error(
       `Local Core checkout path (${resolvedTarget}) cannot point to or inside ${CORE_DIR_NAME}/.`,
     );
@@ -1195,10 +1167,13 @@ export function linkLocalCore({
       );
     }
   }
+  const mountTarget = lstatPath(resolvedTarget)?.isSymbolicLink()
+    ? realpathSync(resolvedTarget)
+    : resolvedTarget;
 
   const missingFiles = [];
   for (const relPath of LOCAL_REQUIRED_FILES) {
-    const fullPath = join(resolvedTarget, ...relPath.split("/"));
+    const fullPath = join(mountTarget, ...relPath.split("/"));
     try {
       if (!statSync(fullPath).isFile()) {
         missingFiles.push(relPath);
@@ -1209,7 +1184,7 @@ export function linkLocalCore({
   }
   if (missingFiles.length) {
     throw new Error(
-      `Invalid local Core checkout at ${resolvedTarget}: missing required files (${missingFiles.join(", ")}).`,
+      `Invalid local Core checkout at ${mountTarget}: missing required files (${missingFiles.join(", ")}).`,
     );
   }
 
@@ -1220,7 +1195,7 @@ export function linkLocalCore({
   );
   let linked = false;
   try {
-    symlink(resolvedTarget, tempLinkPath, linkType);
+    symlink(mountTarget, tempLinkPath, linkType);
     replaceDirectoryAtomically(tempLinkPath, coreDir, {
       renameFn: rename,
       removeFn: removeBackup,
@@ -1234,12 +1209,12 @@ export function linkLocalCore({
   }
 
   log(
-    `Linked ${CORE_DIR_NAME} -> ${resolvedTarget} (${linkType === "junction" ? "Windows directory junction" : "symlink"}). Zero files were written inside ${resolvedTarget}. Note: --check rejects local overrides; to restore the locked release bundle, ${REMEDIATION}`,
+    `Linked ${CORE_DIR_NAME} -> ${mountTarget} (${linkType === "junction" ? "Windows directory junction" : "symlink"}). Zero files were written inside ${mountTarget}. Note: --check rejects local overrides; to restore the locked release bundle, run "node scripts/core/sync.mjs".`,
   );
   return {
     status: "linked",
     mode: "local",
-    target: resolvedTarget,
+    target: mountTarget,
     linkType,
   };
 }
