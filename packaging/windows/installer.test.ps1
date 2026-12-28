@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'package-info.ps1')
 . (Join-Path $PSScriptRoot 'resource-check.ps1')
 $receiverPath = (Resolve-Path -LiteralPath $Receiver).Path
 $target = (New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot '../../target')).FullName
@@ -97,12 +98,30 @@ function Assert-Registered {
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name UninstallString) -eq $uninstallCommand) 'Apps & features entry is missing the uninstaller'
 }
 
+function Resolve-CanonicalPath([string] $path) {
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        return (Get-Item -LiteralPath $path).FullName
+    }
+    return $path
+}
+
+function Assert-ShortcutResource($path, [string] $expectedModule, [int] $expectedId, [string] $message) {
+    $actual = [BrandResources]::ShortcutResource($path)
+    $suffix = ",$expectedId"
+    Assert ($null -ne $actual -and $actual.EndsWith($suffix)) $message
+    $actualModule = $actual.Substring(0, $actual.Length - $suffix.Length)
+    $segments = $actualModule -split '[\\/]'
+    Assert ([IO.Path]::IsPathRooted($actualModule) -and $actualModule -match '\A[A-Za-z]:\\' -and
+        ($segments -notcontains '.') -and ($segments -notcontains '..')) $message
+    Assert ((Resolve-CanonicalPath $actualModule) -eq (Resolve-CanonicalPath $expectedModule)) $message
+}
+
 function Assert-LocalizedMetadata($language) {
     $expected = if ($language -eq 2052) { [string][char]0x9e4a + [char]0x4fe1 } else { 'Pin Glide' }
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayName) -ceq $expected) 'Wrong localized fallback display name'
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayName_Localized) -eq "@$binary,-101") 'Wrong indirect uninstall name'
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayIcon) -eq "$binary,0") 'Wrong uninstall icon'
-    Assert ([BrandResources]::ShortcutResource($shortcut) -eq "$binary,101") 'Wrong localized shortcut name'
+    Assert-ShortcutResource $shortcut $binary 101 'Wrong localized shortcut name'
     Assert ([BrandResources]::ShortcutIdentity($shortcut) -eq 'BuddyLabsCo.PinGlide') 'Start shortcut and taskbar identity differ'
     Assert (@(Get-ChildItem -LiteralPath $fixture -Filter '*.lnk').Count -eq 1) 'Install created duplicate Start shortcuts'
     Assert ((Get-Content -LiteralPath (Join-Path $fixture 'language.txt') -Raw) -eq [string]$language) 'Wrong selected language'
@@ -158,9 +177,8 @@ function Get-UninstallMetadata {
 }
 
 try {
-    $metadata = & cargo metadata --locked --no-deps --format-version 1 --manifest-path (Join-Path $PSScriptRoot '../../Cargo.toml')
-    Assert ($LASTEXITCODE -eq 0) 'Cargo metadata failed'
-    $cargoVersion = ($metadata | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'windows-app' } | Select-Object -ExpandProperty version
+    $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+    $cargoVersion = Get-WindowsProductVersion $root
     Assert-InstallerVersion $Installer $cargoVersion
     Assert-InstallerVersion $receiverPath $cargoVersion
     Assert ((Get-Item -LiteralPath $receiverPath).VersionInfo.OriginalFilename -ceq 'pin-glide.exe') 'Wrong Receiver filename resource'
@@ -366,7 +384,6 @@ try {
     Assert-Data
     $previousIndirect = "@$receiverPath,-101"
     $previousIcon = "$receiverPath,0"
-    $previousShortcutResource = "$receiverPath,101"
     Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayName_Localized -Value $previousIndirect
     Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayIcon -Value $previousIcon
     Assert ([BrandResources]::SHSetLocalizedName($shortcut, $receiverPath, 101) -eq 0) 'Could not seed a distinct previous localized shortcut'
@@ -380,7 +397,7 @@ try {
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayName) -ceq ([string][char]0x9e4a + [char]0x4fe1)) 'Failed replacement changed localized fallback name'
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayName_Localized) -eq $previousIndirect) 'Failed replacement changed localized reference'
     Assert ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayIcon) -eq $previousIcon) 'Failed replacement changed icon reference'
-    Assert ([BrandResources]::ShortcutResource($shortcut) -eq $previousShortcutResource) 'Failed replacement changed localized shortcut'
+    Assert-ShortcutResource $shortcut $receiverPath 101 'Failed replacement changed localized shortcut'
     Assert ((Get-FileHash -LiteralPath $shortcut).Hash -eq $previousShortcutHash) 'Failed replacement changed shortcut bytes'
     Assert-Version '2.0.0'
     Assert-Data
@@ -402,7 +419,7 @@ try {
     } finally {
         $locked.Dispose()
     }
-    Assert ([BrandResources]::ShortcutResource($shortcut) -eq "$binary,101") 'Blocked localized cleanup lost the original resource'
+    Assert-ShortcutResource $shortcut $binary 101 'Blocked localized cleanup lost the original resource'
 
     New-ItemProperty -LiteralPath $runKey -Name $product -Value "`"$binary`" --startup" | Out-Null
     foreach ($name in 'windows-app.exe', 'receiver.previous', 'receiver.new', 'uninstall.new', 'uninstall.previous', 'shortcut.previous') {

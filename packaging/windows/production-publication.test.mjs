@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { releaseIdentity, preparePublication, publishRelease, readCandidate, recoverCandidate, runPublication } from "./production-publication.mjs";
+import { releaseIdentity, preparePublication, publishRelease, readCandidate, readPackageInfo, recoverCandidate, runPublication } from "./production-publication.mjs";
 
 const commit = "a".repeat(40);
 const newerCommit = "b".repeat(40);
@@ -97,16 +96,40 @@ test("release identity uses only the matching Herdr changelog section", () => {
   assert.throws(() => releaseIdentity(commit, { ...packageInfo, version: "0.1.0-beta" }, "## 0.1.0-beta\n- Other"), /version/i);
 });
 
-test("publication package metadata comes from the Windows packaging helpers", () => {
-  const output = execFileSync("powershell.exe", [
-    "-NoProfile", "-NonInteractive", "-File", "packaging/windows/production-package-info.ps1",
-  ], { encoding: "utf8" });
-  const info = JSON.parse(output);
-  const metadata = JSON.parse(execFileSync("cargo", [
-    "metadata", "--locked", "--no-deps", "--format-version", "1",
-  ], { encoding: "utf8" }));
-  assert.equal(info.version, metadata.packages.find(pkg => pkg.name === "windows-app").version);
+function pathWithoutCargo(t) {
+  const fakeBin = mkdtempSync(join(tmpdir(), "no-cargo-"));
+  t.after(() => rmSync(fakeBin, { recursive: true, force: true }));
+  writeFileSync(join(fakeBin, "cargo.cmd"), "@echo off\r\necho cargo must not be invoked 1>&2\r\nexit /b 99\r\n");
+  const filtered = (process.env.PATH ?? "").split(delimiter).filter(entry =>
+    entry && !existsSync(join(entry, "cargo.exe")) && !existsSync(join(entry, "cargo")));
+  return [fakeBin, ...filtered].join(delimiter);
+}
+
+test("publication package metadata comes from the Windows packaging helpers without cargo or .core", (t) => {
+  const env = { ...process.env, PATH: pathWithoutCargo(t) };
+  const info = readPackageInfo(undefined, env);
+  const lockText = readFileSync("Cargo.lock", "utf8");
+  const expectedVersion = /^\[\[package\]\]\r?\nname = "windows-app"\r?\nversion = "([^"\r\n]+)"\r?$/m.exec(lockText)?.[1];
+  assert.ok(expectedVersion, "Expected windows-app version in Cargo.lock");
+  assert.equal(info.version, expectedVersion);
   assert.deepEqual(info.filenames, packageInfo.filenames);
+
+  // Verify production-publication.mjs loads package metadata and builds release identity
+  // from a minimal checkout with no root Cargo.toml, Cargo.lock, .core/, or cargo on PATH.
+  const minimalRoot = mkdtempSync(join(tmpdir(), "minimal-release-"));
+  t.after(() => rmSync(minimalRoot, { recursive: true, force: true }));
+  mkdirSync(join(minimalRoot, "packaging/windows"), { recursive: true });
+  mkdirSync(join(minimalRoot, "crates/windows-app"), { recursive: true });
+  copyFileSync("packaging/windows/package-info.ps1", join(minimalRoot, "packaging/windows/package-info.ps1"));
+  copyFileSync("packaging/windows/production-package-info.ps1", join(minimalRoot, "packaging/windows/production-package-info.ps1"));
+  writeFileSync(join(minimalRoot, "crates/windows-app/Cargo.toml"), '[package]\nname = "windows-app"\nversion = "0.1.0"\n');
+  assert.equal(existsSync(join(minimalRoot, ".core")), false);
+  assert.equal(existsSync(join(minimalRoot, "Cargo.toml")), false);
+  assert.equal(existsSync(join(minimalRoot, "Cargo.lock")), false);
+
+  const isolatedInfo = readPackageInfo(minimalRoot, env);
+  assert.deepEqual(isolatedInfo, packageInfo);
+  assert.deepEqual(releaseIdentity(commit, isolatedInfo, changelog), identity);
 });
 
 test("candidate identity and digest must agree with the authorized release", (t) => {

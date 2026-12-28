@@ -219,12 +219,16 @@ export async function runPublication(command, { env, commit, packageInfo, change
   }
 }
 
+export function readPackageInfo(directory = root, env = process.env) {
+  return JSON.parse(execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-File", join(directory, "packaging/windows/production-package-info.ps1"),
+  ], { cwd: directory, encoding: "utf8", env }));
+}
+
 async function main() {
   const env = process.env;
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  const packageInfo = JSON.parse(execFileSync("powershell.exe", [
-    "-NoProfile", "-NonInteractive", "-File", join(root, "packaging/windows/production-package-info.ps1"),
-  ], { cwd: root, encoding: "utf8" }));
+  const packageInfo = readPackageInfo(root, env);
   await runPublication(process.argv[2], {
     env, commit, packageInfo,
     changelog: readFileSync(join(root, "CHANGELOG.md"), "utf8"),
