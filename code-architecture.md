@@ -139,11 +139,10 @@ untouched on cleanup.
 
 ## 5. Core Source Bundle and Service contracts
 
-`core.lock.json` pins the exact `BuddyLabsCo/pin-glide-receiver-core` Immutable
-Release (`v0.1.0`, commit `a7775d70dd760573878a52121b473229ca6528bd`, Rust
-toolchain `1.99.1`), its `BuddyLabsCo/pin-glide-service` contract pin
-(`v1.0.4`, commit `a6a2426ffca2fcd00aea67595373195da9e5946c`), its
-`release-manifest.json` SHA-256, and the **Core Source Bundle** tarball
+`core.lock.json` is the single source of truth for the pinned
+`BuddyLabsCo/pin-glide-receiver-core` Immutable Release tag, version, commit
+SHA, minimum Rust toolchain channel, `BuddyLabsCo/pin-glide-service` contract
+pin, `release-manifest.json` SHA-256, and **Core Source Bundle** tarball
 filename, SHA-256, and exact byte size. The generated Service crates
 (`pin-glide-http` and `pin-glide-wss`) are generated and drift-checked in
 `BuddyLabsCo/pin-glide-receiver-core` and shipped inside the Core Source Bundle
@@ -198,7 +197,7 @@ Keep tooling tests beside their scripts:
 | --- | --- |
 | `node scripts/core/sync.mjs` | Hydrate the locked Core Source Bundle into `.core/` |
 | `node scripts/core/sync.mjs --check` | Verify hydrated `.core/`, `.sync-state.json`, and Rust toolchain offline |
-| `node scripts/quality/install-tools.mjs [slint-lsp\|cargo-deny]` | Download pinned tools from `scripts/quality/tools.lock.json` for Linux or Windows and add them to `PATH` |
+| `node scripts/quality/install-tools.mjs [slint-lsp\|cargo-deny]` | Download pinned tools from `scripts/quality/tools.lock.json` into `target/quality-tools/bin` (printing the bin path locally and appending to `GITHUB_PATH` in CI) |
 | `node scripts/quality/check.mjs` | Offline Core `--check`, Rust/Slint formatting, 500-line limit, workspace dependency graph, and Windows x64 MSVC Clippy with warnings denied |
 | `node scripts/quality/check.mjs source` | Core `--check`, Rust/Slint formatting, and handwritten file size |
 | `node scripts/quality/check.mjs dependencies` | Core `--check` and full `cargo metadata --locked` dependency invariants |

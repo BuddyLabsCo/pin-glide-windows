@@ -98,7 +98,7 @@ public static class BrandResources {
             uint rawSize = U32(bytes, header + 16);
             uint rawPointer = U32(bytes, header + 20);
             uint span = Math.Max(virtualSize, rawSize);
-            if (rva >= virtualAddress && rva < virtualAddress + span) {
+            if (rva >= virtualAddress && (ulong)rva < (ulong)virtualAddress + span) {
                 uint delta = rva - virtualAddress;
                 if (delta >= rawSize || (long)rawPointer + delta >= bytes.Length) return -1;
                 return (int)(rawPointer + delta);
