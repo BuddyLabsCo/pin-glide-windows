@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'production-policy.ps1')
+. (Join-Path $PSScriptRoot 'package-info.ps1')
 
 function Assert-Rejected([scriptblock] $action, [string] $message) {
     try {
@@ -37,6 +38,73 @@ Assert-Rejected { Get-ProductionSigningMode ('a' * 40) 'https://timestamp.exampl
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $target = (New-Item -ItemType Directory -Force (Join-Path $root 'target')).FullName
+
+$cargoConfigPath = Join-Path $root '.cargo/config.toml'
+if (!(Test-Path -LiteralPath $cargoConfigPath -PathType Leaf)) {
+    throw 'Missing repository Cargo configuration (.cargo/config.toml).'
+}
+$cargoConfig = [IO.File]::ReadAllText($cargoConfigPath)
+$envSections = @([regex]::Split($cargoConfig, '(?m)(?=^\[)') | Where-Object {
+    $_.StartsWith("[env]`n", [StringComparison]::Ordinal) -or
+    $_.StartsWith("[env]`r`n", [StringComparison]::Ordinal)
+})
+if ($envSections.Count -ne 1 -or [regex]::Matches($envSections[0], '(?m)^AWS_LC_SYS_PREBUILT_NASM = "1"\r?$').Count -ne 1) {
+    throw 'Expected AWS_LC_SYS_PREBUILT_NASM = "1" under [env] in .cargo/config.toml.'
+}
+
+& {
+    function cargo { throw 'cargo must not be invoked by Get-WindowsProductVersion.' }
+
+    $manifestRoot = Join-Path $target "manifest-version-$([guid]::NewGuid().ToString('N'))"
+    $manifestDir = Join-Path $manifestRoot 'crates/windows-app'
+    $manifestPath = Join-Path $manifestDir 'Cargo.toml'
+    try {
+        New-Item -ItemType Directory -Force $manifestDir | Out-Null
+        $repoVersion = Get-WindowsProductVersion $root
+        if ($repoVersion -cnotmatch '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z') {
+            throw "Unexpected repository windows-app version: $repoVersion"
+        }
+
+        $lfManifest = "[package]`nname = `"windows-app`"`nversion = `"1.2.3`"`n`n[dependencies]`nother = `"9.9.9`"`nversion = `"8.8.8`"`n"
+        [IO.File]::WriteAllText($manifestPath, $lfManifest)
+        if ((Get-WindowsProductVersion $manifestRoot) -cne '1.2.3') {
+            throw 'Expected Get-WindowsProductVersion to parse LF manifest without Cargo workspace or .core/.'
+        }
+
+        $crlfManifest = "[package]`r`nname = `"windows-app`"`r`nversion = `"65535.65535.65535`"`r`n`r`n[[bin]]`r`nname = `"pin-glide`"`r`n"
+        [IO.File]::WriteAllText($manifestPath, $crlfManifest)
+        if ((Get-WindowsProductVersion $manifestRoot) -cne '65535.65535.65535') {
+            throw 'Expected Get-WindowsProductVersion to parse CRLF manifest at Windows resource limit.'
+        }
+
+        $invalidManifests = @(
+            @{ Content = "[dependencies]`nname = `"windows-app`"`nversion = `"1.2.3`"`n"; Error = 'windows-app' }
+            @{ Content = "[package]`nname = `"other`"`nversion = `"1.2.3`"`n"; Error = 'windows-app' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2.3`"`n`n[package]`nname = `"windows-app`"`nversion = `"1.2.4`"`n"; Error = 'windows-app' }
+            @{ Content = "[package]`nname = `"windows-app`"`n`n[dependencies]`nversion = `"1.2.3`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion.workspace = true`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2.3`"`nversion = `"1.2.4`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"not-a-version`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"01.2.3`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"1.2.3-beta`"`n"; Error = 'version' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"65536.0.0`"`n"; Error = 'Windows version resource' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"0.65536.0`"`n"; Error = 'Windows version resource' }
+            @{ Content = "[package]`nname = `"windows-app`"`nversion = `"0.0.65536`"`n"; Error = 'Windows version resource' }
+        )
+        foreach ($case in $invalidManifests) {
+            [IO.File]::WriteAllText($manifestPath, $case.Content)
+            Assert-Rejected { Get-WindowsProductVersion $manifestRoot } $case.Error
+        }
+
+        Remove-Item -LiteralPath $manifestPath
+        Assert-Rejected { Get-WindowsProductVersion $manifestRoot } 'manifest'
+    } finally {
+        Remove-Item -LiteralPath $manifestRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $workflowOutput = Join-Path $target "release-$([guid]::NewGuid()).output"
 $head = & git -C $root rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Git checkout is unavailable.' }
