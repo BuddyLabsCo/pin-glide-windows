@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[cfg(debug_assertions)]
-#[path = "../../../../receiver-core/tests/support/retry.rs"]
+#[path = "../../../../../.core/crates/receiver-core/tests/support/retry.rs"]
 mod retry;
 
 fn signal_tray(handle: HWND, message: u32, event: u32) {

@@ -201,8 +201,11 @@ fn assert_visible_senders(senders: &PairingSenders, approving: bool, backup: boo
 fn seed_old_receiver(directory: &Path, keep_sender: bool) -> (std::path::PathBuf, Value) {
     let path = register(directory, "Approving Sender");
     let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    old["protected_receiver_token"] =
-        json!((crate::platform_storage(directory.into()).protect)(b"old-r").unwrap());
+    old["protected_receiver_token"] = json!(
+        crate::platform_storage(directory.into())
+            .protect(b"old-r")
+            .unwrap()
+    );
     if keep_sender {
         old["active_pairings"]["pairing-2"] = json!({
             "sender_id":"sender-2", "name":"Backup Sender",
@@ -213,7 +216,7 @@ fn seed_old_receiver(directory: &Path, keep_sender: bool) -> (std::path::PathBuf
     (path, old)
 }
 
-fn reject_old_upgrade(tls: &native_tls::TlsAcceptor, listener: &std::net::TcpListener) {
+fn reject_old_upgrade(tls: &TlsAcceptor, listener: &std::net::TcpListener) {
     let operation = start_operation(PairingStart::Registered).unwrap();
     let mut upgrade = BufReader::new(accept(tls, listener));
     let (line, headers, _) = read_request_parts(&mut upgrade);
@@ -249,7 +252,7 @@ fn stage_abandoned_key() {
 }
 
 fn hold_old_reconciliation(
-    tls: &native_tls::TlsAcceptor,
+    tls: &TlsAcceptor,
     listener: &std::net::TcpListener,
     service: Service,
 ) -> (PairingOperation, mpsc::Sender<()>) {
@@ -370,7 +373,7 @@ fn assert_recovery_views(
 }
 
 fn issue_recovery(
-    tls: &native_tls::TlsAcceptor,
+    tls: &TlsAcceptor,
     listener: &std::net::TcpListener,
     operation: &PairingOperation,
     keep_sender: bool,

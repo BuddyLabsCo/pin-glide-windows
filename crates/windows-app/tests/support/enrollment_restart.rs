@@ -60,14 +60,14 @@ impl StagedReceiver {
             "receiver-1".into(),
             OPERATION.into(),
             SystemTime::now() + Duration::from_secs(120),
-            (storage.protect)(TOKEN.as_bytes()).unwrap(),
+            storage.protect(TOKEN.as_bytes()).unwrap(),
         );
         store
             .save_enrollment(&enrollment, &enrollment.phase)
             .unwrap();
         if issued {
             let credential =
-                EnrollmentPhase::Issued((storage.protect)(RECEIVER_TOKEN.as_bytes()).unwrap());
+                EnrollmentPhase::Issued(storage.protect(RECEIVER_TOKEN.as_bytes()).unwrap());
             store.save_enrollment(&enrollment, &credential).unwrap();
         }
         Self {

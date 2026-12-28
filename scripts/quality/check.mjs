@@ -4,16 +4,26 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const handwritten = ["crates/receiver-core", "crates/windows-app"];
-const packages = ["-p", "receiver-core", "-p", "windows-app"];
+const handwritten = ["crates/windows-app"];
+const packages = ["-p", "windows-app"];
 const windowsTarget = "x86_64-pc-windows-msvc";
-const generated = new Map([
-  ["pin-glide-http", "generated/http-client"],
-  ["pin-glide-wss", "generated/wss-models"],
+const coreDirectory = ".core/crates/receiver-core";
+const forbiddenDirectDependencies = new Set([
+  "pin-glide-http",
+  "pin-glide-wss",
+  "receiver-core-ffi",
+  "native-tls",
 ]);
-const coreDependencies = new Set([
-  "aes-gcm", "base64", "futures-util", "getrandom", "hpke", "native-tls", "qrcode", "reqwest",
-  "serde", "serde_json", "subtle", "tempfile", "thiserror", "time", "tokio", "tokio-tungstenite", "zeroize",
+const sharedCryptoCrates = ["aes-gcm", "hpke", "rustls"];
+const validModes = new Set([
+  "source",
+  "dependencies",
+  "lint",
+  "quality",
+  "build",
+  "release",
+  "service",
+  "advisories",
 ]);
 
 function run(command, args, capture = false) {
@@ -21,6 +31,7 @@ function run(command, args, capture = false) {
     cwd: root,
     encoding: "utf8",
     env: { ...process.env, SLINT_COMPILER_DENY_WARNINGS: "1" },
+    maxBuffer: 64 * 1024 * 1024,
     stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
     windowsHide: true,
   });
@@ -55,45 +66,112 @@ export function sourceIssues(file, source, formatSlint) {
   return issues;
 }
 
+function cargoMajorVersion(version) {
+  const match = /^(\d+)\.(\d+)\./.exec(String(version ?? ""));
+  if (!match) return String(version ?? "");
+  return match[1] === "0" ? `0.${match[2]}` : match[1];
+}
+
 export function dependencyIssues(metadata) {
   const issues = [];
-  const members = new Set(metadata.workspace_members);
-  const locations = new Map([
-    ["receiver-core", handwritten[0]],
-    ["windows-app", handwritten[1]],
-    ...generated,
-  ]);
-  for (const pkg of metadata.packages.filter((item) => members.has(item.id))) {
-    const directory = locations.get(pkg.name);
-    const expectedManifest = directory && resolve(metadata.workspace_root, directory, "Cargo.toml");
-    if (resolve(pkg.manifest_path) !== expectedManifest) {
+  const workspaceRoot = metadata.workspace_root;
+  const expectedAppDir = resolve(workspaceRoot, handwritten[0]);
+  const expectedAppManifest = resolve(expectedAppDir, "Cargo.toml");
+  const expectedCoreDir = resolve(workspaceRoot, coreDirectory);
+  const expectedCoreManifest = resolve(expectedCoreDir, "Cargo.toml");
+
+  const members = new Set(metadata.workspace_members ?? []);
+  const packagesList = Array.isArray(metadata.packages) ? metadata.packages : [];
+  const workspacePackages = packagesList.filter((item) => members.has(item.id));
+
+  let appPackage = null;
+  for (const pkg of workspacePackages) {
+    if (pkg.name !== "windows-app" || resolve(pkg.manifest_path) !== expectedAppManifest) {
       issues.push(`${pkg.name}: unexpected workspace package at ${pkg.manifest_path}`);
       continue;
     }
-    for (const dependency of pkg.dependencies) {
-      const isGenerated = generated.has(dependency.name);
-      if (dependency.path) {
-        const client = isGenerated && pkg.name === "receiver-core";
-        const core = pkg.name === "windows-app" && dependency.name === "receiver-core";
-        const hostFixtures = pkg.name === "windows-app" && dependency.name === pkg.name &&
-          dependency.kind === "dev" && dependency.features.includes("test-support");
-        if ((client || core || hostFixtures) && resolve(dependency.path) === resolve(metadata.workspace_root, locations.get(dependency.name))) {
-          continue;
-        }
-      } else if (pkg.name === "receiver-core") {
-        if (dependency.source?.startsWith("registry+") &&
-            (coreDependencies.has(dependency.name) || (dependency.kind === "dev" && dependency.name === "quircs"))) continue;
-      } else if (dependency.source && !(pkg.name === "windows-app" && isGenerated)) {
+    appPackage = pkg;
+  }
+  if (!appPackage) {
+    issues.push("workspace: missing required windows-app workspace member");
+  }
+
+  if (appPackage) {
+    let hasCoreDependency = false;
+    for (const dependency of appPackage.dependencies ?? []) {
+      if (forbiddenDirectDependencies.has(dependency.name)) {
+        issues.push(`windows-app: forbidden dependency ${dependency.name}`);
         continue;
       }
-      issues.push(`${pkg.name}: forbidden dependency ${dependency.name}`);
+      if (dependency.path) {
+        const resolvedPath = resolve(dependency.path);
+        const core = dependency.name === "receiver-core" && resolvedPath === expectedCoreDir;
+        const hostFixtures =
+          dependency.name === "windows-app" &&
+          dependency.kind === "dev" &&
+          Array.isArray(dependency.features) &&
+          dependency.features.includes("test-support") &&
+          resolvedPath === expectedAppDir;
+        if (core) {
+          hasCoreDependency = true;
+          continue;
+        }
+        if (hostFixtures) {
+          continue;
+        }
+      } else if (
+        dependency.source &&
+        dependency.name !== "receiver-core" &&
+        dependency.name !== "windows-app"
+      ) {
+        continue;
+      }
+      issues.push(`windows-app: forbidden dependency ${dependency.name}`);
+    }
+    if (!hasCoreDependency) {
+      issues.push("windows-app: missing receiver-core dependency from .core/crates/receiver-core");
     }
   }
+
+  const resolvedCores = packagesList.filter((pkg) => pkg.name === "receiver-core");
+  if (resolvedCores.length === 0) {
+    issues.push("resolved graph: missing receiver-core package");
+  }
+  for (const pkg of resolvedCores) {
+    if (pkg.source || resolve(pkg.manifest_path) !== expectedCoreManifest) {
+      issues.push(
+        `receiver-core: must resolve from .core/crates/receiver-core (found ${pkg.source ?? pkg.manifest_path})`,
+      );
+    }
+  }
+
+  for (const pkg of packagesList) {
+    if (pkg.name === "native-tls") {
+      issues.push(`resolved graph: forbidden native-tls package (${pkg.version ?? pkg.id})`);
+    }
+  }
+
+  for (const crateName of sharedCryptoCrates) {
+    const matched = packagesList.filter((pkg) => pkg.name === crateName);
+    if (matched.length <= 1) continue;
+    const versions = matched.map((pkg) => pkg.version ?? pkg.id);
+    const majors = new Set(matched.map((pkg) => cargoMajorVersion(pkg.version)));
+    if (majors.size > 1) {
+      issues.push(`resolved graph: duplicate major versions of ${crateName} (${versions.join(", ")})`);
+    } else {
+      issues.push(`resolved graph: duplicate packages for ${crateName} (${versions.join(", ")})`);
+    }
+  }
+
   return issues;
 }
 
 function enforce(issues) {
   if (issues.length) throw new Error(issues.join("\n"));
+}
+
+function checkCoreSync() {
+  run(process.execPath, ["scripts/core/sync.mjs", "--check"]);
 }
 
 function checkSource() {
@@ -114,11 +192,15 @@ function checkSource() {
 }
 
 function checkDependencies() {
-  const metadata = run("cargo", ["metadata", "--locked", "--format-version", "1", "--no-deps"], true);
+  const metadata = run("cargo", ["metadata", "--locked", "--format-version", "1"], true);
   enforce(dependencyIssues(JSON.parse(metadata)));
 }
 
 function main(mode) {
+  if (!validModes.has(mode)) {
+    throw new Error(`Unknown quality check: ${mode}`);
+  }
+  checkCoreSync();
   if (mode === "source" || mode === "quality") checkSource();
   if (mode === "dependencies" || mode === "quality") checkDependencies();
   if (mode === "lint" || mode === "quality") {
@@ -134,20 +216,17 @@ function main(mode) {
     run("cargo", ["build", "--locked", "-p", "windows-app", "--release", "--target", windowsTarget]);
   }
   if (mode === "service") {
-    run("cargo", ["test", "--locked", "-p", "windows-app", "--lib", "--test", "pairing_confirmation", "--test", "lifecycle", "--target", windowsTarget]);
-    run("cargo", ["test", "--locked", "-p", "receiver-core", "--lib", "--features", "development-transport", "--target", windowsTarget, "service::tests::"]);
-  }
-  if (mode === "core") {
-    run("cargo", ["check", "--locked", "-p", "receiver-core"]);
     run("cargo", [
-      "clippy", "--locked", "-p", "receiver-core", "--features", "test-support", "--all-targets",
-      "--no-deps", "--", "-D", "warnings",
+      "test", "--locked", "-p", "windows-app",
+      "--lib", "--test", "pairing_confirmation", "--test", "lifecycle",
+      "--target", windowsTarget,
+    ]);
+    run("cargo", [
+      "check", "--locked", "-p", "windows-app",
+      "--features", "development-transport", "--target", windowsTarget,
     ]);
   }
   if (mode === "advisories") run("cargo", ["deny", "--locked", "check", "advisories"]);
-  if (!["source", "dependencies", "lint", "quality", "build", "release", "service", "core", "advisories"].includes(mode)) {
-    throw new Error(`Unknown quality check: ${mode}`);
-  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

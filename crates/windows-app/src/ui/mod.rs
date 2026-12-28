@@ -31,6 +31,7 @@ pub use pairing::{open_pairing, visible_pairing};
 pub(crate) use settings::initialize as initialize_preferences;
 pub use settings::settings_visible;
 pub(crate) use settings::{restore_shortcut, update_shortcut_capture};
+#[cfg(any(test, feature = "test-support"))]
 pub use sms::show_sms;
 #[cfg(debug_assertions)]
 #[doc(hidden)]

@@ -1,5 +1,7 @@
 use i_slint_core::animations::{EasingCurve, easing_curve};
-use receiver_core::{Arrival, ExtractionState, PopupUpdate, Sms};
+#[cfg(any(test, feature = "test-support"))]
+use receiver_core::Arrival;
+use receiver_core::{ExtractionState, PopupUpdate, Sms};
 use slint::{
     CloseRequestResponse, ComponentHandle, PlatformError, Timer, winit_030::WinitWindowAccessor,
 };
@@ -200,6 +202,7 @@ pub(in crate::ui) fn close_invalid() {
     });
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn show_sms(
     sms: Sms,
     sender_name: String,

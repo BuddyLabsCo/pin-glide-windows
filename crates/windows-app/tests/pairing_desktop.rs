@@ -451,7 +451,7 @@ fn select_backend() {
 }
 
 fn issue_credential(
-    acceptor: &native_tls::TlsAcceptor,
+    acceptor: &TlsAcceptor,
     listener: &TcpListener,
     release: &mpsc::Receiver<()>,
     session_id: &str,

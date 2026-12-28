@@ -49,7 +49,7 @@ pub struct PairingOperation {
 pub(crate) fn pairing_settings(unlocked_epoch: fn() -> Option<u64>) -> PairingSettings {
     PairingSettings {
         connectivity: connectivity_source().clone(),
-        unlocked_epoch,
+        unlocked_epoch: Arc::new(unlocked_epoch),
         test_code,
     }
 }

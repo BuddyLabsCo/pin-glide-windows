@@ -36,11 +36,7 @@ pub(crate) fn current_storage() -> io::Result<Storage> {
 }
 
 pub fn platform_storage(directory: PathBuf) -> Storage {
-    Storage {
-        directory,
-        protect,
-        unprotect,
-    }
+    Storage::from_fns(directory, protect, unprotect)
 }
 
 #[cfg(windows)]

@@ -309,7 +309,7 @@ fn exercise_add_sender(scenario: Scenario) {
 fn reconnect_delivery(
     reconnect: Reconnect,
     socket: Socket,
-    tls: &native_tls::TlsAcceptor,
+    tls: &TlsAcceptor,
     listener: &TcpListener,
 ) -> Option<Socket> {
     match reconnect {

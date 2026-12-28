@@ -112,7 +112,7 @@ fn core_reception_publishes_connection_changes_without_ui_dispatch() {
             core.start_reception(
                 Some(service),
                 crate::service::connectivity_source(),
-                || None,
+                Arc::new(|| None),
                 || None
             )
             .unwrap(),
@@ -171,7 +171,7 @@ fn registered_login_receives_during_backend_failure() {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         saved["active_pairings"]["pairing-2"] = json!({
             "sender_id":"sender-2", "name":"Removed while closed",
-            "protected_key":(crate::platform_storage(directory.into()).protect)(&[b'L'; 32]).unwrap()
+            "protected_key":crate::platform_storage(directory.into()).protect(&[b'L'; 32]).unwrap()
         });
         std::fs::write(path, saved.to_string()).unwrap();
         let instance = platform::Instance::claim(false).unwrap().unwrap();

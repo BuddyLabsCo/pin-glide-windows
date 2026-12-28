@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 #[path = "../../tests/support/dpapi.rs"]
 mod dpapi;
-#[path = "../../../receiver-core/tests/support/storage.rs"]
+#[path = "../../../../.core/crates/receiver-core/tests/support/storage.rs"]
 mod platform;
 
 use super::registration_at;
@@ -104,9 +104,9 @@ fn verify_denied_rename(version: u32) {
     let path = directory.path().join("registration.json");
     let mut saved = json!({
         "version": version, "receiver_id": "receiver",
-        "protected_receiver_token": (platform.protect)(b"receiver-token").unwrap(),
+        "protected_receiver_token": platform.protect(b"receiver-token").unwrap(),
         "active_pairings": {
-            "phone": {"sender_id": "sender", "protected_key": (platform.protect)(&[9; 32]).unwrap()}
+            "phone": {"sender_id": "sender", "protected_key": platform.protect(&[9; 32]).unwrap()}
         }
     });
     if version == 4 {

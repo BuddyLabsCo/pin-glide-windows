@@ -201,18 +201,21 @@ fn shutdown_waits_for_the_current_key_lookup_and_discards_the_backlog() {
     static LOOKUP: Mutex<()> = Mutex::new(());
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("registration.json"), registration()).unwrap();
-    let mut storage = windows_app::platform_storage(directory.path().to_owned());
-    storage.unprotect = |blob| {
-        let value = dpapi::unprotect(&json!(blob));
-        if value == KEY {
-            if KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
-                drop(LOOKUP.lock().unwrap());
+    let storage = receiver_core::Storage::from_fns(
+        directory.path().to_owned(),
+        |plaintext| Ok(dpapi::protect(plaintext)),
+        |blob| {
+            let value = dpapi::unprotect(&json!(blob));
+            if value == KEY {
+                if KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
+                    drop(LOOKUP.lock().unwrap());
+                }
+            } else if value == RECEIVER_TOKEN.as_bytes() {
+                CREDENTIAL_READS.fetch_add(1, Ordering::SeqCst);
             }
-        } else if value == RECEIVER_TOKEN.as_bytes() {
-            CREDENTIAL_READS.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(zeroize::Zeroizing::new(value))
-    };
+            Ok(zeroize::Zeroizing::new(value))
+        },
+    );
     let core = Arc::new(Core::start(storage, true, || {}).unwrap());
     let (listener, service) = listen();
     let guard = LOOKUP.lock().unwrap();
@@ -260,14 +263,17 @@ fn rejected_reconnect_drains_acknowledged_originals_in_order() {
         let path = directory.path().join("registration.json");
         let initial = registration();
         fs::write(&path, &initial).unwrap();
-        let mut storage = windows_app::platform_storage(directory.path().to_owned());
-        storage.unprotect = |blob| {
-            let value = dpapi::unprotect(&json!(blob));
-            if value == KEY && KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
-                drop(LOOKUP.lock().unwrap());
-            }
-            Ok(zeroize::Zeroizing::new(value))
-        };
+        let storage = receiver_core::Storage::from_fns(
+            directory.path().to_owned(),
+            |plaintext| Ok(dpapi::protect(plaintext)),
+            |blob| {
+                let value = dpapi::unprotect(&json!(blob));
+                if value == KEY && KEY_READS.fetch_add(1, Ordering::SeqCst) > 0 {
+                    drop(LOOKUP.lock().unwrap());
+                }
+                Ok(zeroize::Zeroizing::new(value))
+            },
+        );
         let core = Arc::new(Core::start(storage, true, || {}).unwrap());
         let (listener, service) = listen();
         let guard = LOOKUP.lock().unwrap();

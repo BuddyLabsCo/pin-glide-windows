@@ -34,12 +34,13 @@ windows-app = { path = ".", features = ["test-support"] }
 aes-gcm.workspace = true
 base64 = "0.23"
 hpke = { workspace = true, features = ["getrandom"] }
-native-tls = "0.2"
-reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 quircs = "0.10.3"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 i-slint-core = { version = "=1.19.0", default-features = false }

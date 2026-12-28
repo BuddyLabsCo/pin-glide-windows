@@ -4,8 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 7 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,11 +16,10 @@ concurrency:
 jobs:
   quality:
     name: Format
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     outputs:
       windows: ${{ steps.changes.outputs.windows }}
       packaging: ${{ steps.changes.outputs.packaging }}
-      contracts: ${{ steps.changes.outputs.contracts }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,28 +29,28 @@ jobs:
           node-version: "24.18.0"
       - name: Classify changed paths
         id: changes
-        if: github.event_name != 'schedule'
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/quality/changes.mjs "$BASE" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - name: Test quality scripts
-        if: github.event_name != 'schedule'
         run: node --test scripts/quality/*.test.mjs
+      - name: Test Core sync scripts
+        run: node --test scripts/core/*.test.mjs
       - name: Test release proposal automation
-        if: github.event_name == 'push' || steps.changes.outputs.release == 'true'
+        if: github.event_name != 'pull_request' || steps.changes.outputs.release == 'true'
         run: node --test scripts/release/*.test.mjs
       - name: Check Windows release version
-        if: github.event_name != 'schedule'
         run: node scripts/release/auto-release-pr.mjs check-version
+      - name: Hydrate Receiver Core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/core/sync.mjs
       - name: Install pinned Slint formatter
-        if: github.event_name != 'schedule'
         run: node scripts/quality/install-tools.mjs slint-lsp
       - name: Check formatting and file size
-        if: github.event_name != 'schedule'
         run: node scripts/quality/check.mjs source
       - name: Check dependency direction
-        if: github.event_name != 'schedule'
         run: node scripts/quality/check.mjs dependencies
       - name: Install pinned advisory scanner
         if: github.event_name != 'pull_request' || steps.changes.outputs.advisories == 'true'
@@ -61,46 +59,10 @@ jobs:
         if: github.event_name != 'pull_request' || steps.changes.outputs.advisories == 'true'
         run: node scripts/quality/check.mjs advisories
 
-  core:
-    name: Portable core
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24.18.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: portable-core-debug-${{ hashFiles('Cargo.toml', 'scripts/quality/check.mjs') }}
-          cache-bin: "false"
-          cache-workspace-crates: "false"
-      - name: Compile and lint the standalone core
-        run: node scripts/quality/check.mjs core
-
-  contracts:
-    name: Service contracts
-    needs: quality
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.quality.outputs.contracts == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24.18.0"
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-      - run: npm ci --prefix scripts/contracts --ignore-scripts
-      - run: node scripts/contracts/generate.mjs --check
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   build:
     name: Windows
     needs: quality
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && needs.quality.outputs.windows == 'true')
+    if: github.event_name != 'pull_request' || needs.quality.outputs.windows == 'true'
     runs-on: windows-2025
     env:
       CARGO_INCREMENTAL: "0"
@@ -110,30 +72,32 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "24.18.0"
+      - name: Hydrate Receiver Core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/core/sync.mjs
       - name: Restore Rust dependency cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-2025-${{ needs.quality.outputs.packaging == 'true' && 'debug-release-crt-static-default-dev' || 'debug-optional-release-default-dev' }}-${{ hashFiles('Cargo.toml', 'scripts/quality/check.mjs', 'packaging/windows/build.ps1') }}
+          key: windows-2025-${{ needs.quality.outputs.packaging == 'true' && 'debug-release-crt-static-default-dev' || 'debug-optional-release-default-dev' }}-${{ hashFiles('Cargo.toml', 'core.lock.json', '.cargo/config.toml', 'scripts/quality/check.mjs', 'packaging/windows/build.ps1') }}
           cache-bin: "false"
           cache-workspace-crates: "false"
           cache-on-failure: "false"
       - name: Test production packaging policy
-        if: github.event_name == 'push' || needs.quality.outputs.packaging == 'true'
+        if: github.event_name != 'pull_request' || needs.quality.outputs.packaging == 'true'
         shell: powershell
         run: .\packaging\windows\production.test.ps1
       - name: Test production publication and recovery
-        if: github.event_name == 'push' || needs.quality.outputs.packaging == 'true'
+        if: github.event_name != 'pull_request' || needs.quality.outputs.packaging == 'true'
         run: node --test packaging/windows/production-publication.test.mjs
       - name: Lint Windows crates
         run: node scripts/quality/check.mjs lint
       - name: Link Debug Windows application
         run: node scripts/quality/check.mjs build
-      - name: Test Receiver Core
-        run: cargo test --locked -p receiver-core --features test-support
       - name: Test Windows and both Service transport modes
         run: node scripts/quality/check.mjs service
       - name: Link Release Windows application
-        if: github.event_name == 'push' && needs.quality.outputs.packaging != 'true'
+        if: github.event_name != 'pull_request' && needs.quality.outputs.packaging != 'true'
         run: node scripts/quality/check.mjs release
       - name: Install NSIS
         if: needs.quality.outputs.packaging == 'true'
@@ -153,3 +117,20 @@ jobs:
             -Receiver .\target\x86_64-pc-windows-msvc\release\pin-glide.exe `
             -Installer .\target\packaging\windows\Pin-Glide-Setup-x64-unsigned.exe
           Remove-Item -LiteralPath .\target\packaging\windows\Pin-Glide-Setup-x64-unsigned.exe
+
+  ci-gate:
+    name: CI
+    needs: [quality, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.18.0"
+      - name: Evaluate CI gate
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_REF: ${{ github.ref }}
+          CI_JOBS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/quality/ci-gate.mjs
