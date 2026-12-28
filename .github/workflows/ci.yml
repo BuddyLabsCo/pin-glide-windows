@@ -46,6 +46,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/core/sync.mjs
+      - name: Install Slint formatter runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libinput10 libgbm1 libxkbcommon0 libfontconfig1
       - name: Install pinned Slint formatter
         run: node scripts/quality/install-tools.mjs slint-lsp
       - name: Check formatting and file size

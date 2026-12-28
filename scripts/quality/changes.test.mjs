@@ -116,6 +116,10 @@ test("CI workflow wires path classification outputs into Ubuntu Format and Windo
   assert.match(quality, /node --test scripts\/core\/\*\.test\.mjs/);
   assert.match(quality, /node scripts\/core\/sync\.mjs/);
   assert.match(quality, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.match(
+    quality,
+    /apt-get install -y --no-install-recommends libinput10 libgbm1 libxkbcommon0 libfontconfig1/,
+  );
   assert.match(quality, /node scripts\/quality\/install-tools\.mjs slint-lsp/);
   assert.match(quality, /node scripts\/quality\/install-tools\.mjs cargo-deny/);
 
