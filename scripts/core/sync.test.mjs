@@ -13,11 +13,14 @@ import {
   checkCore,
   compareSemver,
   extractTomlSectionField,
+  linkLocalCore,
   loadLockfile,
   parseArgs,
+  parseSha256Sums,
   resolveCacheDir,
   sha256Hex,
   syncCore,
+  updateCore,
   writeCacheAtomically,
 } from "./sync.mjs";
 
@@ -86,6 +89,173 @@ function createCoreBundleArchive(scratchDir, {
   };
 }
 
+function createReleaseArtifacts(bundle, {
+  repository = "BuddyLabsCo/pin-glide-receiver-core",
+  version = "0.1.0",
+  tag = `v${version}`,
+  commit = "a7775d70dd760573878a52121b473229ca6528bd",
+  rustToolchain = "1.99.1",
+  serviceContract = {
+    repository: "BuddyLabsCo/pin-glide-service",
+    tag: "v1.0.4",
+    commit: "a6a2426ffca2fcd00aea67595373195da9e5946c",
+  },
+  assetFilename = `receiver-core-source-${tag}.tar.gz`,
+  manifestOverrides = {},
+  sha256SumsOverride = null,
+  attestationOverrides = {},
+} = {}) {
+  const manifest = {
+    schema_version: 1,
+    tag,
+    version,
+    commit,
+    rust_toolchain: rustToolchain,
+    uniffi_version: "0.33.0",
+    service_contract: serviceContract,
+    assets: {
+      rust_source: {
+        filename: assetFilename,
+        sha256: bundle.sha256,
+        size: bundle.size,
+      },
+      swift_bindings: {
+        filename: `receiver-core-swift-${tag}.tar.gz`,
+        sha256: "a".repeat(64),
+        size: 1234,
+        language: "swift",
+      },
+    },
+    ...manifestOverrides,
+  };
+  const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  const manifestSha256 = sha256Hex(manifestBytes);
+  const sha256SumsText = sha256SumsOverride ?? [
+    `${bundle.sha256}  ${assetFilename}`,
+    `${"a".repeat(64)}  receiver-core-swift-${tag}.tar.gz`,
+    `${manifestSha256}  release-manifest.json`,
+    "",
+  ].join("\n");
+  const sha256SumsBytes = Buffer.from(sha256SumsText, "utf8");
+  const sha256SumsSha256 = sha256Hex(sha256SumsBytes);
+
+  const attestation = {
+    verificationResult: {
+      signature: {
+        certificate: {
+          certificateIssuer: "CN=Fulcio Intermediate l1,O=GitHub\\, Inc.",
+          subjectAlternativeName:
+            attestationOverrides.subjectAlternativeName ?? "https://dotcom.releases.github.com",
+        },
+      },
+      statement: {
+        _type: "https://in-toto.io/Statement/v1",
+        predicateType:
+          attestationOverrides.predicateType ?? "https://in-toto.io/attestation/release/v0.2",
+        predicate: {
+          repository: attestationOverrides.repository ?? repository,
+          tag: attestationOverrides.tag ?? tag,
+          purl: `pkg:github/${repository}@${tag}`,
+        },
+        subject: attestationOverrides.subject ?? [
+          {
+            uri: `pkg:github/${repository}@${tag}`,
+            digest: { sha1: attestationOverrides.commit ?? commit },
+          },
+          {
+            name: assetFilename,
+            digest: { sha256: attestationOverrides.bundleSha256 ?? bundle.sha256 },
+          },
+          {
+            name: "release-manifest.json",
+            digest: { sha256: attestationOverrides.manifestSha256 ?? manifestSha256 },
+          },
+          {
+            name: "SHA256SUMS.txt",
+            digest: { sha256: attestationOverrides.sha256SumsSha256 ?? sha256SumsSha256 },
+          },
+        ],
+      },
+    },
+  };
+
+  return {
+    manifest,
+    manifestBytes,
+    manifestSha256,
+    sha256SumsText,
+    sha256SumsBytes,
+    sha256SumsSha256,
+    attestation,
+    assetFilename,
+    tag,
+    repository,
+  };
+}
+
+function createReleaseFetchStub(releasesByTag) {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, headers: init?.headers ?? {} });
+    const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)\/([^/]+)$/.exec(url);
+    if (!match) return new Response("Not Found", { status: 404 });
+    const [, repo, encodedTag, encodedFile] = match;
+    const tag = decodeURIComponent(encodedTag);
+    const filename = decodeURIComponent(encodedFile);
+    const release = releasesByTag[tag];
+    if (!release || release.repository !== repo) {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (filename === "release-manifest.json") {
+      return new Response(release.manifestBytes, { status: 200 });
+    }
+    if (filename === "SHA256SUMS.txt") {
+      return new Response(release.sha256SumsBytes, { status: 200 });
+    }
+    if (filename === release.assetFilename) {
+      return new Response(release.bundleBytes, { status: 200 });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  return { fetchImpl, requests };
+}
+
+function createGhStub(releasesByTag, { onVerify = null, onVerifyAsset = null } = {}) {
+  const calls = [];
+  const runGh = (args, opts) => {
+    calls.push({ args: [...args], env: opts?.env });
+    if (args[0] === "release" && args[1] === "verify") {
+      if (onVerify) return onVerify(args, opts);
+      const tag = args[2];
+      const repoIdx = args.indexOf("-R");
+      const repo = repoIdx >= 0 ? args[repoIdx + 1] : null;
+      const release = releasesByTag[tag];
+      if (!release || release.repository !== repo) {
+        throw new Error(`gh release verify failed: release ${tag} not found in ${repo}`);
+      }
+      return JSON.stringify(release.attestation);
+    }
+    if (args[0] === "release" && args[1] === "verify-asset") {
+      if (onVerifyAsset) return onVerifyAsset(args, opts);
+      const tag = args[2];
+      const filePath = args[3];
+      const repoIdx = args.indexOf("-R");
+      const repo = repoIdx >= 0 ? args[repoIdx + 1] : null;
+      const release = releasesByTag[tag];
+      if (!release || release.repository !== repo) {
+        throw new Error(`gh release verify-asset failed: release ${tag} not found in ${repo}`);
+      }
+      const actualSha = sha256Hex(readFileSync(filePath));
+      if (actualSha !== release.bundleSha256) {
+        throw new Error(`gh release verify-asset failed: digest mismatch for ${filePath}`);
+      }
+      return `Verified asset ${basename(filePath)} for release ${tag}\n`;
+    }
+    throw new Error(`Unexpected gh invocation: ${args.join(" ")}`);
+  };
+  return { runGh, calls };
+}
+
 function createWorkspaceFixture(t, {
   version = "0.1.0",
   tag = `v${version}`,
@@ -117,6 +287,17 @@ function createWorkspaceFixture(t, {
     serviceContract: bundleServiceContract,
     extraFiles,
   });
+  const release = {
+    ...createReleaseArtifacts(bundle, {
+      version,
+      tag,
+      commit,
+      rustToolchain,
+      serviceContract,
+    }),
+    bundleBytes: bundle.bytes,
+    bundleSha256: bundle.sha256,
+  };
   const lock = {
     schema_version: 1,
     repository: "BuddyLabsCo/pin-glide-receiver-core",
@@ -125,7 +306,7 @@ function createWorkspaceFixture(t, {
     commit,
     rust_toolchain: rustToolchain,
     service_contract: serviceContract,
-    manifest_sha256: "1d32e0936ea2c4cf3581a6b9a6246899ae1cb823a80c476af814ec6cd96c4a7f",
+    manifest_sha256: release.manifestSha256,
     asset: {
       filename: `receiver-core-source-${tag}.tar.gz`,
       sha256: bundle.sha256,
@@ -138,7 +319,7 @@ function createWorkspaceFixture(t, {
     `[toolchain]\nchannel = "${repoToolchain}"\ncomponents = ["clippy", "rustfmt"]\nprofile = "minimal"\n`,
   );
 
-  return { base, rootDir, cacheDir, scratchDir, bundle, lock };
+  return { base, rootDir, cacheDir, scratchDir, bundle, release, lock };
 }
 
 test("committed core.lock.json satisfies schema and cross-file repository invariants", () => {
@@ -222,12 +403,92 @@ test("loadLockfile rejects missing, malformed, and schema-violating lockfiles", 
 });
 
 test("parseArgs parses supported flags and rejects unknown or conflicting flags", () => {
-  assert.deepEqual(parseArgs([]), { mode: "sync", noCache: false });
-  assert.deepEqual(parseArgs(["--no-cache"]), { mode: "sync", noCache: true });
-  assert.deepEqual(parseArgs(["--check"]), { mode: "check", noCache: false });
-  assert.deepEqual(parseArgs(["--help"]), { mode: "help", noCache: false });
+  assert.deepEqual(parseArgs([]), {
+    mode: "sync",
+    noCache: false,
+    verifyAttestation: false,
+    targetTag: null,
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--no-cache"]), {
+    mode: "sync",
+    noCache: true,
+    verifyAttestation: false,
+    targetTag: null,
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--verify-attestation"]), {
+    mode: "sync",
+    noCache: false,
+    verifyAttestation: true,
+    targetTag: null,
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--verify-attestation", "--no-cache"]), {
+    mode: "sync",
+    noCache: true,
+    verifyAttestation: true,
+    targetTag: null,
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--check"]), {
+    mode: "check",
+    noCache: false,
+    verifyAttestation: false,
+    targetTag: null,
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--update", "v0.2.0"]), {
+    mode: "update",
+    noCache: false,
+    verifyAttestation: false,
+    targetTag: "v0.2.0",
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--update=v0.2.0", "--no-cache"]), {
+    mode: "update",
+    noCache: true,
+    verifyAttestation: false,
+    targetTag: "v0.2.0",
+    localPath: null,
+  });
+  assert.deepEqual(parseArgs(["--local", "../pin-glide-receiver-core"]), {
+    mode: "local",
+    noCache: false,
+    verifyAttestation: false,
+    targetTag: null,
+    localPath: "../pin-glide-receiver-core",
+  });
+  assert.deepEqual(parseArgs(["--local=../pin-glide-receiver-core"]), {
+    mode: "local",
+    noCache: false,
+    verifyAttestation: false,
+    targetTag: null,
+    localPath: "../pin-glide-receiver-core",
+  });
+  assert.deepEqual(parseArgs(["--help"]), {
+    mode: "help",
+    noCache: false,
+    verifyAttestation: false,
+    targetTag: null,
+    localPath: null,
+  });
+
   assert.throws(() => parseArgs(["--unknown"]), /Unknown argument/);
   assert.throws(() => parseArgs(["--check", "--no-cache"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--check", "--verify-attestation"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--local", "./core", "--no-cache"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--local", "./core", "--verify-attestation"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--check", "--update", "v0.2.0"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--check", "--local", "./core"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--update", "v0.2.0", "--local", "./core"]), /cannot be combined/i);
+  assert.throws(() => parseArgs(["--update"]), /Missing release tag for --update/i);
+  assert.throws(() => parseArgs(["--update", "--no-cache"]), /Missing release tag for --update/i);
+  assert.throws(() => parseArgs(["--update=0.2.0"]), /Invalid release tag/i);
+  assert.throws(() => parseArgs(["--update", "v0.2"]), /Invalid release tag/i);
+  assert.throws(() => parseArgs(["--local"]), /Missing path for --local/i);
+  assert.throws(() => parseArgs(["--local="]), /Missing path for --local/i);
+  assert.throws(() => parseArgs(["--local", "--check"]), /Missing path for --local/i);
 });
 
 test("compareSemver orders multi-digit components numerically", () => {
@@ -1052,4 +1313,822 @@ test("CLI subprocess entrypoint handles --help, invalid args, and --check exit c
   const okCheck = spawnSync(process.execPath, [cliPath, "--check"], { encoding: "utf8", windowsHide: true });
   assert.equal(okCheck.status, 0, okCheck.stderr);
   assert.match(okCheck.stdout, /Verified Core v0\.1\.0/);
+});
+
+test("parseSha256Sums parses standard checksum lines and rejects malformed or duplicate entries", () => {
+  const digestA = "a".repeat(64);
+  const digestB = "b".repeat(64);
+  const parsed = parseSha256Sums(`\uFEFF${digestA}  receiver-core-source-v0.1.0.tar.gz\r\n${digestB} *release-manifest.json\r\n\n`);
+  assert.equal(parsed.get("receiver-core-source-v0.1.0.tar.gz"), digestA);
+  assert.equal(parsed.get("release-manifest.json"), digestB);
+
+  assert.throws(() => parseSha256Sums("not-a-valid-line\n"), /Invalid SHA256SUMS\.txt line/);
+  assert.throws(
+    () => parseSha256Sums(`${digestA}  release-manifest.json\n${digestB}  release-manifest.json\n`),
+    /Duplicate SHA256SUMS\.txt entry/,
+  );
+});
+
+test("--verify-attestation verifies GitHub Immutable Release attestations, release-manifest.json, and SHA256SUMS.txt", async (t) => {
+  await t.test("hydrates after verifying gh release verify, gh release verify-asset, manifest, and checksums", async () => {
+    const { rootDir, cacheDir, release, lock } = createWorkspaceFixture(t, {
+      extraFiles: { "crates/receiver-core/src/lib.rs": "// attested\n" },
+    });
+    const releases = { [lock.tag]: release };
+    const { fetchImpl, requests } = createReleaseFetchStub(releases);
+    const { runGh, calls } = createGhStub(releases);
+
+    const result = await syncCore({
+      rootDir,
+      noCache: true,
+      verifyAttestation: true,
+      env: { PINGLIDE_CORE_CACHE: cacheDir, GH_TOKEN: "ghp_attested" },
+      fetch: fetchImpl,
+      runGh,
+      log: () => {},
+      warn: () => {},
+    });
+
+    assert.equal(result.status, "hydrated");
+    assert.equal(result.source, "download");
+    assert.equal(result.attestationVerified, true);
+    assert.equal(existsSync(cacheDir), false);
+    assert.equal(checkCore({ rootDir }).status, "ok");
+
+    // Must use gh release verify and gh release verify-asset, never gh attestation verify.
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].args.slice(0, 5), [
+      "release", "verify", lock.tag, "-R", "BuddyLabsCo/pin-glide-receiver-core",
+    ]);
+    assert.equal(calls[1].args[0], "release");
+    assert.equal(calls[1].args[1], "verify-asset");
+    assert.equal(calls[1].args[2], lock.tag);
+    assert.equal(basename(calls[1].args[3]), lock.asset.filename);
+    assert.deepEqual(calls[1].args.slice(4), ["-R", "BuddyLabsCo/pin-glide-receiver-core"]);
+    assert.ok(calls.every((call) => call.args[0] !== "attestation"));
+    assert.equal(calls[0].env.GH_TOKEN, "ghp_attested");
+
+    const downloadedFiles = requests.map((r) => basename(new URL(r.url).pathname)).sort();
+    assert.deepEqual(downloadedFiles, [
+      "SHA256SUMS.txt",
+      lock.asset.filename,
+      "release-manifest.json",
+    ]);
+  });
+
+  await t.test("does not skip attestation verification when .core/ is already hydrated", async () => {
+    const { rootDir, cacheDir, release, lock } = createWorkspaceFixture(t);
+    const releases = { [lock.tag]: release };
+    const { fetchImpl } = createReleaseFetchStub(releases);
+    const { runGh, calls } = createGhStub(releases);
+
+    await syncCore({
+      rootDir,
+      env: { PINGLIDE_CORE_CACHE: cacheDir },
+      fetch: fetchImpl,
+      log: () => {},
+      warn: () => {},
+    });
+
+    const verified = await syncCore({
+      rootDir,
+      verifyAttestation: true,
+      env: { PINGLIDE_CORE_CACHE: cacheDir },
+      fetch: fetchImpl,
+      runGh,
+      log: () => {},
+      warn: () => {},
+    });
+    assert.equal(verified.status, "hydrated");
+    assert.equal(verified.source, "cache");
+    assert.equal(verified.attestationVerified, true);
+    assert.equal(calls.length, 2);
+  });
+
+  await t.test("rejects gh release verify and verify-asset failures before staging or caching", async () => {
+    const verifyFail = createWorkspaceFixture(t);
+    const verifyReleases = { [verifyFail.lock.tag]: verifyFail.release };
+    const { fetchImpl: verifyFetch } = createReleaseFetchStub(verifyReleases);
+    await assert.rejects(
+      syncCore({
+        rootDir: verifyFail.rootDir,
+        verifyAttestation: true,
+        env: { PINGLIDE_CORE_CACHE: verifyFail.cacheDir },
+        fetch: verifyFetch,
+        runGh: () => { throw new Error("sigstore verification failed"); },
+        extractTar: () => { throw new Error("extractTar must not run on attestation failure"); },
+        log: () => {},
+        warn: () => {},
+      }),
+      /sigstore verification failed/,
+    );
+    assert.equal(existsSync(join(verifyFail.rootDir, ".core")), false);
+    assert.equal(existsSync(verifyFail.cacheDir), false);
+
+    const assetFail = createWorkspaceFixture(t);
+    const assetReleases = { [assetFail.lock.tag]: assetFail.release };
+    const { fetchImpl: assetFetch } = createReleaseFetchStub(assetReleases);
+    const { runGh: assetGh } = createGhStub(assetReleases, {
+      onVerifyAsset: () => { throw new Error("asset attestation rejected"); },
+    });
+    await assert.rejects(
+      syncCore({
+        rootDir: assetFail.rootDir,
+        verifyAttestation: true,
+        env: { PINGLIDE_CORE_CACHE: assetFail.cacheDir },
+        fetch: assetFetch,
+        runGh: assetGh,
+        extractTar: () => { throw new Error("extractTar must not run on verify-asset failure"); },
+        log: () => {},
+        warn: () => {},
+      }),
+      /asset attestation rejected/,
+    );
+    assert.equal(existsSync(join(assetFail.rootDir, ".core")), false);
+    assert.equal(existsSync(assetFail.cacheDir), false);
+  });
+
+  await t.test("rejects invalid Sigstore predicateType, issuer SAN, tag commit, or attested digest", async () => {
+    const cases = [
+      ["wrong predicateType", { predicateType: "https://slsa.dev/provenance/v1" }, /predicateType/i],
+      ["wrong issuer SAN", { subjectAlternativeName: "https://evil.example.com" }, /dotcom\.releases\.github\.com/i],
+      ["wrong commit sha1", { commit: "f".repeat(40) }, /commit/i],
+      ["wrong manifest subject digest", { manifestSha256: "f".repeat(64) }, /release-manifest\.json/i],
+      ["wrong SHA256SUMS subject digest", { sha256SumsSha256: "f".repeat(64) }, /SHA256SUMS\.txt/i],
+      ["wrong bundle subject digest", { bundleSha256: "f".repeat(64) }, /Core Source Bundle|receiver-core-source/i],
+    ];
+
+    for (const [label, attestationOverrides, pattern] of cases) {
+      const fixture = createWorkspaceFixture(t);
+      const tampered = {
+        ...createReleaseArtifacts(fixture.bundle, { attestationOverrides }),
+        bundleBytes: fixture.bundle.bytes,
+        bundleSha256: fixture.bundle.sha256,
+      };
+      const releases = { [fixture.lock.tag]: tampered };
+      const { fetchImpl } = createReleaseFetchStub(releases);
+      const { runGh } = createGhStub(releases);
+      await assert.rejects(
+        syncCore({
+          rootDir: fixture.rootDir,
+          verifyAttestation: true,
+          env: { PINGLIDE_CORE_CACHE: fixture.cacheDir },
+          fetch: fetchImpl,
+          runGh,
+          log: () => {},
+          warn: () => {},
+        }),
+        pattern,
+        label,
+      );
+      assert.equal(existsSync(join(fixture.rootDir, ".core")), false, label);
+      assert.equal(existsSync(fixture.cacheDir), false, label);
+    }
+  });
+
+  await t.test("rejects release-manifest.json digest and metadata field mismatches", async () => {
+    // 1. manifest_sha256 mismatch against core.lock.json (even when formatting differs)
+    const digestMismatch = createWorkspaceFixture(t);
+    const alteredManifestBytes = Buffer.from(`${JSON.stringify(digestMismatch.release.manifest)}\n`, "utf8");
+    const digestRelease = {
+      ...digestMismatch.release,
+      manifestBytes: alteredManifestBytes,
+      manifestSha256: sha256Hex(alteredManifestBytes),
+    };
+    const { fetchImpl: digestFetch } = createReleaseFetchStub({ [digestMismatch.lock.tag]: digestRelease });
+    const { runGh: digestGh } = createGhStub({ [digestMismatch.lock.tag]: digestRelease });
+    await assert.rejects(
+      syncCore({
+        rootDir: digestMismatch.rootDir,
+        verifyAttestation: true,
+        env: { PINGLIDE_CORE_CACHE: digestMismatch.cacheDir },
+        fetch: digestFetch,
+        runGh: digestGh,
+        log: () => {},
+        warn: () => {},
+      }),
+      /manifest_sha256/i,
+    );
+    assert.equal(existsSync(join(digestMismatch.rootDir, ".core")), false);
+
+    // 2. Field mismatches when core.lock.json's manifest_sha256 matches the tampered manifest
+    const fieldCases = [
+      ["tag", { tag: "v9.9.9" }, /tag/i],
+      ["commit", { commit: "1".repeat(40) }, /commit/i],
+      ["version", { version: "9.9.9" }, /version/i],
+      ["rust_toolchain", { rust_toolchain: "1.99.9" }, /rust_toolchain/i],
+      [
+        "service_contract",
+        {
+          service_contract: {
+            repository: "BuddyLabsCo/pin-glide-service",
+            tag: "v9.9.9",
+            commit: "a6a2426ffca2fcd00aea67595373195da9e5946c",
+          },
+        },
+        /service_contract/i,
+      ],
+      [
+        "assets.rust_source",
+        {
+          assets: {
+            rust_source: {
+              filename: "receiver-core-source-v0.1.0.tar.gz",
+              sha256: "2".repeat(64),
+              size: 123,
+            },
+          },
+        },
+        /assets\.rust_source/i,
+      ],
+    ];
+
+    for (const [label, manifestOverrides, pattern] of fieldCases) {
+      const fixture = createWorkspaceFixture(t);
+      const tampered = {
+        ...createReleaseArtifacts(fixture.bundle, { manifestOverrides }),
+        bundleBytes: fixture.bundle.bytes,
+        bundleSha256: fixture.bundle.sha256,
+      };
+      // Align manifest_sha256 in core.lock.json so the field mismatch check itself is exercised.
+      const updatedLock = { ...fixture.lock, manifest_sha256: tampered.manifestSha256 };
+      writeFileSync(join(fixture.rootDir, "core.lock.json"), `${JSON.stringify(updatedLock, null, 2)}\n`);
+
+      const releases = { [fixture.lock.tag]: tampered };
+      const { fetchImpl } = createReleaseFetchStub(releases);
+      const { runGh } = createGhStub(releases);
+      await assert.rejects(
+        syncCore({
+          rootDir: fixture.rootDir,
+          verifyAttestation: true,
+          env: { PINGLIDE_CORE_CACHE: fixture.cacheDir },
+          fetch: fetchImpl,
+          runGh,
+          log: () => {},
+          warn: () => {},
+        }),
+        pattern,
+        label,
+      );
+      assert.equal(existsSync(join(fixture.rootDir, ".core")), false, label);
+    }
+  });
+
+  await t.test("rejects SHA256SUMS.txt mismatches for both Core Source Bundle and Release Manifest", async () => {
+    const fixture1 = createWorkspaceFixture(t);
+    const badBundleSums = {
+      ...createReleaseArtifacts(fixture1.bundle, {
+        sha256SumsOverride: [
+          `${"0".repeat(64)}  ${fixture1.lock.asset.filename}`,
+          `${fixture1.release.manifestSha256}  release-manifest.json`,
+          "",
+        ].join("\n"),
+      }),
+      bundleBytes: fixture1.bundle.bytes,
+      bundleSha256: fixture1.bundle.sha256,
+    };
+    const { fetchImpl: fetch1 } = createReleaseFetchStub({ [fixture1.lock.tag]: badBundleSums });
+    const { runGh: gh1 } = createGhStub({ [fixture1.lock.tag]: badBundleSums });
+    await assert.rejects(
+      syncCore({
+        rootDir: fixture1.rootDir,
+        verifyAttestation: true,
+        env: { PINGLIDE_CORE_CACHE: fixture1.cacheDir },
+        fetch: fetch1,
+        runGh: gh1,
+        log: () => {},
+        warn: () => {},
+      }),
+      /SHA256SUMS\.txt.*receiver-core-source/i,
+    );
+    assert.equal(existsSync(join(fixture1.rootDir, ".core")), false);
+
+    const fixture2 = createWorkspaceFixture(t);
+    const badManifestSums = {
+      ...createReleaseArtifacts(fixture2.bundle, {
+        sha256SumsOverride: [
+          `${fixture2.bundle.sha256}  ${fixture2.lock.asset.filename}`,
+          `${"0".repeat(64)}  release-manifest.json`,
+          "",
+        ].join("\n"),
+      }),
+      bundleBytes: fixture2.bundle.bytes,
+      bundleSha256: fixture2.bundle.sha256,
+    };
+    const { fetchImpl: fetch2 } = createReleaseFetchStub({ [fixture2.lock.tag]: badManifestSums });
+    const { runGh: gh2 } = createGhStub({ [fixture2.lock.tag]: badManifestSums });
+    await assert.rejects(
+      syncCore({
+        rootDir: fixture2.rootDir,
+        verifyAttestation: true,
+        env: { PINGLIDE_CORE_CACHE: fixture2.cacheDir },
+        fetch: fetch2,
+        runGh: gh2,
+        log: () => {},
+        warn: () => {},
+      }),
+      /SHA256SUMS\.txt.*release-manifest\.json/i,
+    );
+    assert.equal(existsSync(join(fixture2.rootDir, ".core")), false);
+
+    const fixture3 = createWorkspaceFixture(t);
+    const missingManifestSums = {
+      ...createReleaseArtifacts(fixture3.bundle, {
+        sha256SumsOverride: `${fixture3.bundle.sha256}  ${fixture3.lock.asset.filename}\n`,
+      }),
+      bundleBytes: fixture3.bundle.bytes,
+      bundleSha256: fixture3.bundle.sha256,
+    };
+    const { fetchImpl: fetch3 } = createReleaseFetchStub({ [fixture3.lock.tag]: missingManifestSums });
+    const { runGh: gh3 } = createGhStub({ [fixture3.lock.tag]: missingManifestSums });
+    await assert.rejects(
+      syncCore({
+        rootDir: fixture3.rootDir,
+        verifyAttestation: true,
+        env: { PINGLIDE_CORE_CACHE: fixture3.cacheDir },
+        fetch: fetch3,
+        runGh: gh3,
+        log: () => {},
+        warn: () => {},
+      }),
+      /SHA256SUMS\.txt.*release-manifest\.json/i,
+    );
+  });
+});
+
+test("--update <vX.Y.Z> verifies remote Immutable Release, enforces toolchain floor, updates lockfile, and prints scoped guidance", async (t) => {
+  async function hydratedV1Fixture(overrides = {}) {
+    const fixture = createWorkspaceFixture(t, {
+      version: "0.1.0",
+      repoToolchain: "1.99.2",
+      extraFiles: { "crates/receiver-core/src/lib.rs": "// v0.1.0\n" },
+      ...overrides,
+    });
+    await syncCore({
+      rootDir: fixture.rootDir,
+      noCache: true,
+      fetch: async () => new Response(fixture.bundle.bytes, { status: 200 }),
+      log: () => {},
+      warn: () => {},
+    });
+    return fixture;
+  }
+
+  function createV2Release(scratchDir, {
+    version = "0.2.0",
+    tag = `v${version}`,
+    commit = "b8886e81ee871684989b63232c584330db7639ce",
+    rustToolchain = "1.99.2",
+    serviceContract = {
+      repository: "BuddyLabsCo/pin-glide-service",
+      tag: "v1.1.0",
+      commit: "c9997f92ff982795090c74343d695441ec8740df",
+    },
+    bundleVersion = version,
+    manifestOverrides = {},
+    sha256SumsOverride = null,
+    attestationOverrides = {},
+  } = {}) {
+    const bundle = createCoreBundleArchive(scratchDir, {
+      version: bundleVersion,
+      serviceContract,
+      extraFiles: { "crates/receiver-core/src/lib.rs": `// ${tag}\n` },
+    });
+    const release = {
+      ...createReleaseArtifacts(bundle, {
+        version,
+        tag,
+        commit,
+        rustToolchain,
+        serviceContract,
+        manifestOverrides,
+        sha256SumsOverride,
+        attestationOverrides,
+      }),
+      bundleBytes: bundle.bytes,
+      bundleSha256: bundle.sha256,
+    };
+    return { bundle, release };
+  }
+
+  await t.test("updates core.lock.json, re-hydrates .core/, preserves Cargo.lock, and prints scoped Cargo guidance", async () => {
+    const fixture = await hydratedV1Fixture({ repoToolchain: "1.100.0" });
+    const sentinelCargoLock = "# sentinel Cargo.lock - must not be modified by sync.mjs\n";
+    writeFileSync(join(fixture.rootDir, "Cargo.lock"), sentinelCargoLock);
+
+    const { bundle: v2Bundle, release: v2Release } = createV2Release(fixture.scratchDir, {
+      rustToolchain: "1.99.2",
+    });
+    const releases = { [fixture.lock.tag]: fixture.release, "v0.2.0": v2Release };
+    const { fetchImpl } = createReleaseFetchStub(releases);
+    const { runGh, calls } = createGhStub(releases);
+    const logs = [];
+
+    const result = await updateCore({
+      rootDir: fixture.rootDir,
+      targetTag: "v0.2.0",
+      noCache: true,
+      env: { PINGLIDE_CORE_CACHE: fixture.cacheDir, GH_TOKEN: "ghp_update" },
+      fetch: fetchImpl,
+      runGh,
+      log: (msg) => logs.push(msg),
+      warn: () => {},
+    });
+
+    assert.equal(result.status, "updated");
+    assert.equal(result.previousTag, "v0.1.0");
+    assert.equal(result.tag, "v0.2.0");
+    assert.equal(result.attestationVerified, true);
+    assert.equal(existsSync(fixture.cacheDir), false);
+
+    // Verify gh release verify and gh release verify-asset were called for v0.2.0.
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].args.slice(0, 5), [
+      "release", "verify", "v0.2.0", "-R", "BuddyLabsCo/pin-glide-receiver-core",
+    ]);
+    assert.equal(calls[1].args[0], "release");
+    assert.equal(calls[1].args[1], "verify-asset");
+    assert.equal(calls[1].args[2], "v0.2.0");
+    assert.equal(basename(calls[1].args[3]), "receiver-core-source-v0.2.0.tar.gz");
+    assert.deepEqual(calls[1].args.slice(4), ["-R", "BuddyLabsCo/pin-glide-receiver-core"]);
+
+    // Verify core.lock.json was updated accurately.
+    const nextLock = loadLockfile(fixture.rootDir);
+    assert.deepEqual(nextLock, {
+      schema_version: 1,
+      repository: "BuddyLabsCo/pin-glide-receiver-core",
+      tag: "v0.2.0",
+      version: "0.2.0",
+      commit: v2Release.manifest.commit,
+      rust_toolchain: "1.99.2",
+      service_contract: v2Release.manifest.service_contract,
+      manifest_sha256: v2Release.manifestSha256,
+      asset: {
+        filename: "receiver-core-source-v0.2.0.tar.gz",
+        sha256: v2Bundle.sha256,
+        size: v2Bundle.size,
+      },
+    });
+
+    // Verify .core/ was re-hydrated and passes --check.
+    assert.equal(
+      readFileSync(join(fixture.rootDir, ".core", "crates", "receiver-core", "src", "lib.rs"), "utf8"),
+      "// v0.2.0\n",
+    );
+    assert.equal(checkCore({ rootDir: fixture.rootDir }).status, "ok");
+
+    // Verify Cargo.lock was NOT modified (no cargo update executed) and scoped guidance was printed.
+    assert.equal(readFileSync(join(fixture.rootDir, "Cargo.lock"), "utf8"), sentinelCargoLock);
+    const combinedLog = logs.join("\n");
+    assert.match(combinedLog, /cargo update -p receiver-core/);
+    assert.match(combinedLog, /Cargo\.lock/);
+    assert.match(combinedLog, /slint|windows-sys/);
+  });
+
+  await t.test("enforces rust-toolchain.toml floor before downloading bundle or modifying local state", async () => {
+    const fixture = await hydratedV1Fixture({ repoToolchain: "1.99.1" });
+    const lockBefore = readFileSync(join(fixture.rootDir, "core.lock.json"), "utf8");
+    const { release: v2Release } = createV2Release(fixture.scratchDir, { rustToolchain: "1.100.0" });
+    const releases = { "v0.2.0": v2Release };
+    const { fetchImpl, requests } = createReleaseFetchStub(releases);
+    const { runGh } = createGhStub(releases);
+
+    await assert.rejects(
+      updateCore({
+        rootDir: fixture.rootDir,
+        targetTag: "v0.2.0",
+        env: { PINGLIDE_CORE_CACHE: fixture.cacheDir },
+        fetch: fetchImpl,
+        runGh,
+        log: () => {},
+        warn: () => {},
+      }),
+      (err) => {
+        assert.match(err.message, /rust-toolchain\.toml/);
+        assert.match(err.message, /1\.99\.1/);
+        assert.match(err.message, /1\.100\.0/);
+        return true;
+      },
+    );
+
+    assert.equal(readFileSync(join(fixture.rootDir, "core.lock.json"), "utf8"), lockBefore);
+    assert.equal(
+      readFileSync(join(fixture.rootDir, ".core", "crates", "receiver-core", "src", "lib.rs"), "utf8"),
+      "// v0.1.0\n",
+    );
+    assert.ok(
+      requests.every((r) => !r.url.endsWith(".tar.gz")),
+      "should not download tarball when rust-toolchain.toml floor check fails",
+    );
+
+    // Also reject unpinned rust-toolchain.toml before modifying local state.
+    writeFileSync(join(fixture.rootDir, "rust-toolchain.toml"), '[toolchain]\nchannel = "stable"\n');
+    await assert.rejects(
+      updateCore({
+        rootDir: fixture.rootDir,
+        targetTag: "v0.2.0",
+        env: { PINGLIDE_CORE_CACHE: fixture.cacheDir },
+        fetch: fetchImpl,
+        runGh,
+        log: () => {},
+        warn: () => {},
+      }),
+      /not a pinned X\.Y\.Z/i,
+    );
+    assert.equal(readFileSync(join(fixture.rootDir, "core.lock.json"), "utf8"), lockBefore);
+  });
+
+  await t.test("preserves existing core.lock.json and .core/ when attestation, checksums, manifest, or swap fails", async () => {
+    const cases = [
+      [
+        "gh release verify failure",
+        () => ({ onVerify: () => { throw new Error("release not immutable"); } }),
+        /release not immutable/,
+      ],
+      [
+        "gh release verify-asset failure",
+        () => ({ onVerifyAsset: () => { throw new Error("tarball attestation failed"); } }),
+        /tarball attestation failed/,
+      ],
+      [
+        "SHA256SUMS mismatch",
+        (v2Bundle) => ({
+          v2Opts: {
+            sha256SumsOverride: `${"0".repeat(64)}  receiver-core-source-v0.2.0.tar.gz\n`,
+          },
+          v2Bundle,
+        }),
+        /SHA256SUMS\.txt/,
+      ],
+      [
+        "staged bundle version mismatch",
+        () => ({ v2Opts: { bundleVersion: "0.9.9" } }),
+        /workspace version in staged bundle\/Cargo\.toml/i,
+      ],
+      [
+        "swap rename failure",
+        () => {
+          let renameCalls = 0;
+          return {
+            rename: (src, dst) => {
+              renameCalls += 1;
+              if (renameCalls === 2) throw new Error("simulated update swap failure");
+              renameSync(src, dst);
+            },
+          };
+        },
+        /simulated update swap failure/,
+      ],
+    ];
+
+    for (const [label, configure, pattern] of cases) {
+      const fixture = await hydratedV1Fixture({ repoToolchain: "1.100.0" });
+      const lockBefore = readFileSync(join(fixture.rootDir, "core.lock.json"), "utf8");
+      const cfg = configure();
+      const { release: v2Release } = createV2Release(fixture.scratchDir, cfg.v2Opts ?? {});
+      const releases = { "v0.2.0": v2Release };
+      const { fetchImpl } = createReleaseFetchStub(releases);
+      const { runGh } = createGhStub(releases, {
+        onVerify: cfg.onVerify ?? null,
+        onVerifyAsset: cfg.onVerifyAsset ?? null,
+      });
+
+      await assert.rejects(
+        updateCore({
+          rootDir: fixture.rootDir,
+          targetTag: "v0.2.0",
+          env: { PINGLIDE_CORE_CACHE: fixture.cacheDir },
+          fetch: fetchImpl,
+          runGh,
+          ...(cfg.rename ? { rename: cfg.rename } : {}),
+          log: () => {},
+          warn: () => {},
+        }),
+        pattern,
+        label,
+      );
+
+      assert.equal(readFileSync(join(fixture.rootDir, "core.lock.json"), "utf8"), lockBefore, label);
+      assert.equal(
+        readFileSync(join(fixture.rootDir, ".core", "crates", "receiver-core", "src", "lib.rs"), "utf8"),
+        "// v0.1.0\n",
+        label,
+      );
+      assert.equal(checkCore({ rootDir: fixture.rootDir }).status, "ok", label);
+      const leftovers = readdirSync(fixture.rootDir).filter(
+        (name) => name.startsWith(".core.") || name.startsWith(".core.lock.json.tmp-"),
+      );
+      assert.deepEqual(leftovers, [], label);
+    }
+  });
+});
+
+test("--local <path> validates checkout, mounts junction/symlink with zero writes, fails --check, and restores on plain sync", async (t) => {
+  function snapshotTree(dir, prefix = "") {
+    const entries = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        entries.push(`${rel}/`);
+        entries.push(...snapshotTree(full, rel));
+      } else {
+        entries.push(`${rel}:${sha256Hex(readFileSync(full))}`);
+      }
+    }
+    return entries;
+  }
+
+  function createValidLocalCoreCheckout(baseDir, name = "local-receiver-core", marker = "// local-edit\n") {
+    const dir = join(baseDir, name);
+    mkdirSync(join(dir, "crates", "receiver-core", "src", "service"), { recursive: true });
+    mkdirSync(join(dir, "generated", "http-client"), { recursive: true });
+    writeFileSync(join(dir, "crates", "receiver-core", "Cargo.toml"), '[package]\nname = "receiver-core"\n');
+    writeFileSync(join(dir, "crates", "receiver-core", "src", "service", "origin.rs"), marker);
+    writeFileSync(join(dir, "generated", "http-client", "Cargo.toml"), '[package]\nname = "pin-glide-http"\n');
+    return dir;
+  }
+
+  await t.test("rejects missing, non-directory, self-referential, or incomplete Core checkouts without touching .core/", async () => {
+    const fixture = createWorkspaceFixture(t);
+    await syncCore({
+      rootDir: fixture.rootDir,
+      noCache: true,
+      fetch: async () => new Response(fixture.bundle.bytes, { status: 200 }),
+      log: () => {},
+      warn: () => {},
+    });
+
+    assert.throws(
+      () => linkLocalCore({ rootDir: fixture.rootDir, localPath: join(fixture.base, "does-not-exist"), log: () => {} }),
+      /does not exist|not a directory/i,
+    );
+
+    const filePath = join(fixture.base, "plain-file.txt");
+    writeFileSync(filePath, "hi");
+    assert.throws(
+      () => linkLocalCore({ rootDir: fixture.rootDir, localPath: filePath, log: () => {} }),
+      /not a directory/i,
+    );
+
+    // Self-referential .core path rejected even if it contains the required files.
+    const selfCoreDir = join(fixture.rootDir, ".core");
+    mkdirSync(join(selfCoreDir, "crates", "receiver-core", "src", "service"), { recursive: true });
+    mkdirSync(join(selfCoreDir, "generated", "http-client"), { recursive: true });
+    writeFileSync(join(selfCoreDir, "crates", "receiver-core", "src", "service", "origin.rs"), "// self\n");
+    writeFileSync(join(selfCoreDir, "generated", "http-client", "Cargo.toml"), '[package]\nname = "pin-glide-http"\n');
+    assert.throws(
+      () => linkLocalCore({ rootDir: fixture.rootDir, localPath: selfCoreDir, log: () => {} }),
+      /cannot point to|inside \.core/i,
+    );
+
+    for (const [missingFile, expectedPattern] of [
+      ["crates/receiver-core/Cargo.toml", /crates\/receiver-core\/Cargo\.toml/],
+      ["crates/receiver-core/src/service/origin.rs", /crates\/receiver-core\/src\/service\/origin\.rs/],
+      ["generated/http-client/Cargo.toml", /generated\/http-client\/Cargo\.toml/],
+    ]) {
+      const incomplete = createValidLocalCoreCheckout(fixture.base, `incomplete-${missingFile.replace(/\W+/g, "-")}`);
+      rmSync(join(incomplete, missingFile));
+      assert.throws(
+        () => linkLocalCore({ rootDir: fixture.rootDir, localPath: incomplete, log: () => {} }),
+        expectedPattern,
+        `missing ${missingFile}`,
+      );
+    }
+
+    assert.equal(lstatSync(join(fixture.rootDir, ".core")).isSymbolicLink(), false);
+    assert.equal(checkCore({ rootDir: fixture.rootDir }).status, "ok");
+  });
+
+  await t.test("mounts junction/symlink with zero writes inside target, fails --check, switches targets, and restores cleanly on plain sync", async () => {
+    const fixture = createWorkspaceFixture(t, {
+      extraFiles: { "crates/receiver-core/src/lib.rs": "// release-bundle\n" },
+    });
+    const localA = createValidLocalCoreCheckout(fixture.base, "local-core-a", "// local-a\n");
+    const localB = createValidLocalCoreCheckout(fixture.base, "local-core-b", "// local-b\n");
+    const snapshotABefore = snapshotTree(localA);
+    const snapshotBBefore = snapshotTree(localB);
+
+    // 1. Mount localA from clean repo.
+    const resA = linkLocalCore({
+      rootDir: fixture.rootDir,
+      localPath: localA,
+      log: () => {},
+      warn: () => {},
+    });
+    assert.equal(resA.status, "linked");
+    assert.equal(resA.mode, "local");
+    assert.equal(resA.target, resolve(localA));
+    assert.equal(resA.linkType, process.platform === "win32" ? "junction" : "dir");
+
+    const coreDir = join(fixture.rootDir, ".core");
+    assert.equal(lstatSync(coreDir).isSymbolicLink(), true);
+    assert.equal(
+      readFileSync(join(coreDir, "crates", "receiver-core", "src", "service", "origin.rs"), "utf8"),
+      "// local-a\n",
+    );
+    assert.deepEqual(snapshotTree(localA), snapshotABefore, "zero files may be written inside localA");
+    assert.equal(existsSync(join(localA, ".sync-state.json")), false);
+
+    // 2. --check rejects --local junction/symlink with clear remediation.
+    assert.throws(() => checkCore({ rootDir: fixture.rootDir }), (err) => {
+      assert.match(err.message, /symlink or directory junction/i);
+      assert.match(err.message, REMEDIATION_RE);
+      return true;
+    });
+
+    // 3. Switching directly to localB leaves localA and localB unmodified.
+    linkLocalCore({
+      rootDir: fixture.rootDir,
+      localPath: localB,
+      log: () => {},
+      warn: () => {},
+    });
+    assert.equal(lstatSync(coreDir).isSymbolicLink(), true);
+    assert.equal(
+      readFileSync(join(coreDir, "crates", "receiver-core", "src", "service", "origin.rs"), "utf8"),
+      "// local-b\n",
+    );
+    assert.deepEqual(snapshotTree(localA), snapshotABefore);
+    assert.deepEqual(snapshotTree(localB), snapshotBBefore);
+
+    // 4. Plain sync removes the junction/symlink cleanly and restores the locked Core Source Bundle without touching localB.
+    const restored = await syncCore({
+      rootDir: fixture.rootDir,
+      noCache: true,
+      fetch: async () => new Response(fixture.bundle.bytes, { status: 200 }),
+      log: () => {},
+      warn: () => {},
+    });
+    assert.equal(restored.status, "hydrated");
+    assert.equal(lstatSync(coreDir).isSymbolicLink(), false);
+    assert.equal(lstatSync(coreDir).isDirectory(), true);
+    assert.equal(
+      readFileSync(join(coreDir, "crates", "receiver-core", "src", "lib.rs"), "utf8"),
+      "// release-bundle\n",
+    );
+    assert.equal(checkCore({ rootDir: fixture.rootDir }).status, "ok");
+    assert.deepEqual(snapshotTree(localB), snapshotBBefore, "plain sync must not modify localB");
+    assert.deepEqual(
+      readdirSync(fixture.rootDir).filter((name) => name.startsWith(".core.")),
+      [],
+    );
+  });
+
+  await t.test("selects NTFS junction on win32 and POSIX symlink on linux/darwin", () => {
+    const fixture = createWorkspaceFixture(t);
+    const localCheckout = createValidLocalCoreCheckout(fixture.base, "local-platform-check");
+
+    for (const [platform, expectedLinkType] of [
+      ["win32", "junction"],
+      ["linux", "dir"],
+      ["darwin", "dir"],
+    ]) {
+      const recorded = [];
+      const res = linkLocalCore({
+        rootDir: fixture.rootDir,
+        localPath: localCheckout,
+        platform,
+        symlink: (target, path, type) => {
+          recorded.push({ target, path, type });
+          symlinkSync(target, path, LINK_TYPE);
+        },
+        log: () => {},
+        warn: () => {},
+      });
+      assert.equal(res.linkType, expectedLinkType, platform);
+      assert.equal(recorded.length, 1, platform);
+      assert.equal(recorded[0].target, resolve(localCheckout), platform);
+      assert.equal(recorded[0].type, expectedLinkType, platform);
+    }
+  });
+
+  await t.test("CLI subprocess supports --local <path> and rejects it in --check", () => {
+    const fixture = createWorkspaceFixture(t);
+    const scriptDir = join(fixture.rootDir, "scripts", "core");
+    mkdirSync(scriptDir, { recursive: true });
+    const cliPath = join(scriptDir, "sync.mjs");
+    copyFileSync(SYNC_SCRIPT, cliPath);
+
+    const localCheckout = createValidLocalCoreCheckout(fixture.base, "local-cli-checkout");
+    const before = snapshotTree(localCheckout);
+
+    const mount = spawnSync(process.execPath, [cliPath, "--local", localCheckout], {
+      cwd: fixture.rootDir,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(mount.status, 0, mount.stderr);
+    assert.equal(lstatSync(join(fixture.rootDir, ".core")).isSymbolicLink(), true);
+    assert.deepEqual(snapshotTree(localCheckout), before);
+
+    const check = spawnSync(process.execPath, [cliPath, "--check"], {
+      cwd: fixture.rootDir,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(check.status, 1);
+    assert.match(check.stderr, /symlink or directory junction/i);
+    assert.match(check.stderr, REMEDIATION_RE);
+  });
 });
