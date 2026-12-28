@@ -5,7 +5,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir as osHomedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -19,6 +19,7 @@ const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA1_RE = /^[0-9a-f]{40}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const CACHE_CONTENTION_CODES = new Set(["EEXIST", "EPERM", "EBUSY", "EACCES"]);
 
 const USAGE = `Usage: node scripts/core/sync.mjs [--no-cache | --check]
 
@@ -60,6 +61,10 @@ export function compareSemver(left, right) {
     if (leftParts[i] !== rightParts[i]) return leftParts[i] > rightParts[i] ? 1 : -1;
   }
   return 0;
+}
+
+export function sha256Hex(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
 }
 
 function assertNonEmptyString(value, field) {
@@ -144,11 +149,11 @@ export function resolveCacheDir({
   const override = env?.PINGLIDE_CORE_CACHE?.trim();
   if (override) return resolve(override);
   if (platform === "win32") {
-    const localAppData = env?.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local");
-    return join(localAppData, "pin-glide-dev-cache", "receiver-core");
+    const localAppData = env?.LOCALAPPDATA?.trim() || win32.join(homedir(), "AppData", "Local");
+    return win32.join(localAppData, "pin-glide-dev-cache", "receiver-core");
   }
-  const xdgCache = env?.XDG_CACHE_HOME?.trim() || join(homedir(), ".cache");
-  return join(xdgCache, "pin-glide-dev-cache", "receiver-core");
+  const xdgCache = env?.XDG_CACHE_HOME?.trim() || posix.join(homedir(), ".cache");
+  return posix.join(xdgCache, "pin-glide-dev-cache", "receiver-core");
 }
 
 function lstatPath(targetPath) {
@@ -173,11 +178,7 @@ function removePath(targetPath, isLink) {
     }
     return;
   }
-  rmSync(targetPath, { recursive: true, force: true });
-}
-
-function sha256Hex(buffer) {
-  return createHash("sha256").update(buffer).digest("hex");
+  rmSync(targetPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 function verifyArchiveBytes(bytes, lock, sourceLabel) {
@@ -213,24 +214,24 @@ function describeSyncStateMismatch(state, lock) {
   }
   const diffs = [];
   if (state.mode !== "release") diffs.push(`mode (${JSON.stringify(state.mode)} !== "release")`);
+  if (state.repository !== lock.repository) {
+    diffs.push(`repository (${JSON.stringify(state.repository)} !== ${JSON.stringify(lock.repository)})`);
+  }
   if (state.tag !== lock.tag) diffs.push(`tag (${JSON.stringify(state.tag)} !== ${JSON.stringify(lock.tag)})`);
+  if (state.version !== lock.version) {
+    diffs.push(`version (${JSON.stringify(state.version)} !== ${JSON.stringify(lock.version)})`);
+  }
   if (state.commit !== lock.commit) {
     diffs.push(`commit (${JSON.stringify(state.commit)} !== ${JSON.stringify(lock.commit)})`);
+  }
+  if (state.asset !== lock.asset.filename) {
+    diffs.push(`asset (${JSON.stringify(state.asset)} !== ${JSON.stringify(lock.asset.filename)})`);
   }
   if (state.sha256 !== lock.asset.sha256) {
     diffs.push(`sha256 (${JSON.stringify(state.sha256)} !== ${JSON.stringify(lock.asset.sha256)})`);
   }
   if (state.size !== lock.asset.size) {
     diffs.push(`size (${JSON.stringify(state.size)} !== ${lock.asset.size})`);
-  }
-  if (state.repository !== undefined && state.repository !== lock.repository) {
-    diffs.push(`repository (${JSON.stringify(state.repository)} !== ${JSON.stringify(lock.repository)})`);
-  }
-  if (state.version !== undefined && state.version !== lock.version) {
-    diffs.push(`version (${JSON.stringify(state.version)} !== ${JSON.stringify(lock.version)})`);
-  }
-  if (state.asset !== undefined && state.asset !== lock.asset.filename) {
-    diffs.push(`asset (${JSON.stringify(state.asset)} !== ${JSON.stringify(lock.asset.filename)})`);
   }
   return diffs.length ? diffs.join(", ") : null;
 }
@@ -249,26 +250,128 @@ function readSyncState(coreDir) {
   }
 }
 
-function writeCacheAtomically(cachePath, bytes, lock) {
+export function extractTomlSectionField(tomlText, targetSection, fieldName) {
+  let currentSection = null;
+  const fieldRe = new RegExp(`^${fieldName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')(?:\\s*#.*)?$`);
+  const normalized = tomlText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  for (const rawLine of normalized.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const arrayTableMatch = /^\[\[([^\]]+)\]\](?:\s*#.*)?$/.exec(line);
+    if (arrayTableMatch) {
+      currentSection = `[[${arrayTableMatch[1].trim()}]]`;
+      continue;
+    }
+    const sectionMatch = /^\[([^\]]+)\](?:\s*#.*)?$/.exec(line);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1].trim();
+      continue;
+    }
+    if (currentSection === targetSection) {
+      const match = fieldRe.exec(line);
+      if (match) return match[1] ?? match[2];
+    }
+  }
+  return null;
+}
+
+function verifyHydratedCore(coreDir, lock, dirLabel = CORE_DIR_NAME) {
+  const workspaceManifestPath = join(coreDir, "Cargo.toml");
+  let workspaceManifest;
+  try {
+    workspaceManifest = readFileSync(workspaceManifestPath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `Failed to read hydrated ${dirLabel}/Cargo.toml (${error.message}). ${REMEDIATION}`,
+    );
+  }
+  const hydratedVersion = extractTomlSectionField(workspaceManifest, "workspace.package", "version");
+  if (hydratedVersion !== lock.version) {
+    throw new Error(
+      `Hydrated Core workspace version in ${dirLabel}/Cargo.toml (${hydratedVersion ?? "missing"}) does not match ${LOCKFILE_NAME} (${lock.version}). ${REMEDIATION}`,
+    );
+  }
+
+  const crateManifestPath = join(coreDir, "crates", "receiver-core", "Cargo.toml");
+  let crateManifest;
+  try {
+    crateManifest = readFileSync(crateManifestPath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `Failed to read hydrated ${dirLabel}/crates/receiver-core/Cargo.toml (${error.message}). ${REMEDIATION}`,
+    );
+  }
+  const explicitCrateVersion = extractTomlSectionField(crateManifest, "package", "version");
+  if (explicitCrateVersion !== null && explicitCrateVersion !== lock.version) {
+    throw new Error(
+      `Hydrated receiver-core package version (${JSON.stringify(explicitCrateVersion)}) does not match ${LOCKFILE_NAME} (${lock.version}). ${REMEDIATION}`,
+    );
+  }
+
+  const serviceLockPath = join(coreDir, "scripts", "contracts", "service.lock.json");
+  let serviceLock;
+  try {
+    serviceLock = JSON.parse(readFileSync(serviceLockPath, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `Failed to read hydrated Service Contract metadata at ${dirLabel}/scripts/contracts/service.lock.json (${error.message}). ${REMEDIATION}`,
+    );
+  }
+  const contractDiffs = [];
+  for (const key of ["repository", "tag", "commit"]) {
+    if (serviceLock?.[key] !== lock.service_contract[key]) {
+      contractDiffs.push(
+        `${key} (${JSON.stringify(serviceLock?.[key])} !== ${JSON.stringify(lock.service_contract[key])})`,
+      );
+    }
+  }
+  if (contractDiffs.length) {
+    throw new Error(
+      `Hydrated Service Contract metadata in ${dirLabel}/scripts/contracts/service.lock.json drifted from ${LOCKFILE_NAME} (${contractDiffs.join(", ")}). ${REMEDIATION}`,
+    );
+  }
+}
+
+export function writeCacheAtomically(
+  cachePath,
+  bytes,
+  lock,
+  { writeFile = writeFileSync, rename = renameSync } = {},
+) {
   const dir = dirname(cachePath);
   mkdirSync(dir, { recursive: true });
   const tempPath = join(dir, `.${basename(cachePath)}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-  writeFileSync(tempPath, bytes);
+  let moved = false;
   try {
-    renameSync(tempPath, cachePath);
+    writeFile(tempPath, bytes);
+    rename(tempPath, cachePath);
+    moved = true;
   } catch (error) {
-    rmSync(tempPath, { force: true });
-    if (error.code === "EEXIST" || error.code === "EPERM") {
-      const existing = readFileSync(cachePath);
-      verifyArchiveBytes(existing, lock, "Concurrent cache entry");
-      return;
+    if (CACHE_CONTENTION_CODES.has(error.code)) {
+      const existingStat = lstatPath(cachePath);
+      if (existingStat && !existingStat.isSymbolicLink() && existingStat.isFile()) {
+        try {
+          const existing = readFileSync(cachePath);
+          verifyArchiveBytes(existing, lock, "Concurrent cache entry");
+          return;
+        } catch {
+          throw error;
+        }
+      }
     }
     throw error;
+  } finally {
+    if (!moved) {
+      rmSync(tempPath, { force: true });
+    }
   }
 }
 
 function defaultExtractTar(archivePath, destinationDir) {
-  const result = spawnSync("tar", ["-xzf", archivePath, "-C", destinationDir], {
+  const workDir = dirname(archivePath);
+  const relDest = relative(workDir, destinationDir).replace(/\\/g, "/") || ".";
+  const result = spawnSync("tar", ["-xzf", basename(archivePath), "-C", relDest], {
+    cwd: workDir,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -284,7 +387,11 @@ function defaultExtractTar(archivePath, destinationDir) {
   }
 }
 
-function replaceDirectoryAtomically(stageDir, targetDir, renameFn = renameSync) {
+function replaceDirectoryAtomically(
+  stageDir,
+  targetDir,
+  { renameFn = renameSync, removeFn = removePath, warn = console.warn } = {},
+) {
   const existing = lstatPath(targetDir);
   let backupDir = null;
   if (existing) {
@@ -300,14 +407,23 @@ function replaceDirectoryAtomically(stageDir, targetDir, renameFn = renameSync) 
     if (backupDir) {
       try {
         renameFn(backupDir, targetDir);
-      } catch {
-        // Best-effort rollback of previous .core state.
+      } catch (rollbackError) {
+        throw new Error(
+          `Failed to swap ${CORE_DIR_NAME}/ (${error.message}); rollback from ${backupDir} also failed (${rollbackError.message}). Previous ${CORE_DIR_NAME}/ remains at ${backupDir}.`,
+          { cause: error },
+        );
       }
     }
     throw error;
   }
   if (backupDir) {
-    removePath(backupDir, existing.isSymbolicLink());
+    try {
+      removeFn(backupDir, existing.isSymbolicLink());
+    } catch (cleanupError) {
+      warn(
+        `Warning: ${CORE_DIR_NAME}/ was updated, but removing previous backup ${backupDir} failed (${cleanupError.message}). Remove ${backupDir} manually.`,
+      );
+    }
   }
 }
 
@@ -329,6 +445,19 @@ async function downloadReleaseAsset(lock, { env, fetchImpl }) {
   return bytes;
 }
 
+function isHydratedCoreUpToDate(coreDir, lock) {
+  const coreStat = lstatPath(coreDir);
+  if (!coreStat || coreStat.isSymbolicLink() || !coreStat.isDirectory()) return false;
+  const syncState = readSyncState(coreDir);
+  if (!syncState.ok || describeSyncStateMismatch(syncState.state, lock) !== null) return false;
+  try {
+    verifyHydratedCore(coreDir, lock);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncCore({
   rootDir = DEFAULT_ROOT,
   noCache = false,
@@ -338,19 +467,16 @@ export async function syncCore({
   fetch: fetchImpl = globalThis.fetch,
   extractTar = defaultExtractTar,
   rename = renameSync,
+  removeBackup = removePath,
   log = console.log,
   warn = console.warn,
 } = {}) {
   const lock = loadLockfile(rootDir);
   const coreDir = join(rootDir, CORE_DIR_NAME);
-  const coreStat = lstatPath(coreDir);
 
-  if (coreStat && !coreStat.isSymbolicLink() && coreStat.isDirectory()) {
-    const syncState = readSyncState(coreDir);
-    if (syncState.ok && describeSyncStateMismatch(syncState.state, lock) === null) {
-      log(`Core ${lock.tag} (${lock.commit.slice(0, 12)}) is already hydrated in ${CORE_DIR_NAME}/.`);
-      return { status: "up-to-date", source: "none", tag: lock.tag, cachePath: null };
-    }
+  if (isHydratedCoreUpToDate(coreDir, lock)) {
+    log(`Core ${lock.tag} (${lock.commit.slice(0, 12)}) is already hydrated in ${CORE_DIR_NAME}/.`);
+    return { status: "up-to-date", source: "none", tag: lock.tag, cachePath: null };
   }
 
   let archiveBytes = null;
@@ -360,15 +486,20 @@ export async function syncCore({
 
   if (cachePath) {
     const cachedStat = lstatPath(cachePath);
-    if (cachedStat && cachedStat.isFile()) {
-      try {
-        const candidate = readFileSync(cachePath);
-        verifyArchiveBytes(candidate, lock, "Cached archive");
-        archiveBytes = candidate;
-        source = "cache";
-      } catch (error) {
-        warn(`Ignoring corrupted cached archive at ${cachePath}: ${error.message}`);
-        rmSync(cachePath, { force: true });
+    if (cachedStat) {
+      if (cachedStat.isSymbolicLink() || !cachedStat.isFile()) {
+        warn(`Removing unexpected non-file cache entry at ${cachePath}.`);
+        removePath(cachePath, cachedStat.isSymbolicLink());
+      } else {
+        try {
+          const candidate = readFileSync(cachePath);
+          verifyArchiveBytes(candidate, lock, "Cached archive");
+          archiveBytes = candidate;
+          source = "cache";
+        } catch (error) {
+          warn(`Ignoring corrupted cached archive at ${cachePath}: ${error.message}`);
+          rmSync(cachePath, { force: true });
+        }
       }
     }
   }
@@ -388,37 +519,23 @@ export async function syncCore({
     mkdirSync(stageDir, { recursive: true });
     writeFileSync(archivePath, archiveBytes);
     extractTar(archivePath, stageDir);
+    verifyHydratedCore(stageDir, lock, "staged bundle");
     writeFileSync(
       join(stageDir, SYNC_STATE_NAME),
       `${JSON.stringify(buildSyncState(lock), null, 2)}\n`,
       "utf8",
     );
-    replaceDirectoryAtomically(stageDir, coreDir, rename);
+    replaceDirectoryAtomically(stageDir, coreDir, {
+      renameFn: rename,
+      removeFn: removeBackup,
+      warn,
+    });
   } finally {
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   log(`Hydrated Core ${lock.tag} (${lock.commit.slice(0, 12)}) into ${CORE_DIR_NAME}/ from ${source}.`);
   return { status: "hydrated", source, tag: lock.tag, cachePath };
-}
-
-function extractTomlSectionField(tomlText, targetSection, fieldName) {
-  let currentSection = null;
-  const fieldRe = new RegExp(`^${fieldName}\\s*=\\s*(?:"([^"]+)"|'([^']+)')(?:\\s*#.*)?$`);
-  for (const rawLine of tomlText.replace(/\r\n/g, "\n").split("\n")) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const sectionMatch = /^\[([^\]]+)\](?:\s*#.*)?$/.exec(line);
-    if (sectionMatch) {
-      currentSection = sectionMatch[1].trim();
-      continue;
-    }
-    if (currentSection === targetSection) {
-      const match = fieldRe.exec(line);
-      if (match) return match[1] ?? match[2];
-    }
-  }
-  return null;
 }
 
 export function checkCore({ rootDir = DEFAULT_ROOT } = {}) {
@@ -449,60 +566,7 @@ export function checkCore({ rootDir = DEFAULT_ROOT } = {}) {
     );
   }
 
-  const workspaceManifestPath = join(coreDir, "Cargo.toml");
-  let workspaceManifest;
-  try {
-    workspaceManifest = readFileSync(workspaceManifestPath, "utf8");
-  } catch (error) {
-    throw new Error(
-      `Failed to read hydrated ${CORE_DIR_NAME}/Cargo.toml (${error.message}). ${REMEDIATION}`,
-    );
-  }
-  const hydratedVersion = extractTomlSectionField(workspaceManifest, "workspace.package", "version");
-  if (hydratedVersion !== lock.version) {
-    throw new Error(
-      `Hydrated Core workspace version in ${CORE_DIR_NAME}/Cargo.toml (${hydratedVersion ?? "missing"}) does not match ${LOCKFILE_NAME} (${lock.version}). ${REMEDIATION}`,
-    );
-  }
-
-  const crateManifestPath = join(coreDir, "crates", "receiver-core", "Cargo.toml");
-  let crateManifest;
-  try {
-    crateManifest = readFileSync(crateManifestPath, "utf8");
-  } catch (error) {
-    throw new Error(
-      `Failed to read hydrated ${CORE_DIR_NAME}/crates/receiver-core/Cargo.toml (${error.message}). ${REMEDIATION}`,
-    );
-  }
-  const explicitCrateVersion = extractTomlSectionField(crateManifest, "package", "version");
-  if (explicitCrateVersion !== null && explicitCrateVersion !== lock.version) {
-    throw new Error(
-      `Hydrated receiver-core package version (${explicitCrateVersion}) does not match ${LOCKFILE_NAME} (${lock.version}). ${REMEDIATION}`,
-    );
-  }
-
-  const serviceLockPath = join(coreDir, "scripts", "contracts", "service.lock.json");
-  let serviceLock;
-  try {
-    serviceLock = JSON.parse(readFileSync(serviceLockPath, "utf8"));
-  } catch (error) {
-    throw new Error(
-      `Failed to read hydrated Service Contract metadata at ${CORE_DIR_NAME}/scripts/contracts/service.lock.json (${error.message}). ${REMEDIATION}`,
-    );
-  }
-  const contractDiffs = [];
-  for (const key of ["repository", "tag", "commit"]) {
-    if (serviceLock?.[key] !== lock.service_contract[key]) {
-      contractDiffs.push(
-        `${key} (${JSON.stringify(serviceLock?.[key])} !== ${JSON.stringify(lock.service_contract[key])})`,
-      );
-    }
-  }
-  if (contractDiffs.length) {
-    throw new Error(
-      `Hydrated Service Contract metadata in ${CORE_DIR_NAME}/scripts/contracts/service.lock.json drifted from ${LOCKFILE_NAME} (${contractDiffs.join(", ")}). ${REMEDIATION}`,
-    );
-  }
+  verifyHydratedCore(coreDir, lock, CORE_DIR_NAME);
 
   const toolchainPath = join(rootDir, RUST_TOOLCHAIN_NAME);
   let toolchainText;
