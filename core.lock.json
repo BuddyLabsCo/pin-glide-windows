@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "repository": "BuddyLabsCo/pin-glide-receiver-core",
+  "tag": "v0.1.0",
+  "version": "0.1.0",
+  "commit": "a7775d70dd760573878a52121b473229ca6528bd",
+  "rust_toolchain": "1.99.1",
+  "service_contract": {
+    "repository": "BuddyLabsCo/pin-glide-service",
+    "tag": "v1.0.4",
+    "commit": "a6a2426ffca2fcd00aea67595373195da9e5946c"
+  },
+  "manifest_sha256": "1d32e0936ea2c4cf3581a6b9a6246899ae1cb823a80c476af814ec6cd96c4a7f",
+  "asset": {
+    "filename": "receiver-core-source-v0.1.0.tar.gz",
+    "sha256": "ab58601fef93ffb0436b648c162129bf5727d2ba80695b030a0346f1b82fe9bf",
+    "size": 275630
+  }
+}
