@@ -225,7 +225,7 @@ try {
 
     New-Item -ItemType Directory $data | Out-Null
     $sentinels = @{}
-    foreach ($file in 'settings.json', 'registration.json', 'future-receiver-state.bin') {
+    foreach ($file in 'settings.json', 'core-settings.json', 'registration.json', 'future-receiver-state.bin') {
         $path = Join-Path $data $file
         [IO.File]::WriteAllText($path, "synthetic state for $file")
         $sentinels[$file] = (Get-FileHash -LiteralPath $path).Hash

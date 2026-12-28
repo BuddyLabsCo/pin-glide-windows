@@ -20,6 +20,8 @@ use crate::{
 
 #[path = "tests/enrollment.rs"]
 mod enrollment;
+#[path = "tests/migration.rs"]
+mod migration;
 #[path = "tests/recovery.rs"]
 mod recovery;
 
