@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { dependencyIssues, handwrittenSources, sourceIssues } from "./check.mjs";
+import {
+  dependencyIssues,
+  handwrittenSources,
+  runQualityCheck,
+  sourceIssues,
+} from "./check.mjs";
 
 const rustFile = "crates/windows-app/src/lib.rs";
 const slintFile = "crates/windows-app/ui/app.slint";
 const checkScript = fileURLToPath(new URL("./check.mjs", import.meta.url));
+const windowsTarget = "x86_64-pc-windows-msvc";
 
 test("handwritten discovery scopes strictly to windows-app and skips Core, generated, and vendor sources", () => {
   assert.deepEqual(
@@ -87,7 +92,7 @@ test("dependency policy accepts single-member windows-app resolving receiver-cor
   assert.deepEqual(dependencyIssues(metadata), []);
 });
 
-test("Windows can enable host fixtures through its own dev dependency", () => {
+test("Windows can enable host fixtures only through its own dev dependency with test-support", () => {
   const { app, metadata } = dependencyFixture();
   const fixture = {
     name: "windows-app",
@@ -97,6 +102,11 @@ test("Windows can enable host fixtures through its own dev dependency", () => {
   };
   app.dependencies.push(fixture);
   assert.deepEqual(dependencyIssues(metadata), []);
+
+  fixture.features = [];
+  assert.deepEqual(dependencyIssues(metadata), ["windows-app: forbidden dependency windows-app"]);
+
+  fixture.features = ["test-support"];
   fixture.kind = null;
   assert.deepEqual(dependencyIssues(metadata), ["windows-app: forbidden dependency windows-app"]);
 });
@@ -143,6 +153,16 @@ test("dependency policy rejects registry receiver-core dependency", () => {
   assert.ok(issues.some((line) => line.includes("receiver-core: must resolve from .core/crates/receiver-core")));
 });
 
+test("dependency policy rejects missing receiver-core dependency edge and missing resolved receiver-core package", () => {
+  const { app, metadata } = dependencyFixture();
+  app.dependencies = [];
+  metadata.packages = metadata.packages.filter((pkg) => pkg.name !== "receiver-core");
+  assert.deepEqual(dependencyIssues(metadata), [
+    "windows-app: missing receiver-core dependency from .core/crates/receiver-core",
+    "resolved graph: missing receiver-core package",
+  ]);
+});
+
 test("dependency policy rejects native-tls anywhere in the resolved graph", () => {
   const { metadata } = dependencyFixture();
   metadata.packages.push({
@@ -179,6 +199,21 @@ for (const [crateName, extraVersion] of [
   });
 }
 
+test("dependency policy rejects same-major duplicate shared crypto packages from distinct sources", () => {
+  const { metadata } = dependencyFixture();
+  metadata.packages.push({
+    id: "rustls 0.23.46 (git+https://example.invalid/rustls)",
+    name: "rustls",
+    version: "0.23.46",
+    source: "git+https://example.invalid/rustls",
+    manifest_path: resolve(metadata.workspace_root, "cargo/rustls-git/Cargo.toml"),
+    dependencies: [],
+  });
+  assert.deepEqual(dependencyIssues(metadata), [
+    "resolved graph: duplicate packages for rustls (0.23.38, 0.23.46)",
+  ]);
+});
+
 test("dependency policy rejects unexpected windows-app manifest path", () => {
   const { app, metadata } = dependencyFixture();
   app.manifest_path = resolve(metadata.workspace_root, "elsewhere", "Cargo.toml");
@@ -187,14 +222,125 @@ test("dependency policy rejects unexpected windows-app manifest path", () => {
   assert.ok(issues.includes("workspace: missing required windows-app workspace member"));
 });
 
-test("core check mode is retired and service mode checks development-transport without receiver-core tests", () => {
+function createFakeRunner() {
+  const calls = [];
+  const { metadata } = dependencyFixture();
+  const run = (command, args, capture = false) => {
+    calls.push({ command, args, capture });
+    if (command === "git" && args[0] === "ls-files") {
+      return `${rustFile}\0${slintFile}\0`;
+    }
+    if (command === "slint-lsp" && args[0] === "format") {
+      return "component App {}\n";
+    }
+    if (command === "cargo" && args[0] === "metadata") {
+      return JSON.stringify(metadata);
+    }
+    return "";
+  };
+  const deps = {
+    run,
+    rootDir: metadata.workspace_root,
+    exists: () => true,
+    readFile: (filePath) => (filePath.endsWith(".slint") ? "component App {}\n" : "fn main() {}\n"),
+    nodePath: "node-fixture",
+  };
+  return { calls, deps };
+}
+
+test("runQualityCheck runs offline Core sync --check before full cargo metadata without --no-deps", () => {
+  const { calls, deps } = createFakeRunner();
+  runQualityCheck("dependencies", deps);
+  assert.deepEqual(calls, [
+    { command: "node-fixture", args: ["scripts/core/sync.mjs", "--check"], capture: false },
+    { command: "cargo", args: ["metadata", "--locked", "--format-version", "1"], capture: true },
+  ]);
+  assert.equal(calls[1].args.includes("--no-deps"), false);
+});
+
+test("runQualityCheck service mode tests windows-app and checks development-transport without receiver-core tests", () => {
+  const { calls, deps } = createFakeRunner();
+  runQualityCheck("service", deps);
+  assert.deepEqual(calls, [
+    { command: "node-fixture", args: ["scripts/core/sync.mjs", "--check"], capture: false },
+    {
+      command: "cargo",
+      args: [
+        "test", "--locked", "-p", "windows-app",
+        "--lib", "--test", "pairing_confirmation", "--test", "lifecycle",
+        "--target", windowsTarget,
+      ],
+      capture: false,
+    },
+    {
+      command: "cargo",
+      args: [
+        "check", "--locked", "-p", "windows-app",
+        "--features", "development-transport", "--target", windowsTarget,
+      ],
+      capture: false,
+    },
+  ]);
+});
+
+test("runQualityCheck quality, build, release, and advisories modes execute exact windows-app commands", () => {
+  const quality = createFakeRunner();
+  runQualityCheck("quality", quality.deps);
+  assert.deepEqual(quality.calls, [
+    { command: "node-fixture", args: ["scripts/core/sync.mjs", "--check"], capture: false },
+    {
+      command: "git",
+      args: ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates/windows-app"],
+      capture: true,
+    },
+    { command: "slint-lsp", args: ["format", slintFile], capture: true },
+    { command: "cargo", args: ["fmt", "-p", "windows-app", "--check"], capture: false },
+    { command: "cargo", args: ["metadata", "--locked", "--format-version", "1"], capture: true },
+    {
+      command: "cargo",
+      args: [
+        "clippy", "--locked", "-p", "windows-app", "--all-targets",
+        "--target", windowsTarget, "--no-deps", "--", "-D", "warnings",
+      ],
+      capture: false,
+    },
+  ]);
+
+  const build = createFakeRunner();
+  runQualityCheck("build", build.deps);
+  assert.deepEqual(build.calls, [
+    { command: "node-fixture", args: ["scripts/core/sync.mjs", "--check"], capture: false },
+    { command: "cargo", args: ["build", "--locked", "-p", "windows-app", "--target", windowsTarget], capture: false },
+  ]);
+
+  const release = createFakeRunner();
+  runQualityCheck("release", release.deps);
+  assert.deepEqual(release.calls, [
+    { command: "node-fixture", args: ["scripts/core/sync.mjs", "--check"], capture: false },
+    {
+      command: "cargo",
+      args: [
+        "build", "--locked", "-p", "windows-app", "--release",
+        "--target", windowsTarget, "--no-default-features",
+      ],
+      capture: false,
+    },
+  ]);
+
+  const advisories = createFakeRunner();
+  runQualityCheck("advisories", advisories.deps);
+  assert.deepEqual(advisories.calls, [
+    { command: "node-fixture", args: ["scripts/core/sync.mjs", "--check"], capture: false },
+    { command: "cargo", args: ["deny", "--locked", "check", "advisories"], capture: false },
+  ]);
+});
+
+test("retired core check mode fails immediately before running any command", () => {
+  const { calls, deps } = createFakeRunner();
+  assert.throws(() => runQualityCheck("core", deps), /Unknown quality check: core/);
+  assert.deepEqual(calls, []);
+
   const result = spawnSync(process.execPath, [checkScript, "core"], { encoding: "utf8" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Unknown quality check: core/);
-
-  const source = readFileSync(checkScript, "utf8");
-  assert.doesNotMatch(source, /--no-deps.*format-version|format-version.*--no-deps/);
-  assert.match(source, /scripts\/core\/sync\.mjs.*--check/);
-  assert.doesNotMatch(source, /"-p",\s*"receiver-core"/);
-  assert.match(source, /"--features",\s*"development-transport"/);
 });

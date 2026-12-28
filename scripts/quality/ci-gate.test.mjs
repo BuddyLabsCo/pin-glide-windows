@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { classifyChanges } from "./changes.mjs";
@@ -323,4 +324,27 @@ test("evaluateCiGateFromEnv and CLI entrypoint evaluate GitHub Actions environme
   });
   assert.notEqual(invalidJsonRun.status, 0);
   assert.match(invalidJsonRun.stderr, /CI gate error:/);
+});
+
+test("ci.yml wires ci-gate job as the single CI status check", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8")
+    .replace(/\r\n/g, "\n");
+  const jobsHeader = workflow.search(/^jobs:\s*$/m);
+  assert.notEqual(jobsHeader, -1, "Missing jobs section in ci.yml");
+  const jobsSection = workflow.slice(jobsHeader);
+  const headers = Array.from(jobsSection.matchAll(/^  ([a-zA-Z0-9_-]+):\s*$/gm));
+  const gateIndex = headers.findIndex((match) => match[1] === "ci-gate");
+  assert.notEqual(gateIndex, -1, "Missing ci-gate job in ci.yml");
+  const start = headers[gateIndex].index;
+  const end = gateIndex + 1 < headers.length ? headers[gateIndex + 1].index : jobsSection.length;
+  const gate = jobsSection.slice(start, end);
+
+  assert.match(gate, /^    name:\s*CI\s*$/m);
+  assert.match(gate, /^    needs:\s*\[quality,\s*build\]\s*$/m);
+  assert.match(gate, /^    if:\s*always\(\)\s*$/m);
+  assert.match(gate, /^    runs-on:\s*ubuntu-24\.04\s*$/m);
+  assert.match(gate, /CI_EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/);
+  assert.match(gate, /CI_REF:\s*\$\{\{\s*github\.ref\s*\}\}/);
+  assert.match(gate, /CI_JOBS_JSON:\s*\$\{\{\s*toJSON\(needs\)\s*\}\}/);
+  assert.match(gate, /run:\s*node scripts\/quality\/ci-gate\.mjs/);
 });

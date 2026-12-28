@@ -26,7 +26,7 @@ const validModes = new Set([
   "advisories",
 ]);
 
-function run(command, args, capture = false) {
+function defaultRun(command, args, capture = false) {
   const result = spawnSync(command, args, {
     cwd: root,
     encoding: "utf8",
@@ -170,20 +170,20 @@ function enforce(issues) {
   if (issues.length) throw new Error(issues.join("\n"));
 }
 
-function checkCoreSync() {
-  run(process.execPath, ["scripts/core/sync.mjs", "--check"]);
+function checkCoreSync(run, nodePath) {
+  run(nodePath, ["scripts/core/sync.mjs", "--check"]);
 }
 
-function checkSource() {
+function checkSource({ run, rootDir, exists, readFile }) {
   const files = handwrittenSources(
     run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...handwritten], true),
-  ).filter((file) => existsSync(resolve(root, file)));
+  ).filter((file) => exists(resolve(rootDir, file)));
   if (!files.some((file) => file.endsWith(".rs")) || !files.some((file) => file.endsWith(".slint"))) {
     throw new Error("Expected handwritten Rust and Slint sources.");
   }
   enforce(
     files.flatMap((file) =>
-      sourceIssues(file, readFileSync(resolve(root, file), "utf8"), (path) =>
+      sourceIssues(file, readFile(resolve(rootDir, file)), (path) =>
         run("slint-lsp", ["format", path], true),
       ),
     ),
@@ -191,18 +191,31 @@ function checkSource() {
   run("cargo", ["fmt", ...packages, "--check"]);
 }
 
-function checkDependencies() {
+function checkDependencies(run) {
   const metadata = run("cargo", ["metadata", "--locked", "--format-version", "1"], true);
   enforce(dependencyIssues(JSON.parse(metadata)));
 }
 
-function main(mode) {
+export function runQualityCheck(
+  mode = "quality",
+  {
+    run = defaultRun,
+    rootDir = root,
+    exists = existsSync,
+    readFile = (filePath) => readFileSync(filePath, "utf8"),
+    nodePath = process.execPath,
+  } = {},
+) {
   if (!validModes.has(mode)) {
     throw new Error(`Unknown quality check: ${mode}`);
   }
-  checkCoreSync();
-  if (mode === "source" || mode === "quality") checkSource();
-  if (mode === "dependencies" || mode === "quality") checkDependencies();
+  checkCoreSync(run, nodePath);
+  if (mode === "source" || mode === "quality") {
+    checkSource({ run, rootDir, exists, readFile });
+  }
+  if (mode === "dependencies" || mode === "quality") {
+    checkDependencies(run);
+  }
   if (mode === "lint" || mode === "quality") {
     run("cargo", [
       "clippy", "--locked", ...packages, "--all-targets",
@@ -213,7 +226,10 @@ function main(mode) {
     run("cargo", ["build", "--locked", "-p", "windows-app", "--target", windowsTarget]);
   }
   if (mode === "release") {
-    run("cargo", ["build", "--locked", "-p", "windows-app", "--release", "--target", windowsTarget]);
+    run("cargo", [
+      "build", "--locked", "-p", "windows-app", "--release",
+      "--target", windowsTarget, "--no-default-features",
+    ]);
   }
   if (mode === "service") {
     run("cargo", [
@@ -226,12 +242,14 @@ function main(mode) {
       "--features", "development-transport", "--target", windowsTarget,
     ]);
   }
-  if (mode === "advisories") run("cargo", ["deny", "--locked", "check", "advisories"]);
+  if (mode === "advisories") {
+    run("cargo", ["deny", "--locked", "check", "advisories"]);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    main(process.argv[2] ?? "quality");
+    runQualityCheck(process.argv[2] ?? "quality");
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

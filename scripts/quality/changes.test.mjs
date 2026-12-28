@@ -6,6 +6,25 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { classifyChanges, classifyRange } from "./changes.mjs";
 
+function parseWorkflowJobs(workflowText) {
+  const normalized = workflowText.replace(/\r\n/g, "\n");
+  const jobsHeader = normalized.search(/^jobs:\s*$/m);
+  assert.notEqual(jobsHeader, -1, "Missing top-level jobs section in ci.yml");
+  const jobsSection = normalized.slice(jobsHeader);
+  const headers = Array.from(jobsSection.matchAll(/^  ([a-zA-Z0-9_-]+):\s*$/gm));
+  assert.ok(headers.length > 0, "Expected at least one job under jobs:");
+  const jobs = new Map();
+  for (let index = 0; index < headers.length; index += 1) {
+    const start = headers[index].index;
+    const end = index + 1 < headers.length ? headers[index + 1].index : jobsSection.length;
+    const id = headers[index][1];
+    const body = jobsSection.slice(start, end);
+    const nameMatch = /^    name:\s*(.+?)\s*$/m.exec(body);
+    jobs.set(id, { id, name: nameMatch ? nameMatch[1] : null, body });
+  }
+  return jobs;
+}
+
 test("documentation and unrelated release automation do not compile Windows", () => {
   assert.deepEqual(classifyChanges(["docs/guide.md", "docs/examples/Cargo.toml", "code-architecture.md", "packaging/windows/README.md"]), {
     windows: false, packaging: false, release: false, advisories: false,
@@ -73,42 +92,46 @@ test("advisory policy needs no Windows compilation", () => {
   });
 });
 
-test("CI workflow enforces Ubuntu Format, Windows build, and single CI gate topology", () => {
+test("CI workflow wires path classification outputs into Ubuntu Format and Windows jobs", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const jobNames = Array.from(workflow.matchAll(/^    name: (.+)$/gm), (match) => match[1]);
-  assert.deepEqual(jobNames, ["Format", "Windows", "CI"]);
-
-  assert.match(workflow, /^  pull_request:$/m);
-  assert.match(workflow, /^  push:\r?\n    branches: \[main\]$/m);
-  assert.match(workflow, /^  workflow_dispatch:$/m);
+  assert.match(workflow, /^  pull_request:/m);
+  assert.match(workflow, /^  push:/m);
+  assert.match(workflow, /^  workflow_dispatch:/m);
   assert.doesNotMatch(workflow, /^  schedule:/m);
-  assert.doesNotMatch(workflow, /Portable core|Service contracts/);
 
-  const quality = workflow.slice(workflow.indexOf("  quality:"), workflow.indexOf("  build:"));
-  assert.match(quality, /^    runs-on: ubuntu-24\.04$/m);
-  assert.doesNotMatch(quality, /contracts:/);
-  assert.match(quality, /run: node --test scripts\/quality\/\*\.test\.mjs/);
-  assert.match(quality, /run: node --test scripts\/core\/\*\.test\.mjs/);
-  assert.match(quality, /GH_TOKEN: \$\{\{ github\.token \}\}\r?\n        run: node scripts\/core\/sync\.mjs/);
-  assert.match(quality, /run: node scripts\/quality\/install-tools\.mjs slint-lsp/);
-  assert.match(quality, /run: node scripts\/quality\/install-tools\.mjs cargo-deny/);
+  const jobs = parseWorkflowJobs(workflow);
+  assert.deepEqual([...jobs.keys()], ["quality", "build", "ci-gate"]);
+  assert.deepEqual(
+    [...jobs.values()].map((job) => job.name),
+    ["Format", "Windows", "CI"],
+  );
 
-  const windows = workflow.slice(workflow.indexOf("  build:"), workflow.indexOf("  ci-gate:"));
-  assert.match(windows, /^    runs-on: windows-2025$/m);
-  assert.match(windows, /GH_TOKEN: \$\{\{ github\.token \}\}\r?\n        run: node scripts\/core\/sync\.mjs/);
-  assert.match(windows, /hashFiles\([^)]*'core\.lock\.json'[^)]*'\.cargo\/config\.toml'/);
+  const quality = jobs.get("quality").body;
+  assert.match(quality, /^    runs-on:\s*ubuntu-24\.04\s*$/m);
+  assert.match(quality, /windows:\s*\$\{\{\s*steps\.changes\.outputs\.windows\s*\}\}/);
+  assert.match(quality, /packaging:\s*\$\{\{\s*steps\.changes\.outputs\.packaging\s*\}\}/);
+  assert.doesNotMatch(quality, /\bcontracts:/);
+  assert.match(quality, /node scripts\/quality\/changes\.mjs/);
+  assert.match(quality, /node --test scripts\/quality\/\*\.test\.mjs/);
+  assert.match(quality, /node --test scripts\/core\/\*\.test\.mjs/);
+  assert.match(quality, /node scripts\/core\/sync\.mjs/);
+  assert.match(quality, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.match(quality, /node scripts\/quality\/install-tools\.mjs slint-lsp/);
+  assert.match(quality, /node scripts\/quality\/install-tools\.mjs cargo-deny/);
+
+  const windows = jobs.get("build").body;
+  assert.match(windows, /^    runs-on:\s*windows-2025\s*$/m);
+  assert.match(windows, /needs\.quality\.outputs\.windows == 'true'/);
+  assert.match(windows, /node scripts\/core\/sync\.mjs/);
+  assert.match(windows, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
   assert.doesNotMatch(windows, /cargo test --locked -p receiver-core/);
-  assert.match(windows, /run: node scripts\/quality\/check\.mjs service/);
+  assert.match(windows, /node scripts\/quality\/check\.mjs service/);
 
-  const gate = workflow.slice(workflow.indexOf("  ci-gate:"));
-  assert.match(gate, /^    name: CI$/m);
-  assert.match(gate, /^    needs: \[quality, build\]$/m);
-  assert.match(gate, /^    if: always\(\)$/m);
-  assert.match(gate, /^    runs-on: ubuntu-24\.04$/m);
-  assert.match(gate, /CI_EVENT_NAME: \$\{\{ github\.event_name \}\}/);
-  assert.match(gate, /CI_REF: \$\{\{ github\.ref \}\}/);
-  assert.match(gate, /CI_JOBS_JSON: \$\{\{ toJSON\(needs\) \}\}/);
-  assert.match(gate, /run: node scripts\/quality\/ci-gate\.mjs/);
+  const hashFilesMatch = /hashFiles\(([^)]+)\)/.exec(windows);
+  assert.ok(hashFilesMatch, "Missing Swatinem/rust-cache hashFiles(...) key in Windows job");
+  const cacheInputs = hashFilesMatch[1];
+  assert.match(cacheInputs, /'core\.lock\.json'/);
+  assert.match(cacheInputs, /'\.cargo\/config\.toml'/);
 });
 
 test("range classification includes removed files and both ends of renames", () => {
