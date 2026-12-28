@@ -13,6 +13,10 @@ function Assert-Rejected([scriptblock] $action, [string] $message) {
     throw "Expected rejection: $message"
 }
 
+function Get-FirstApplicationPath([string] $name) {
+    (Get-Command $name -CommandType Application -TotalCount 1).Source
+}
+
 $repository = 'BuddyLabsCo/pin-glide-windows'
 $pull = @{
     merged_at = '2026-12-26T15:35:38Z'
@@ -205,7 +209,8 @@ try {
     $guardRoot = Join-Path $target "build-guard-$([guid]::NewGuid().ToString('N'))"
     $fakeBin = Join-Path $guardRoot 'fake-bin'
     $localCheckout = Join-Path $guardRoot 'local-core-checkout'
-    $nodeDir = Split-Path -Parent (Get-Command node -CommandType Application).Source
+    $nodePath = Get-FirstApplicationPath 'node'
+    $nodeDir = Split-Path -Parent $nodePath
     $system32 = [Environment]::GetFolderPath('System')
     $savedEnv = @{
         PATH = $env:PATH
@@ -313,7 +318,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $localCheckout 'crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`n")
         [IO.File]::WriteAllText((Join-Path $localCheckout 'crates/receiver-core/src/service/origin.rs'), "// fixture`n")
         [IO.File]::WriteAllText((Join-Path $localCheckout 'generated/http-client/Cargo.toml'), "[package]`nname = `"pin-glide-http`"`n")
-        & (Join-Path $nodeDir 'node.exe') (Join-Path $guardRoot 'scripts/core/sync.mjs') --local $localCheckout | Out-Null
+        & $nodePath (Join-Path $guardRoot 'scripts/core/sync.mjs') --local $localCheckout | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Failed to mount --local junction fixture.' }
         $res = Invoke-IsolatedBuild @('-Unsigned')
         if ($res.ExitCode -eq 0 -or !$res.Output.Contains('symlink or directory junction') -or $res.Output.Contains('cargo must not be invoked')) {
@@ -331,6 +336,295 @@ try {
             }
         }
         Remove-Item -LiteralPath $guardRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Verify build.ps1 and test harness resolve only the first PATH-precedence executable when duplicates exist and fail closed when missing
+& {
+    $dupRoot = Join-Path $target "dup-path-$([guid]::NewGuid().ToString('N'))"
+    $firstBin = Join-Path $dupRoot 'first-bin'
+    $secondBin = Join-Path $dupRoot 'second-bin'
+    $cargoBin = Join-Path $dupRoot 'cargo-bin'
+    $traceFile = Join-Path $dupRoot 'trace.log'
+    $system32 = [Environment]::GetFolderPath('System')
+    $realNode = Get-FirstApplicationPath 'node'
+    $savedEnv = @{
+        PATH = $env:PATH
+        PINGLIDE_SERVICE_URL = $env:PINGLIDE_SERVICE_URL
+        PINGLIDE_SIGNING_THUMBPRINT = $env:PINGLIDE_SIGNING_THUMBPRINT
+        PINGLIDE_TIMESTAMP_URL = $env:PINGLIDE_TIMESTAMP_URL
+        PINGLIDE_TEST_REAL_NODE = $env:PINGLIDE_TEST_REAL_NODE
+        PINGLIDE_TEST_TRACE_FILE = $env:PINGLIDE_TEST_TRACE_FILE
+        PINGLIDE_TEST_TARGET_DIR = $env:PINGLIDE_TEST_TARGET_DIR
+    }
+    try {
+        foreach ($dir in @(
+            'packaging/windows', 'scripts/core', 'crates/windows-app',
+            '.core/crates/receiver-core', '.core/scripts/contracts',
+            'first-bin', 'second-bin', 'cargo-bin'
+        )) {
+            New-Item -ItemType Directory -Force (Join-Path $dupRoot $dir) | Out-Null
+        }
+        foreach ($file in @(
+            'packaging/windows/build.ps1',
+            'packaging/windows/package-info.ps1',
+            'packaging/windows/production-policy.ps1',
+            'scripts/core/sync.mjs',
+            'core.lock.json',
+            'rust-toolchain.toml',
+            'crates/windows-app/Cargo.toml'
+        )) {
+            Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $dupRoot $file)
+        }
+        [IO.File]::WriteAllText((Join-Path $dupRoot 'packaging/windows/resource-check.ps1'), "param([string]`$Executable, [string]`$Kind)`r`n")
+        [IO.File]::WriteAllText((Join-Path $dupRoot 'packaging/windows/installer.nsi'), "; stub`r`n")
+
+        $lock = Get-Content -LiteralPath (Join-Path $root 'core.lock.json') -Raw | ConvertFrom-Json
+        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/Cargo.toml'), "[workspace.package]`nversion = `"$($lock.version)`"`n")
+        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`nversion.workspace = true`n")
+        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/scripts/contracts/service.lock.json'), ($lock.service_contract | ConvertTo-Json -Compress))
+        $validState = [ordered]@{
+            mode = 'release'
+            repository = $lock.repository
+            tag = $lock.tag
+            version = $lock.version
+            commit = $lock.commit
+            asset = $lock.asset.filename
+            sha256 = $lock.asset.sha256
+            size = $lock.asset.size
+        } | ConvertTo-Json
+        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/.sync-state.json'), $validState)
+
+        $shimExe = Join-Path $dupRoot 'tool-shim.exe'
+        Add-Type -OutputType ConsoleApplication -OutputAssembly $shimExe -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+
+public static class PackagingToolShim {
+    static string QuoteArg(string arg) {
+        if (arg.Length == 0) return "\"\"";
+        var sb = new StringBuilder("\"");
+        int backslashes = 0;
+        for (int i = 0; i < arg.Length; i++) {
+            char c = arg[i];
+            if (c == '\\') {
+                backslashes++;
+            } else if (c == '"') {
+                sb.Append('\\', backslashes * 2 + 1).Append('"');
+                backslashes = 0;
+            } else {
+                sb.Append('\\', backslashes).Append(c);
+                backslashes = 0;
+            }
+        }
+        sb.Append('\\', backslashes * 2).Append('"');
+        return sb.ToString();
+    }
+
+    public static int Main(string[] args) {
+        string exePath = Assembly.GetExecutingAssembly().Location;
+        string dirName = Path.GetFileName(Path.GetDirectoryName(exePath)).ToLowerInvariant();
+        string toolName = Path.GetFileNameWithoutExtension(exePath).ToLowerInvariant();
+        if (dirName == "second-bin") {
+            Console.Error.WriteLine("shadowed " + toolName + " must not be invoked: " + exePath);
+            return 88;
+        }
+        string trace = Environment.GetEnvironmentVariable("PINGLIDE_TEST_TRACE_FILE");
+        if (!string.IsNullOrEmpty(trace)) {
+            File.AppendAllText(trace, toolName + "|" + exePath + "|" + string.Join(" ", args) + Environment.NewLine);
+        }
+        if (toolName == "node") {
+            var quoted = new string[args.Length];
+            for (int i = 0; i < args.Length; i++) quoted[i] = QuoteArg(args[i]);
+            var start = new ProcessStartInfo {
+                FileName = Environment.GetEnvironmentVariable("PINGLIDE_TEST_REAL_NODE"),
+                Arguments = string.Join(" ", quoted),
+                UseShellExecute = false
+            };
+            using (var proc = Process.Start(start)) {
+                proc.WaitForExit();
+                return proc.ExitCode;
+            }
+        }
+        if (toolName == "makensis") {
+            for (int i = 0; i < args.Length; i++) {
+                if (args[i].StartsWith("/DOUTPUT=", StringComparison.OrdinalIgnoreCase)) {
+                    string outputPath = args[i].Substring("/DOUTPUT=".Length);
+                    File.WriteAllBytes(outputPath, new byte[] { 0x4D, 0x5A });
+                }
+            }
+            return 0;
+        }
+        return 0;
+    }
+}
+'@
+        foreach ($bin in $firstBin, $secondBin) {
+            foreach ($tool in 'node.exe', 'makensis.exe', 'signtool.exe') {
+                Copy-Item -LiteralPath $shimExe -Destination (Join-Path $bin $tool)
+            }
+        }
+        $cargoCmd = @"
+@echo off
+if defined PINGLIDE_TEST_TRACE_FILE echo cargo^|cargo.cmd^|%*>>"%PINGLIDE_TEST_TRACE_FILE%"
+mkdir "%PINGLIDE_TEST_TARGET_DIR%\x86_64-pc-windows-msvc\release" 2>nul
+echo stub>"%PINGLIDE_TEST_TARGET_DIR%\x86_64-pc-windows-msvc\release\pin-glide.exe"
+exit /b 0
+"@
+        [IO.File]::WriteAllText((Join-Path $cargoBin 'cargo.cmd'), $cargoCmd)
+
+        $env:PINGLIDE_TEST_REAL_NODE = $realNode
+        $env:PINGLIDE_TEST_TRACE_FILE = $traceFile
+        $env:PINGLIDE_TEST_TARGET_DIR = Join-Path $dupRoot 'target'
+        $env:PINGLIDE_SERVICE_URL = 'https://service.example.com'
+        $env:PINGLIDE_SIGNING_THUMBPRINT = ''
+        $env:PINGLIDE_TIMESTAMP_URL = ''
+        $baseSystemPath = "$cargoBin;$system32;$system32\WindowsPowerShell\v1.0"
+        $dupScript = (Join-Path $dupRoot 'packaging/windows/build.ps1').Replace("'", "''")
+
+        function Invoke-DupBuild([string] $Command) {
+            $prevPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $out = & powershell.exe -NoProfile -Command $Command 2>&1 | Out-String
+                $code = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevPref
+                $global:LASTEXITCODE = 0
+            }
+            [pscustomobject]@{ ExitCode = $code; Output = $out }
+        }
+
+        # 0. Test harness helper returns a scalar PATH-precedence string under duplicate PATH entries and fails closed when absent.
+        $env:PATH = "$firstBin;$secondBin;$baseSystemPath"
+        $firstNode = Join-Path $firstBin 'node.exe'
+        $firstMakensis = Join-Path $firstBin 'makensis.exe'
+        $firstSigntool = Join-Path $firstBin 'signtool.exe'
+        $resolvedNode = Get-FirstApplicationPath 'node'
+        if ($resolvedNode -isnot [string] -or $resolvedNode -ine $firstNode) {
+            throw "Expected scalar first node path '$firstNode', got '$resolvedNode'."
+        }
+        $resolvedNodeDir = Split-Path -Parent $resolvedNode
+        if ($resolvedNodeDir -isnot [string] -or $resolvedNodeDir -ine $firstBin) {
+            throw "Expected scalar node directory '$firstBin', got '$resolvedNodeDir'."
+        }
+        $resolvedMakensis = Get-FirstApplicationPath 'makensis.exe'
+        if ($resolvedMakensis -isnot [string] -or $resolvedMakensis -ine $firstMakensis) {
+            throw "Expected scalar first makensis.exe path '$firstMakensis', got '$resolvedMakensis'."
+        }
+        Assert-Rejected { Get-FirstApplicationPath "missing-app-$([guid]::NewGuid().ToString('N')).exe" } 'not recognized'
+
+        # 1. Unsigned build resolves first node.exe and makensis.exe when duplicates exist on PATH.
+        Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
+        $res = Invoke-DupBuild "& '$dupScript' -Unsigned"
+        if ($res.ExitCode -ne 0) {
+            throw "Expected unsigned build to succeed with duplicate PATH executables: $($res.Output)"
+        }
+        $traceLines = @(Get-Content -LiteralPath $traceFile)
+        if (!($traceLines | Where-Object { $_.StartsWith("node|$firstNode|", [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Expected first node.exe to run Core --check. Trace: $($traceLines -join '; ')"
+        }
+        if (!($traceLines | Where-Object { $_.StartsWith("makensis|$firstMakensis|", [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Expected first makensis.exe to run installer build. Trace: $($traceLines -join '; ')"
+        }
+        if ($res.Output.Contains('shadowed ')) {
+            throw "Shadowed executable was invoked: $($res.Output)"
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $dupRoot 'target/packaging/windows/Pin-Glide-Setup-x64-unsigned.exe') -PathType Leaf)) {
+            throw 'Expected unsigned build with duplicate PATH executables to produce installer artifact.'
+        }
+
+        # 2. Signed build resolves first signtool.exe, makensis.exe, and node.exe as scalar strings.
+        $thumbprint = 'a' * 40
+        $env:PINGLIDE_SIGNING_THUMBPRINT = $thumbprint
+        $env:PINGLIDE_TIMESTAMP_URL = 'https://timestamp.example.com'
+        Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
+        $signedCmd = @"
+`$ErrorActionPreference = 'Stop'
+function Get-Item {
+    param([string] `$LiteralPath)
+    if (`$LiteralPath -eq 'Cert:\CurrentUser\My\$thumbprint') {
+        return [pscustomobject]@{ HasPrivateKey = `$true }
+    }
+    Microsoft.PowerShell.Management\Get-Item -LiteralPath `$LiteralPath @args
+}
+& '$dupScript'
+"@
+        $res = Invoke-DupBuild $signedCmd
+        if ($res.ExitCode -ne 0) {
+            throw "Expected signed build to succeed with duplicate PATH executables: $($res.Output)"
+        }
+        $traceLines = @(Get-Content -LiteralPath $traceFile)
+        if (!($traceLines | Where-Object { $_.StartsWith("node|$firstNode|", [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Expected first node.exe to run Core --check during signed build. Trace: $($traceLines -join '; ')"
+        }
+        if (!($traceLines | Where-Object { $_.StartsWith("signtool|$firstSigntool|sign ", [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Expected first signtool.exe to sign artifacts. Trace: $($traceLines -join '; ')"
+        }
+        if (!($traceLines | Where-Object { $_.StartsWith("signtool|$firstSigntool|verify ", [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Expected first signtool.exe to verify artifacts. Trace: $($traceLines -join '; ')"
+        }
+        if (!($traceLines | Where-Object {
+            $_.StartsWith("makensis|$firstMakensis|", [StringComparison]::OrdinalIgnoreCase) -and
+            $_.Contains("/DSIGNTOOL=$firstSigntool /DSIGN_ARGS=") -and
+            !$_.Contains($secondBin)
+        })) {
+            throw "Expected makensis.exe to receive scalar /DSIGNTOOL=$firstSigntool. Trace: $($traceLines -join '; ')"
+        }
+        if ($res.Output.Contains('shadowed ')) {
+            throw "Shadowed executable was invoked during signed build: $($res.Output)"
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $dupRoot 'target/packaging/windows/Pin-Glide-Setup-x64.exe') -PathType Leaf)) {
+            throw 'Expected signed build with duplicate PATH executables to produce installer artifact.'
+        }
+
+        # 3. Missing signtool.exe, makensis.exe, or node still fails closed with CommandNotFoundException before cargo.
+        $nodeOnlyBin = Join-Path $dupRoot 'node-only-bin'
+        $nsisOnlyBin = Join-Path $dupRoot 'nsis-only-bin'
+        New-Item -ItemType Directory -Force $nodeOnlyBin, $nsisOnlyBin | Out-Null
+        Copy-Item -LiteralPath $shimExe -Destination (Join-Path $nodeOnlyBin 'node.exe')
+        Copy-Item -LiteralPath $shimExe -Destination (Join-Path $nsisOnlyBin 'makensis.exe')
+
+        $env:PATH = "$nodeOnlyBin;$nsisOnlyBin;$baseSystemPath"
+        Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
+        $res = Invoke-DupBuild "& '$dupScript'"
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('signtool.exe') -or !$res.Output.Contains('CommandNotFoundException')) {
+            throw "Expected missing signtool.exe to fail closed: $($res.Output)"
+        }
+        if (Test-Path -LiteralPath $traceFile) {
+            throw 'Missing signtool.exe should fail before invoking node or cargo.'
+        }
+
+        $env:PINGLIDE_SIGNING_THUMBPRINT = ''
+        $env:PINGLIDE_TIMESTAMP_URL = ''
+
+        $env:PATH = "$nodeOnlyBin;$baseSystemPath"
+        Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
+        $res = Invoke-DupBuild "& '$dupScript' -Unsigned"
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('makensis.exe') -or !$res.Output.Contains('CommandNotFoundException')) {
+            throw "Expected missing makensis.exe to fail closed: $($res.Output)"
+        }
+        if (Test-Path -LiteralPath $traceFile) {
+            throw 'Missing makensis.exe should fail before invoking node or cargo.'
+        }
+
+        $env:PATH = "$nsisOnlyBin;$baseSystemPath"
+        Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
+        $res = Invoke-DupBuild "& '$dupScript' -Unsigned"
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains("'node'") -or !$res.Output.Contains('CommandNotFoundException')) {
+            throw "Expected missing node to fail closed: $($res.Output)"
+        }
+        if (Test-Path -LiteralPath $traceFile) {
+            throw 'Missing node should fail before invoking cargo.'
+        }
+    } finally {
+        foreach ($name in $savedEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedEnv[$name])
+        }
+        Remove-Item -LiteralPath $dupRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 

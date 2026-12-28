@@ -27,7 +27,7 @@ if (!$Unsigned) {
     if ((Get-ProductionSigningMode $thumbprint $timestamp) -ne 'signed') {
         throw 'Set PINGLIDE_SIGNING_THUMBPRINT and PINGLIDE_TIMESTAMP_URL for a signed release.'
     }
-    $signer = (Get-Command $SignTool -CommandType Application).Source
+    $signer = (Get-Command $SignTool -CommandType Application -TotalCount 1).Source
     $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint"
     if (!$certificate.HasPrivateKey) { throw 'The signing certificate has no accessible private key.' }
     $signArguments = @('sign', '/sha1', $thumbprint, '/fd', 'SHA256', '/tr', $timestamp, '/td', 'SHA256')
@@ -38,7 +38,7 @@ if (!$Unsigned) {
         "/DVERIFY_ARGS=$($verifyArguments -join ' ')"
     )
 }
-$makensis = (Get-Command makensis.exe -CommandType Application).Source
+$makensis = (Get-Command makensis.exe -CommandType Application -TotalCount 1).Source
 
 function Sign-Executable([string] $path) {
     & $signer @signArguments $path
@@ -63,7 +63,7 @@ try {
         throw 'The windows-app version must fit the Windows version resource.'
     }
     $fileVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
-    $node = (Get-Command node -CommandType Application).Source
+    $node = (Get-Command node -CommandType Application -TotalCount 1).Source
     & $node (Join-Path $root 'scripts/core/sync.mjs') --check
     if ($LASTEXITCODE -ne 0) { throw 'Core sync verification failed.' }
     $features = @()
