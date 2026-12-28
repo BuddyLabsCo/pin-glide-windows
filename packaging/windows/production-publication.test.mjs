@@ -442,12 +442,18 @@ test("production workflow checks out the authorized commit and gates publication
   assert.doesNotMatch(packaging, /^\s+continue-on-error:/m);
 
   const steps = packaging.split(/^      - /m).slice(1);
+  const setupNode = steps.findIndex(step => step.startsWith("uses: actions/setup-node@"));
   const prepare = steps.findIndex(step => step.includes("run: node packaging/windows/production-publication.mjs prepare"));
+  const hydrate = steps.findIndex(step => step.includes("run: node scripts/core/sync.mjs --verify-attestation --no-cache"));
+  const installNsis = steps.findIndex(step => step.includes("run: ./packaging/windows/install-nsis.ps1"));
   const verify = steps.findIndex(step => step.includes("run: .\\packaging\\windows\\production-candidate.ps1"));
   const retain = steps.findIndex(step => step.startsWith("uses: actions/upload-artifact@"));
   const publish = steps.findIndex(step => step.includes("run: node packaging/windows/production-publication.mjs publish"));
-  assert.ok(prepare >= 0 && prepare < verify && verify < retain && retain < publish);
+  assert.ok(setupNode >= 0 && setupNode < prepare && prepare < hydrate && hydrate < installNsis && installNsis < verify && verify < retain && retain < publish);
+  assert.match(steps[setupNode], /^          node-version: "24\.18\.0"$/m);
   assert.match(steps[prepare], /^        id: publication$/m);
+  assert.match(steps[hydrate], /^        if: steps\.publication\.outputs\.plan == 'build'$/m);
+  assert.match(steps[hydrate], /^          GH_TOKEN: \$\{\{ github\.token \}\}$/m);
   assert.match(steps[verify], /^        id: candidate$/m);
   assert.match(steps[verify], /^        if: steps\.publication\.outputs\.plan == 'build'$/m);
   assert.match(steps[retain], /^        if: steps\.publication\.outputs\.plan == 'build'$/m);
@@ -462,4 +468,17 @@ test("production workflow checks out the authorized commit and gates publication
   assert.equal(allowed(true, "build", "success"), true);
   assert.equal(allowed(true, "publish", "skipped"), true);
   assert.equal(allowed(true, "complete", "skipped"), false);
+});
+
+test("development packaging workflow installs Node 24.18.0 and hydrates Core cleanly before building", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/development-packaging.yml", import.meta.url), "utf8");
+  const [, packaging] = workflow.replace(/\r\n/g, "\n").split(/^  package:\n/m);
+  assert.ok(packaging, "Missing development package job");
+  const steps = packaging.split(/^      - /m).slice(1);
+  const setupNode = steps.findIndex(step => step.startsWith("uses: actions/setup-node@"));
+  const hydrate = steps.findIndex(step => step.includes("run: node scripts/core/sync.mjs --no-cache"));
+  const build = steps.findIndex(step => step.includes("run: .\\packaging\\windows\\build.ps1 -Unsigned -DevelopmentTransport"));
+  assert.ok(setupNode >= 0 && setupNode < hydrate && hydrate < build);
+  assert.match(steps[setupNode], /^          node-version: "24\.18\.0"$/m);
+  assert.match(steps[hydrate], /^          GH_TOKEN: \$\{\{ github\.token \}\}$/m);
 });

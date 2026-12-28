@@ -8,12 +8,14 @@ start Receiver registration.
 
 ## Build a signed release
 
-Use a Windows PowerShell session with the Rust MSVC toolchain, NSIS 3.13
-(`makensis.exe` on `PATH`), and Windows SDK SignTool. The release certificate
-and its private key must be accessible through the signing user's Personal
-(`CurrentUser\My`) certificate store.
+Use a Windows PowerShell session with Node 24 (`node` on `PATH`), the Rust MSVC
+toolchain, NSIS 3.13 (`makensis.exe` on `PATH`), and Windows SDK SignTool.
+Hydrate the locked **Core Source Bundle** into `.core/` before packaging. The
+release certificate and its private key must be accessible through the signing
+user's Personal (`CurrentUser\My`) certificate store.
 
 ```powershell
+node scripts/core/sync.mjs
 $env:PINGLIDE_SERVICE_URL = 'https://service.example.com'
 $env:PINGLIDE_SIGNING_THUMBPRINT = '<release certificate thumbprint>'
 $env:PINGLIDE_TIMESTAMP_URL = '<RFC 3161 timestamp endpoint>'
@@ -21,12 +23,17 @@ $env:PINGLIDE_TIMESTAMP_URL = '<RFC 3161 timestamp endpoint>'
 ```
 
 Pass `-SignTool` with the full SDK `signtool.exe` path if it is absent from
-`PATH`. The build signs and verifies the Cargo Release binary, embedded
+`PATH`. After validating the Service origin and signing inputs, `build.ps1`
+runs offline `node scripts/core/sync.mjs --check` before invoking Cargo,
+rejecting missing, drifted, or `--local` junction/symlink `.core` directories.
+The build signs and verifies the Cargo Release binary, embedded
 uninstaller, and outer installer with SHA-256 and an RFC 3161 timestamp.
-The Receiver statically links the MSVC runtime for a standalone install.
-Distribute `target/packaging/windows/Pin-Glide-Setup-x64.exe` as the release
-download. For local or manual development packaging, `-Unsigned` emits a
-separately named `Pin-Glide-Setup-x64-unsigned.exe`.
+The Receiver statically links the MSVC runtime (`/MT` via `+crt-static`) with
+`rustls` and `aws-lc-rs` (`AWS_LC_SYS_PREBUILT_NASM=1` from `.cargo/config.toml`)
+for a standalone install. Distribute
+`target/packaging/windows/Pin-Glide-Setup-x64.exe` as the release download. For
+local or manual development packaging, `-Unsigned` emits a separately named
+`Pin-Glide-Setup-x64-unsigned.exe`.
 
 Both installers take the product and file version and the Apps & features
 displayed version from the `windows-app` Cargo package version. The numeric
@@ -38,7 +45,10 @@ The Receiver, setup and embedded uninstaller use the multi-size
 Run `packaging/windows/generate-icon.ps1` when the brand PNG changes.
 The Windows SDK resource compiler embeds the Receiver icon and bilingual
 version and string resources on every Windows build. Packaging checks the
-actual PE icon images and version resources before publishing the artifact.
+actual PE icon images, bilingual string and version resources, and `pin-glide.exe`
+PE import tables (confirming static MSVC runtime linking and zero extra runtime
+DLL dependencies such as `vcruntime140.dll`, OpenSSL, or Core DLLs) before
+publishing the artifact.
 
 Setup and uninstall select Simplified Chinese for all Chinese Windows UI
 languages, and English otherwise. The same localized product name is exposed
@@ -71,13 +81,17 @@ organization level. The workflow checks the variable outside any Environment
 first and fails if a broader-scope value is configured, even if an Environment
 value also exists. This prevents silently falling back to another Service.
 In Actions, select **Development packaging**, choose **Run workflow**, and
-select the branch to package. Download the `Pin-Glide-Setup-x64-unsigned`
-artifact containing `Pin-Glide-Setup-x64-unsigned.exe`. This workflow does not
-use signing configuration or publish a Release.
+select the branch to package. The workflow installs Node `24.18.0`, hydrates
+`.core/` cleanly with `node scripts/core/sync.mjs --no-cache`, builds the
+unsigned installer, and runs the isolated installer lifecycle test. Download
+the `Pin-Glide-Setup-x64-unsigned` artifact containing
+`Pin-Glide-Setup-x64-unsigned.exe`. This workflow does not use signing
+configuration or publish a Release.
 
-For a local equivalent, use:
+For a local equivalent, hydrate `.core/` and run:
 
 ```powershell
+node scripts/core/sync.mjs
 $env:PINGLIDE_SERVICE_URL = 'http://localhost:49354'
 .\packaging\windows\build.ps1 -Unsigned -DevelopmentTransport
 ```
@@ -114,8 +128,8 @@ proposal is `0.1.0`; otherwise the highest stable tag determines the next
 patch. Pre-release tags are ignored. Each version component must be at most
 65,535 to fit the Windows version resource; independent CI checks the
 manifest and lockfile, and patch overflow requires a valid higher version.
-Code, documentation, tests and dependency changes are eligible; changes
-confined to `.github/` and the
+Code, documentation, tests, `core.lock.json`, and dependency changes are
+eligible; changes confined to `.github/` and the
 release proposal's own version/changelog-only merge do not start a new
 proposal. An already merged Release PR is the version and changelog
 baseline while its production tag is still pending, preventing repeated
@@ -170,13 +184,17 @@ on signing failure.
 On a push to `main`, **Production release** looks up the pull requests
 associated with the pushed commit. Only a merged, same-repository
 `auto-release` PR targeting `main` with that exact merge SHA authorizes
-the production job. It checks out the exact merge SHA,
-builds with development transport explicitly disabled, and verifies the
-distributable's version and signature status and the isolated installer
-lifecycle. The lifecycle test builds isolated installers from the Receiver;
-it does not install the actual distributable or contact the live Service.
-The signed build additionally verifies the signed Receiver, embedded
-uninstaller and outer installer during packaging.
+the production job. It checks out the exact merge SHA and runs publication
+preparation before any build step. Only when `steps.publication.outputs.plan == 'build'`
+does the workflow run `node scripts/core/sync.mjs --verify-attestation --no-cache`
+to verify GitHub Immutable Release Sigstore attestations and hydrate `.core/`
+cleanly, install NSIS, build with development transport explicitly disabled,
+and verify the distributable's version, PE resources and DLL imports, signature
+status, and isolated installer lifecycle. Recovery reruns (`publish` or
+`complete`) never download Core. The lifecycle test builds isolated installers
+from the Receiver; it does not install the actual distributable or contact the
+live Service. The signed build additionally verifies the signed Receiver,
+embedded uninstaller and outer installer during packaging.
 
 The authorized commit must contain a stable `windows-app` Cargo package
 version and a matching nonempty `## <version>` section in `CHANGELOG.md`
@@ -269,7 +287,8 @@ Trust the loopback fixture CA only in that profile, then discard the profile
 after testing.
 
 ```powershell
-certutil -user -addstore Root .\crates\receiver-core\tests\fixtures\service\ca.pem
+node scripts/core/sync.mjs
+certutil -user -addstore Root .\.core\crates\receiver-core\tests\fixtures\service\ca.pem
 $env:PINGLIDE_SERVICE_URL = 'https://localhost:49354'
 .\packaging\windows\build.ps1 -Unsigned
 $env:PINGLIDE_DISPOSABLE_PROFILE = '1'

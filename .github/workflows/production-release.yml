@@ -60,6 +60,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node packaging/windows/production-publication.mjs prepare
+      - name: Hydrate and attest Receiver Core
+        if: steps.publication.outputs.plan == 'build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/core/sync.mjs --verify-attestation --no-cache
       - name: Install NSIS
         if: steps.publication.outputs.plan == 'build'
         shell: pwsh

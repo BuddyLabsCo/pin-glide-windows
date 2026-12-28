@@ -165,3 +165,18 @@ test("a valid higher override permits a release after the patch limit", () => {
   repo.run();
   assert.equal(repo.files.get(manifest), cargo("1.3.0"));
 });
+
+test("core.lock.json and Cargo.lock updates remain release-eligible and propose a Windows patch release", () => {
+  const repo = fixture({
+    paths: ["core.lock.json", "Cargo.lock"],
+    tags: ["v0.1.3"],
+    version: "0.1.3",
+    existing: "# Changelog\n\n## 0.1.3\n\n- Previous release\n",
+  });
+  repo.run();
+  assert.equal(repo.files.get(manifest), cargo("0.1.4"));
+  assert.equal(repo.files.get(lockfile), lock("0.1.4"));
+  assert.match(repo.files.get(changelog), /## 0\.1\.4\n\n- Improve Receiver/);
+  assert.equal(repo.prs[0][1], "create");
+  assert.ok(repo.calls.some(args => args[0] === "push" && args.includes("HEAD:refs/heads/auto-release")));
+});

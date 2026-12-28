@@ -63,6 +63,9 @@ try {
         throw 'The windows-app version must fit the Windows version resource.'
     }
     $fileVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+    $node = (Get-Command node -CommandType Application).Source
+    & $node (Join-Path $root 'scripts/core/sync.mjs') --check
+    if ($LASTEXITCODE -ne 0) { throw 'Core sync verification failed.' }
     $features = @()
     if ($DevelopmentTransport) { $features = @('--features', 'development-transport') }
     $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static') -join [char]31

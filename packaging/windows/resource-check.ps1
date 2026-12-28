@@ -85,8 +85,102 @@ public static class BrandResources {
         return bytes;
     }
     static int U16(byte[] bytes, int offset) { return BitConverter.ToUInt16(bytes, offset); }
+    static uint U32(byte[] bytes, int offset) { return BitConverter.ToUInt32(bytes, offset); }
+    static ulong U64(byte[] bytes, int offset) { return BitConverter.ToUInt64(bytes, offset); }
     static int I32(byte[] bytes, int offset) { return BitConverter.ToInt32(bytes, offset); }
     static int Align(int offset) { return (offset + 3) & ~3; }
+
+    static int RvaToOffset(byte[] bytes, uint rva, int sectionTable, int sectionCount) {
+        for (int i = 0; i < sectionCount; i++) {
+            int header = sectionTable + i * 40;
+            uint virtualSize = U32(bytes, header + 8);
+            uint virtualAddress = U32(bytes, header + 12);
+            uint rawSize = U32(bytes, header + 16);
+            uint rawPointer = U32(bytes, header + 20);
+            uint span = Math.Max(virtualSize, rawSize);
+            if (rva >= virtualAddress && rva < virtualAddress + span) {
+                uint delta = rva - virtualAddress;
+                if (delta >= rawSize || (long)rawPointer + delta >= bytes.Length) return -1;
+                return (int)(rawPointer + delta);
+            }
+        }
+        return -1;
+    }
+
+    static string ReadAscii(byte[] bytes, int offset) {
+        int end = offset;
+        while (end < bytes.Length && bytes[end] != 0) end++;
+        if (end == offset || end >= bytes.Length) throw new Exception("Unterminated PE import DLL name");
+        return Encoding.ASCII.GetString(bytes, offset, end - offset);
+    }
+
+    public static string[] ImportedDlls(string path) {
+        byte[] bytes = File.ReadAllBytes(path);
+        if (bytes.Length < 64 || U16(bytes, 0) != 0x5A4D) throw new Exception("Not a PE executable: " + path);
+        int pe = (int)U32(bytes, 0x3C);
+        if (pe < 0 || pe + 24 > bytes.Length || U32(bytes, pe) != 0x00004550)
+            throw new Exception("Invalid PE signature in " + path);
+        int sectionCount = U16(bytes, pe + 6);
+        int optionalSize = U16(bytes, pe + 20);
+        int optional = pe + 24;
+        int sectionTable = optional + optionalSize;
+        if (optional + 2 > bytes.Length || sectionTable + sectionCount * 40 > bytes.Length)
+            throw new Exception("Truncated PE headers in " + path);
+        int magic = U16(bytes, optional);
+        bool pe32Plus = magic == 0x20B;
+        if (!pe32Plus && magic != 0x10B) throw new Exception("Unsupported PE optional header in " + path);
+        int directoryCountOffset = optional + (pe32Plus ? 108 : 92);
+        int directoryOffset = optional + (pe32Plus ? 112 : 96);
+        if (directoryOffset > sectionTable) throw new Exception("Truncated PE optional header in " + path);
+        ulong imageBase = pe32Plus ? U64(bytes, optional + 24) : U32(bytes, optional + 28);
+        uint directoryCount = U32(bytes, directoryCountOffset);
+        if (directoryOffset + directoryCount * 8L > sectionTable)
+            throw new Exception("PE data directories exceed optional header in " + path);
+
+        var imported = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (directoryCount > 1) {
+            uint rva = U32(bytes, directoryOffset + 8);
+            uint size = U32(bytes, directoryOffset + 12);
+            if (rva != 0 && size != 0) {
+                int offset = RvaToOffset(bytes, rva, sectionTable, sectionCount);
+                if (offset < 0) throw new Exception("Unmappable PE import table in " + path);
+                while (offset + 20 <= bytes.Length) {
+                    uint ilt = U32(bytes, offset);
+                    uint nameRva = U32(bytes, offset + 12);
+                    uint iat = U32(bytes, offset + 16);
+                    if (ilt == 0 && nameRva == 0 && iat == 0) break;
+                    if (nameRva != 0) {
+                        int nameOffset = RvaToOffset(bytes, nameRva, sectionTable, sectionCount);
+                        if (nameOffset < 0) throw new Exception("Unmappable PE import DLL name in " + path);
+                        string dll = ReadAscii(bytes, nameOffset);
+                        if (seen.Add(dll)) imported.Add(dll);
+                    }
+                    offset += 20;
+                }
+            }
+        }
+        if (directoryCount > 13) {
+            uint rva = U32(bytes, directoryOffset + 13 * 8);
+            uint size = U32(bytes, directoryOffset + 13 * 8 + 4);
+            if (rva != 0 && size != 0) {
+                int offset = RvaToOffset(bytes, rva, sectionTable, sectionCount);
+                if (offset < 0) throw new Exception("Unmappable PE delay-load import table in " + path);
+                while (offset + 32 <= bytes.Length) {
+                    uint attributes = U32(bytes, offset);
+                    uint nameValue = U32(bytes, offset + 4);
+                    if (nameValue == 0) break;
+                    uint nameRva = (attributes & 1) != 0 ? nameValue : (uint)(nameValue - (uint)imageBase);
+                    int nameOffset = RvaToOffset(bytes, nameRva, sectionTable, sectionCount);
+                    if (nameOffset < 0) throw new Exception("Unmappable PE delay-load DLL name in " + path);
+                    string dll = ReadAscii(bytes, nameOffset);
+                    if (seen.Add(dll)) imported.Add(dll);
+                    offset += 32;
+                }
+            }
+        }
+        return imported.ToArray();
+    }
 
     public static void AssertIcon(string path, string icon, int requiredGroup) {
         var expected = File.ReadAllBytes(icon);
@@ -205,6 +299,50 @@ public static class BrandResources {
 '@
 }
 
+function Assert-ReceiverImports([string] $path) {
+    $resolved = (Resolve-Path -LiteralPath $path).Path
+    $imports = @([BrandResources]::ImportedDlls($resolved))
+    if ($imports.Count -eq 0) {
+        throw "PE import table is empty in $resolved"
+    }
+    $normalized = @($imports | ForEach-Object { $_.ToLowerInvariant() })
+    if ($normalized -notcontains 'kernel32.dll') {
+        throw "Expected standard Windows kernel32.dll import in $resolved"
+    }
+    $allowedSystemDlls = @(
+        'advapi32.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'combase.dll',
+        'comctl32.dll', 'crypt32.dll', 'dwmapi.dll', 'dwrite.dll', 'gdi32.dll',
+        'gdiplus.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll', 'ncrypt.dll',
+        'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'powrprof.dll', 'propsys.dll',
+        'rpcrt4.dll', 'secur32.dll', 'shcore.dll', 'shell32.dll', 'shlwapi.dll',
+        'uiautomationcore.dll', 'user32.dll', 'userenv.dll', 'uxtheme.dll',
+        'version.dll', 'winmm.dll', 'ws2_32.dll', 'wtsapi32.dll'
+    )
+    $violations = [System.Collections.Generic.List[string]]::new()
+    foreach ($dll in $normalized) {
+        if ($dll -match '^(?:vcruntime|msvcp|msvcr|ucrtbase|concrt|vcomp|api-ms-win-crt-).*\.dll$') {
+            $violations.Add("dynamic MSVC/UCRT runtime DLL '$dll'")
+            continue
+        }
+        if ($dll -match '^(?:libssl|libcrypto|ssleay|libeay).*\.dll$') {
+            $violations.Add("OpenSSL DLL '$dll'")
+            continue
+        }
+        if ($dll -match '(?:receiver[-_]?core|pin[-_]?glide).*\.dll$') {
+            $violations.Add("Core/app DLL '$dll'")
+            continue
+        }
+        if ($allowedSystemDlls -contains $dll -or
+            $dll -match '^api-ms-win-(?:core|shcore|security|eventing|service|downlevel)-.*\.dll$') {
+            continue
+        }
+        $violations.Add("unexpected runtime DLL '$dll'")
+    }
+    if ($violations.Count -gt 0) {
+        throw "Receiver binary $resolved imports disallowed runtime dependencies: $($violations -join ', ')."
+    }
+}
+
 function Assert-BrandResources([string] $path, [string] $kind) {
     $path = (Resolve-Path -LiteralPath $path).Path
     $icon = Join-Path $PSScriptRoot '../../crates/windows-app/ui/assets/app-icon.ico'
@@ -214,6 +352,7 @@ function Assert-BrandResources([string] $path, [string] $kind) {
     $chinese = [string][char]0x9e4a + [char]0x4fe1
     $receiverLanguages = @(1..0x03ff) + @(1033, 1028, 2052, 3076, 4100, 5124, 0x7804, 0x7c04)
     if ($kind -eq 'Receiver') {
+        Assert-ReceiverImports $path
         $strings = [BrandResources]::StringResources($path, 101)
         foreach ($language in $receiverLanguages) {
             $expected = if (($language -band 0x03ff) -eq 4) { $chinese } else { $english }

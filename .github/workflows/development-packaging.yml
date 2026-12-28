@@ -21,6 +21,13 @@ jobs:
     environment: development
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.18.0"
+      - name: Hydrate Receiver Core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/core/sync.mjs --no-cache
       - name: Install NSIS
         shell: pwsh
         run: ./packaging/windows/install-nsis.ps1

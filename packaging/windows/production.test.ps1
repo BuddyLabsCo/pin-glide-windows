@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'production-policy.ps1')
 . (Join-Path $PSScriptRoot 'package-info.ps1')
+. (Join-Path $PSScriptRoot 'resource-check.ps1')
 
 function Assert-Rejected([scriptblock] $action, [string] $message) {
     try {
@@ -199,4 +200,223 @@ try {
     Remove-Item -LiteralPath $workflowOutput -ErrorAction SilentlyContinue
 }
 
-Write-Output 'Passed: production release authorization, exact checkout, signing policy, and fail-closed packaging.'
+# Verify build.ps1 Core sync --check guardrail ordering and offline rejection
+& {
+    $guardRoot = Join-Path $target "build-guard-$([guid]::NewGuid().ToString('N'))"
+    $fakeBin = Join-Path $guardRoot 'fake-bin'
+    $localCheckout = Join-Path $guardRoot 'local-core-checkout'
+    $nodeDir = Split-Path -Parent (Get-Command node -CommandType Application).Source
+    $system32 = [Environment]::GetFolderPath('System')
+    $savedEnv = @{
+        PATH = $env:PATH
+        PINGLIDE_SERVICE_URL = $env:PINGLIDE_SERVICE_URL
+        PINGLIDE_SIGNING_THUMBPRINT = $env:PINGLIDE_SIGNING_THUMBPRINT
+        PINGLIDE_TIMESTAMP_URL = $env:PINGLIDE_TIMESTAMP_URL
+    }
+    try {
+        foreach ($dir in @(
+            'packaging/windows', 'scripts/core', 'crates/windows-app', 'fake-bin',
+            'local-core-checkout/crates/receiver-core/src/service',
+            'local-core-checkout/generated/http-client'
+        )) {
+            New-Item -ItemType Directory -Force (Join-Path $guardRoot $dir) | Out-Null
+        }
+        foreach ($file in @(
+            'packaging/windows/build.ps1',
+            'packaging/windows/package-info.ps1',
+            'packaging/windows/production-policy.ps1',
+            'scripts/core/sync.mjs',
+            'core.lock.json',
+            'rust-toolchain.toml',
+            'crates/windows-app/Cargo.toml'
+        )) {
+            Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $guardRoot $file)
+        }
+        [IO.File]::WriteAllText((Join-Path $fakeBin 'cargo.cmd'), "@echo off`r`necho cargo must not be invoked 1>&2`r`nexit /b 99`r`n")
+        [IO.File]::WriteAllBytes((Join-Path $fakeBin 'makensis.exe'), [byte[]]@())
+        $env:PATH = "$fakeBin;$nodeDir;$system32;$system32\WindowsPowerShell\v1.0"
+
+        function Invoke-IsolatedBuild([string[]] $ExtraArgs) {
+            $script = Join-Path $guardRoot 'packaging/windows/build.ps1'
+            $prevPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $out = & powershell.exe -NoProfile -File $script @ExtraArgs 2>&1 | Out-String
+                $code = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevPref
+                $global:LASTEXITCODE = 0
+            }
+            [pscustomobject]@{ ExitCode = $code; Output = $out }
+        }
+
+        # 1. Invalid origin still fails with PowerShell origin diagnostic even when .core/ is missing.
+        $env:PINGLIDE_SERVICE_URL = 'http://localhost'
+        $env:PINGLIDE_SIGNING_THUMBPRINT = ''
+        $env:PINGLIDE_TIMESTAMP_URL = ''
+        $res = Invoke-IsolatedBuild @('-Unsigned')
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('Set PINGLIDE_SERVICE_URL') -or $res.Output.Contains('Core sync verification failed')) {
+            throw "Expected origin validation before Core --check: $($res.Output)"
+        }
+
+        # 2. Invalid signing configuration still fails with PowerShell signing diagnostic even when .core/ is missing.
+        $env:PINGLIDE_SERVICE_URL = 'https://service.example.com'
+        $env:PINGLIDE_SIGNING_THUMBPRINT = 'a' * 40
+        $env:PINGLIDE_TIMESTAMP_URL = ''
+        $res = Invoke-IsolatedBuild @()
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('Both production signing variables') -or $res.Output.Contains('Core sync verification failed')) {
+            throw "Expected signing validation before Core --check: $($res.Output)"
+        }
+
+        # 3. Missing .core/ fails Core --check before cargo build.
+        $env:PINGLIDE_SIGNING_THUMBPRINT = ''
+        $res = Invoke-IsolatedBuild @('-Unsigned')
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('.core/ is missing') -or $res.Output.Contains('cargo must not be invoked')) {
+            throw "Expected missing .core/ rejection before cargo: $($res.Output)"
+        }
+
+        # 4. Valid hydrated .core/ passes --check and reaches cargo build.
+        $lock = Get-Content -LiteralPath (Join-Path $root 'core.lock.json') -Raw | ConvertFrom-Json
+        $coreDir = Join-Path $guardRoot '.core'
+        foreach ($dir in @('crates/receiver-core', 'scripts/contracts')) {
+            New-Item -ItemType Directory -Force (Join-Path $coreDir $dir) | Out-Null
+        }
+        [IO.File]::WriteAllText((Join-Path $coreDir 'Cargo.toml'), "[workspace.package]`nversion = `"$($lock.version)`"`n")
+        [IO.File]::WriteAllText((Join-Path $coreDir 'crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`nversion.workspace = true`n")
+        [IO.File]::WriteAllText((Join-Path $coreDir 'scripts/contracts/service.lock.json'), ($lock.service_contract | ConvertTo-Json -Compress))
+        $validState = [ordered]@{
+            mode = 'release'
+            repository = $lock.repository
+            tag = $lock.tag
+            version = $lock.version
+            commit = $lock.commit
+            asset = $lock.asset.filename
+            sha256 = $lock.asset.sha256
+            size = $lock.asset.size
+        } | ConvertTo-Json
+        [IO.File]::WriteAllText((Join-Path $coreDir '.sync-state.json'), $validState)
+        $res = Invoke-IsolatedBuild @('-Unsigned')
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('cargo must not be invoked')) {
+            throw "Expected valid .core/ to pass --check and invoke cargo: $($res.Output)"
+        }
+
+        # 5. Drifted .core/ (.sync-state.json mismatch) fails Core --check before cargo build.
+        $driftedState = $validState.Replace($lock.commit, ('0' * 40))
+        [IO.File]::WriteAllText((Join-Path $coreDir '.sync-state.json'), $driftedState)
+        $res = Invoke-IsolatedBuild @('-Unsigned')
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('does not match core.lock.json') -or $res.Output.Contains('cargo must not be invoked')) {
+            throw "Expected drifted .core/ rejection before cargo: $($res.Output)"
+        }
+
+        # 6. --local Windows directory junction .core fails Core --check before cargo build.
+        Remove-Item -LiteralPath $coreDir -Recurse -Force
+        [IO.File]::WriteAllText((Join-Path $localCheckout 'crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`n")
+        [IO.File]::WriteAllText((Join-Path $localCheckout 'crates/receiver-core/src/service/origin.rs'), "// fixture`n")
+        [IO.File]::WriteAllText((Join-Path $localCheckout 'generated/http-client/Cargo.toml'), "[package]`nname = `"pin-glide-http`"`n")
+        & (Join-Path $nodeDir 'node.exe') (Join-Path $guardRoot 'scripts/core/sync.mjs') --local $localCheckout | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to mount --local junction fixture.' }
+        $res = Invoke-IsolatedBuild @('-Unsigned')
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('symlink or directory junction') -or $res.Output.Contains('cargo must not be invoked')) {
+            throw "Expected --local junction rejection before cargo: $($res.Output)"
+        }
+    } finally {
+        foreach ($name in $savedEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedEnv[$name])
+        }
+        $coreLink = Join-Path $guardRoot '.core'
+        if (Test-Path -LiteralPath $coreLink) {
+            $item = Get-Item -LiteralPath $coreLink -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                [IO.Directory]::Delete($coreLink)
+            }
+        }
+        Remove-Item -LiteralPath $guardRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Verify PE DLL import validator accepts static-CRT Windows imports and rejects dynamic CRT, OpenSSL, Core, and delay-load DLLs
+& {
+    function Write-SyntheticPe([string] $Path, [string[]] $Imports, [string[]] $DelayImports = @()) {
+        $bytes = New-Object byte[] 0x600
+        $w16 = { param($off, [uint16]$val) [Array]::Copy([BitConverter]::GetBytes($val), 0, $bytes, $off, 2) }
+        $w32 = { param($off, [uint32]$val) [Array]::Copy([BitConverter]::GetBytes($val), 0, $bytes, $off, 4) }
+        $w64 = { param($off, [uint64]$val) [Array]::Copy([BitConverter]::GetBytes($val), 0, $bytes, $off, 8) }
+
+        # DOS header -> PE header at 0x80
+        & $w16 0 0x5A4D
+        & $w32 0x3C 0x80
+        # PE signature + COFF header (1 section, 240-byte PE32+ optional header)
+        & $w32 0x80 0x00004550
+        & $w16 0x86 1
+        & $w16 0x94 0xF0
+        # Optional header at 0x98 (PE32+ magic 0x20B, ImageBase 0x140000000, 16 data directories)
+        & $w16 0x98 0x20B
+        & $w64 0xB0 0x140000000
+        & $w32 0x104 16
+        # Section header at 0x188: VirtualSize=0x400, VirtualAddress=0x1000, RawSize=0x400, RawPtr=0x200
+        & $w32 0x190 0x400
+        & $w32 0x194 0x1000
+        & $w32 0x198 0x400
+        & $w32 0x19C 0x200
+
+        $cursor = 0x200
+        $rvaOf = { param($fileOff) [uint32](0x1000 + ($fileOff - 0x200)) }
+        $writeStr = {
+            param([string]$text)
+            $strOff = $cursor
+            $ascii = [Text.Encoding]::ASCII.GetBytes($text)
+            [Array]::Copy($ascii, 0, $bytes, $cursor, $ascii.Length)
+            $cursor += $ascii.Length + 1
+            return (& $rvaOf $strOff)
+        }
+
+        if ($Imports.Count -gt 0) {
+            $impOff = $cursor
+            $cursor += ($Imports.Count + 1) * 20
+            & $w32 (0x108 + 8 * 1) (& $rvaOf $impOff)
+            & $w32 (0x108 + 8 * 1 + 4) (($Imports.Count + 1) * 20)
+            for ($i = 0; $i -lt $Imports.Count; $i++) {
+                $nameRva = . $writeStr $Imports[$i]
+                & $w32 ($impOff + $i * 20 + 12) $nameRva
+            }
+        }
+        if ($DelayImports.Count -gt 0) {
+            $delayOff = $cursor
+            $cursor += ($DelayImports.Count + 1) * 32
+            & $w32 (0x108 + 8 * 13) (& $rvaOf $delayOff)
+            & $w32 (0x108 + 8 * 13 + 4) (($DelayImports.Count + 1) * 32)
+            for ($i = 0; $i -lt $DelayImports.Count; $i++) {
+                $nameRva = . $writeStr $DelayImports[$i]
+                & $w32 ($delayOff + $i * 32) 1
+                & $w32 ($delayOff + $i * 32 + 4) $nameRva
+            }
+        }
+        [IO.File]::WriteAllBytes($Path, $bytes)
+    }
+
+    $peDir = Join-Path $target "pe-imports-$([guid]::NewGuid().ToString('N'))"
+    try {
+        New-Item -ItemType Directory -Force $peDir | Out-Null
+        $pePath = Join-Path $peDir 'sample.exe'
+        Write-SyntheticPe $pePath @('KERNEL32.dll', 'user32.dll', 'crypt32.dll', 'api-ms-win-core-synch-l1-2-0.dll')
+        Assert-ReceiverImports $pePath
+
+        foreach ($case in @(
+            @{ Imports = @('kernel32.dll', 'VCRUNTIME140.dll'); Delay = @(); Error = 'dynamic MSVC/UCRT' }
+            @{ Imports = @('kernel32.dll', 'api-ms-win-crt-runtime-l1-1-0.dll'); Delay = @(); Error = 'dynamic MSVC/UCRT' }
+            @{ Imports = @('kernel32.dll', 'libcrypto-3-x64.dll'); Delay = @(); Error = 'OpenSSL' }
+            @{ Imports = @('kernel32.dll', 'libssl-3-x64.dll'); Delay = @(); Error = 'OpenSSL' }
+            @{ Imports = @('kernel32.dll', 'receiver_core.dll'); Delay = @(); Error = 'Core/app' }
+            @{ Imports = @('kernel32.dll', 'extra-runtime.dll'); Delay = @(); Error = 'unexpected runtime DLL' }
+            @{ Imports = @('kernel32.dll'); Delay = @('vcruntime140_1.dll'); Error = 'dynamic MSVC/UCRT' }
+            @{ Imports = @(); Delay = @(); Error = 'import table is empty' }
+        )) {
+            Write-SyntheticPe $pePath $case.Imports $case.Delay
+            Assert-Rejected { Assert-ReceiverImports $pePath } $case.Error
+        }
+    } finally {
+        Remove-Item -LiteralPath $peDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Output 'Passed: production release authorization, exact checkout, signing policy, Core --check guardrail, PE DLL import checks, and fail-closed packaging.'
