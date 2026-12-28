@@ -204,6 +204,56 @@ try {
     Remove-Item -LiteralPath $workflowOutput -ErrorAction SilentlyContinue
 }
 
+function Copy-IsolatedBuildFiles([string] $destRoot) {
+    foreach ($file in @(
+        'packaging/windows/build.ps1',
+        'packaging/windows/package-info.ps1',
+        'packaging/windows/production-policy.ps1',
+        'scripts/core/sync.mjs',
+        'core.lock.json',
+        'rust-toolchain.toml',
+        'crates/windows-app/Cargo.toml'
+    )) {
+        Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $destRoot $file)
+    }
+}
+
+function Write-ValidHydratedCore([string] $destRoot) {
+    $lock = Get-Content -LiteralPath (Join-Path $root 'core.lock.json') -Raw | ConvertFrom-Json
+    $coreDir = Join-Path $destRoot '.core'
+    foreach ($dir in @('crates/receiver-core', 'scripts/contracts')) {
+        New-Item -ItemType Directory -Force (Join-Path $coreDir $dir) | Out-Null
+    }
+    [IO.File]::WriteAllText((Join-Path $coreDir 'Cargo.toml'), "[workspace.package]`nversion = `"$($lock.version)`"`n")
+    [IO.File]::WriteAllText((Join-Path $coreDir 'crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`nversion.workspace = true`n")
+    [IO.File]::WriteAllText((Join-Path $coreDir 'scripts/contracts/service.lock.json'), ($lock.service_contract | ConvertTo-Json -Compress))
+    $validState = [ordered]@{
+        mode = 'release'
+        repository = $lock.repository
+        tag = $lock.tag
+        version = $lock.version
+        commit = $lock.commit
+        asset = $lock.asset.filename
+        sha256 = $lock.asset.sha256
+        size = $lock.asset.size
+    } | ConvertTo-Json
+    [IO.File]::WriteAllText((Join-Path $coreDir '.sync-state.json'), $validState)
+    return $validState
+}
+
+function Invoke-CapturedPowerShell([string[]] $arguments) {
+    $prevPref = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = & powershell.exe -NoProfile @arguments 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevPref
+        $global:LASTEXITCODE = 0
+    }
+    [pscustomobject]@{ ExitCode = $code; Output = $out }
+}
+
 # Verify build.ps1 Core sync --check guardrail ordering and offline rejection
 & {
     $guardRoot = Join-Path $target "build-guard-$([guid]::NewGuid().ToString('N'))"
@@ -226,33 +276,13 @@ try {
         )) {
             New-Item -ItemType Directory -Force (Join-Path $guardRoot $dir) | Out-Null
         }
-        foreach ($file in @(
-            'packaging/windows/build.ps1',
-            'packaging/windows/package-info.ps1',
-            'packaging/windows/production-policy.ps1',
-            'scripts/core/sync.mjs',
-            'core.lock.json',
-            'rust-toolchain.toml',
-            'crates/windows-app/Cargo.toml'
-        )) {
-            Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $guardRoot $file)
-        }
+        Copy-IsolatedBuildFiles $guardRoot
         [IO.File]::WriteAllText((Join-Path $fakeBin 'cargo.cmd'), "@echo off`r`necho cargo must not be invoked 1>&2`r`nexit /b 99`r`n")
         [IO.File]::WriteAllBytes((Join-Path $fakeBin 'makensis.exe'), [byte[]]@())
         $env:PATH = "$fakeBin;$nodeDir;$system32;$system32\WindowsPowerShell\v1.0"
 
         function Invoke-IsolatedBuild([string[]] $ExtraArgs) {
-            $script = Join-Path $guardRoot 'packaging/windows/build.ps1'
-            $prevPref = $ErrorActionPreference
-            try {
-                $ErrorActionPreference = 'Continue'
-                $out = & powershell.exe -NoProfile -File $script @ExtraArgs 2>&1 | Out-String
-                $code = $LASTEXITCODE
-            } finally {
-                $ErrorActionPreference = $prevPref
-                $global:LASTEXITCODE = 0
-            }
-            [pscustomobject]@{ ExitCode = $code; Output = $out }
+            Invoke-CapturedPowerShell (@('-File', (Join-Path $guardRoot 'packaging/windows/build.ps1')) + $ExtraArgs)
         }
 
         # 1. Invalid origin still fails with PowerShell origin diagnostic even when .core/ is missing.
@@ -283,23 +313,7 @@ try {
         # 4. Valid hydrated .core/ passes --check and reaches cargo build.
         $lock = Get-Content -LiteralPath (Join-Path $root 'core.lock.json') -Raw | ConvertFrom-Json
         $coreDir = Join-Path $guardRoot '.core'
-        foreach ($dir in @('crates/receiver-core', 'scripts/contracts')) {
-            New-Item -ItemType Directory -Force (Join-Path $coreDir $dir) | Out-Null
-        }
-        [IO.File]::WriteAllText((Join-Path $coreDir 'Cargo.toml'), "[workspace.package]`nversion = `"$($lock.version)`"`n")
-        [IO.File]::WriteAllText((Join-Path $coreDir 'crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`nversion.workspace = true`n")
-        [IO.File]::WriteAllText((Join-Path $coreDir 'scripts/contracts/service.lock.json'), ($lock.service_contract | ConvertTo-Json -Compress))
-        $validState = [ordered]@{
-            mode = 'release'
-            repository = $lock.repository
-            tag = $lock.tag
-            version = $lock.version
-            commit = $lock.commit
-            asset = $lock.asset.filename
-            sha256 = $lock.asset.sha256
-            size = $lock.asset.size
-        } | ConvertTo-Json
-        [IO.File]::WriteAllText((Join-Path $coreDir '.sync-state.json'), $validState)
+        $validState = Write-ValidHydratedCore $guardRoot
         $res = Invoke-IsolatedBuild @('-Unsigned')
         if ($res.ExitCode -eq 0 -or !$res.Output.Contains('cargo must not be invoked')) {
             throw "Expected valid .core/ to pass --check and invoke cargo: $($res.Output)"
@@ -360,40 +374,14 @@ try {
     try {
         foreach ($dir in @(
             'packaging/windows', 'scripts/core', 'crates/windows-app',
-            '.core/crates/receiver-core', '.core/scripts/contracts',
             'first-bin', 'second-bin', 'cargo-bin'
         )) {
             New-Item -ItemType Directory -Force (Join-Path $dupRoot $dir) | Out-Null
         }
-        foreach ($file in @(
-            'packaging/windows/build.ps1',
-            'packaging/windows/package-info.ps1',
-            'packaging/windows/production-policy.ps1',
-            'scripts/core/sync.mjs',
-            'core.lock.json',
-            'rust-toolchain.toml',
-            'crates/windows-app/Cargo.toml'
-        )) {
-            Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $dupRoot $file)
-        }
+        Copy-IsolatedBuildFiles $dupRoot
         [IO.File]::WriteAllText((Join-Path $dupRoot 'packaging/windows/resource-check.ps1'), "param([string]`$Executable, [string]`$Kind)`r`n")
         [IO.File]::WriteAllText((Join-Path $dupRoot 'packaging/windows/installer.nsi'), "; stub`r`n")
-
-        $lock = Get-Content -LiteralPath (Join-Path $root 'core.lock.json') -Raw | ConvertFrom-Json
-        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/Cargo.toml'), "[workspace.package]`nversion = `"$($lock.version)`"`n")
-        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/crates/receiver-core/Cargo.toml'), "[package]`nname = `"receiver-core`"`nversion.workspace = true`n")
-        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/scripts/contracts/service.lock.json'), ($lock.service_contract | ConvertTo-Json -Compress))
-        $validState = [ordered]@{
-            mode = 'release'
-            repository = $lock.repository
-            tag = $lock.tag
-            version = $lock.version
-            commit = $lock.commit
-            asset = $lock.asset.filename
-            sha256 = $lock.asset.sha256
-            size = $lock.asset.size
-        } | ConvertTo-Json
-        [IO.File]::WriteAllText((Join-Path $dupRoot '.core/.sync-state.json'), $validState)
+        Write-ValidHydratedCore $dupRoot | Out-Null
 
         $shimExe = Join-Path $dupRoot 'tool-shim.exe'
         Add-Type -OutputType ConsoleApplication -OutputAssembly $shimExe -TypeDefinition @'
@@ -486,16 +474,7 @@ exit /b 0
         $dupScript = (Join-Path $dupRoot 'packaging/windows/build.ps1').Replace("'", "''")
 
         function Invoke-DupBuild([string] $Command) {
-            $prevPref = $ErrorActionPreference
-            try {
-                $ErrorActionPreference = 'Continue'
-                $out = & powershell.exe -NoProfile -Command $Command 2>&1 | Out-String
-                $code = $LASTEXITCODE
-            } finally {
-                $ErrorActionPreference = $prevPref
-                $global:LASTEXITCODE = 0
-            }
-            [pscustomobject]@{ ExitCode = $code; Output = $out }
+            Invoke-CapturedPowerShell @('-Command', $Command)
         }
 
         # 0. Test harness helper returns a scalar PATH-precedence string under duplicate PATH entries and fails closed when absent.
@@ -515,7 +494,20 @@ exit /b 0
         if ($resolvedMakensis -isnot [string] -or $resolvedMakensis -ine $firstMakensis) {
             throw "Expected scalar first makensis.exe path '$firstMakensis', got '$resolvedMakensis'."
         }
-        Assert-Rejected { Get-FirstApplicationPath "missing-app-$([guid]::NewGuid().ToString('N')).exe" } 'not recognized'
+        $missingApp = "missing-app-$([guid]::NewGuid().ToString('N')).exe"
+        $missingCaught = $false
+        try {
+            Get-FirstApplicationPath $missingApp | Out-Null
+        } catch {
+            if ($_.Exception -isnot [System.Management.Automation.CommandNotFoundException] -or
+                !$_.Exception.Message.Contains($missingApp)) {
+                throw
+            }
+            $missingCaught = $true
+        }
+        if (!$missingCaught) {
+            throw "Expected CommandNotFoundException for missing executable: $missingApp"
+        }
 
         # 1. Unsigned build resolves first node.exe and makensis.exe when duplicates exist on PATH.
         Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
@@ -546,10 +538,14 @@ exit /b 0
 `$ErrorActionPreference = 'Stop'
 function Get-Item {
     param([string] `$LiteralPath)
-    if (`$LiteralPath -eq 'Cert:\CurrentUser\My\$thumbprint') {
+    if (`$PSBoundParameters.ContainsKey('LiteralPath') -and `$LiteralPath -eq 'Cert:\CurrentUser\My\$thumbprint') {
         return [pscustomobject]@{ HasPrivateKey = `$true }
     }
-    Microsoft.PowerShell.Management\Get-Item -LiteralPath `$LiteralPath @args
+    if (`$PSBoundParameters.ContainsKey('LiteralPath')) {
+        Microsoft.PowerShell.Management\Get-Item -LiteralPath `$LiteralPath @args
+    } else {
+        Microsoft.PowerShell.Management\Get-Item @args
+    }
 }
 & '$dupScript'
 "@
@@ -591,7 +587,7 @@ function Get-Item {
         $env:PATH = "$nodeOnlyBin;$nsisOnlyBin;$baseSystemPath"
         Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
         $res = Invoke-DupBuild "& '$dupScript'"
-        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('signtool.exe') -or !$res.Output.Contains('CommandNotFoundException')) {
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('ObjectNotFound: (signtool.exe:String)') -or !$res.Output.Contains('CommandNotFoundException')) {
             throw "Expected missing signtool.exe to fail closed: $($res.Output)"
         }
         if (Test-Path -LiteralPath $traceFile) {
@@ -604,7 +600,7 @@ function Get-Item {
         $env:PATH = "$nodeOnlyBin;$baseSystemPath"
         Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
         $res = Invoke-DupBuild "& '$dupScript' -Unsigned"
-        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('makensis.exe') -or !$res.Output.Contains('CommandNotFoundException')) {
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('ObjectNotFound: (makensis.exe:String)') -or !$res.Output.Contains('CommandNotFoundException')) {
             throw "Expected missing makensis.exe to fail closed: $($res.Output)"
         }
         if (Test-Path -LiteralPath $traceFile) {
@@ -614,7 +610,7 @@ function Get-Item {
         $env:PATH = "$nsisOnlyBin;$baseSystemPath"
         Remove-Item -LiteralPath $traceFile -Force -ErrorAction SilentlyContinue
         $res = Invoke-DupBuild "& '$dupScript' -Unsigned"
-        if ($res.ExitCode -eq 0 -or !$res.Output.Contains("'node'") -or !$res.Output.Contains('CommandNotFoundException')) {
+        if ($res.ExitCode -eq 0 -or !$res.Output.Contains('ObjectNotFound: (node:String)') -or !$res.Output.Contains('CommandNotFoundException')) {
             throw "Expected missing node to fail closed: $($res.Output)"
         }
         if (Test-Path -LiteralPath $traceFile) {
