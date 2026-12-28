@@ -1,2 +1,4 @@
 [advisories]
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0724", reason = "zbus is only pulled in via Unix-only transitive dependencies of windows-app (slint -> i-slint-backend-winit -> accesskit_unix), is never compiled on x86_64-pc-windows-msvc or depended on by receiver-core, and upstream dependents require zbus 5.x." },
+]
