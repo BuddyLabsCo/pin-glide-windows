@@ -40,7 +40,7 @@ fn packaged_reinstall_enrolls_only_after_explicit_start() {
         Ok("1"),
         "run only in a disposable profile following the Windows packaging README"
     );
-    let origin = reqwest::Url::parse(&std::env::var("PINGLIDE_SERVICE_URL").unwrap()).unwrap();
+    let origin = url::Url::parse(&std::env::var("PINGLIDE_SERVICE_URL").unwrap()).unwrap();
     assert_eq!(origin.scheme(), "https");
     assert_eq!(origin.host_str(), Some("localhost"));
     let listener = TcpListener::bind(("127.0.0.1", origin.port().unwrap())).unwrap();

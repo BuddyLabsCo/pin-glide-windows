@@ -48,7 +48,7 @@ pub(crate) fn start_reception() -> ReceptionStartup {
     core.start_reception(
         service,
         crate::service::connectivity_source(),
-        platform::popup_epoch,
+        Arc::new(platform::popup_epoch),
         crate::service::test_code,
     )
     .unwrap_or_else(|error| {

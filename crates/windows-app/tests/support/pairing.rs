@@ -5,7 +5,7 @@ pub fn has_single_invalid_plaintext(log: &std::path::Path) -> bool {
         .is_ok_and(|log| log.lines().count() == 1 && log.ends_with(" InvalidPlaintext\n"))
 }
 
-#[path = "../../../receiver-core/tests/support/pairing_peer.rs"]
+#[path = "../../../../.core/crates/receiver-core/tests/support/pairing_peer.rs"]
 mod peer;
 pub use peer::*;
 

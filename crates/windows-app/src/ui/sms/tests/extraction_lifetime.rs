@@ -23,9 +23,9 @@ use crate::{
     service::{PairingOperation, PairingStart, Service},
 };
 
-#[path = "../../../../../receiver-core/tests/support/model_credentials.rs"]
+#[path = "../../../../../../.core/crates/receiver-core/tests/support/model_credentials.rs"]
 mod model_credentials;
-#[path = "../../../../../receiver-core/tests/support/extraction.rs"]
+#[path = "../../../../../../.core/crates/receiver-core/tests/support/extraction.rs"]
 #[expect(
     dead_code,
     reason = "only transport-backed acquisition is used in the desktop tests"

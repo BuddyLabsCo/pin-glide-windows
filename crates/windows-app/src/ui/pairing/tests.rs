@@ -370,7 +370,7 @@ fn naming_and_adding_a_sender_keep_the_explicit_receiver_and_service() {
             serde_json::from_slice(&fs::read(&process_path).unwrap()).unwrap();
         let store = registration_at(process_path.clone());
         other["receiver_id"] = json!("receiver-B");
-        other["protected_receiver_token"] = json!((store.storage().protect)(b"token-B").unwrap());
+        other["protected_receiver_token"] = json!(store.storage().protect(b"token-B").unwrap());
         fs::write(&process_path, other.to_string()).unwrap();
         let (process_listener, process_service) = crate::fixture::listen();
         process_listener.set_nonblocking(true).unwrap();

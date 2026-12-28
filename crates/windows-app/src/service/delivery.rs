@@ -6,8 +6,20 @@ mod tests;
 fn sender_labels_and_registration_presence_need_no_key_recovery() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("registration.json");
-    let mut storage = crate::storage::platform_storage(directory.path().into());
-    storage.unprotect = |_| panic!("a metadata read recovered protected material");
+    struct NoUnprotect(std::sync::Arc<dyn receiver_core::SecretProtector>);
+    impl receiver_core::SecretProtector for NoUnprotect {
+        fn protect(&self, plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
+            self.0.protect(plaintext)
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+            panic!("a metadata read recovered protected material");
+        }
+    }
+    let storage = crate::storage::platform_storage(directory.path().into());
+    let storage = receiver_core::Storage::new(
+        storage.directory,
+        std::sync::Arc::new(NoUnprotect(storage.protector)),
+    );
     use crate::storage::RegistrationStore;
     let store = RegistrationStore::from_storage(storage);
     assert!(!store.metadata().unwrap().has_registration);

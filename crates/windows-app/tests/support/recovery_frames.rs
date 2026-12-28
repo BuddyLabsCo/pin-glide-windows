@@ -107,7 +107,7 @@ fn reject_recovery_creation(connection: Connection) {
 }
 
 fn issue_replacement(
-    tls: &native_tls::TlsAcceptor,
+    tls: &TlsAcceptor,
     listener: &TcpListener,
     session: &str,
     lifetime: u64,
@@ -249,7 +249,7 @@ pub(super) async fn re_enroll() {
 }
 
 fn cancel_unapproved_recovery(
-    tls: &native_tls::TlsAcceptor,
+    tls: &TlsAcceptor,
     listener: &TcpListener,
     denied: mpsc::Receiver<()>,
 ) {

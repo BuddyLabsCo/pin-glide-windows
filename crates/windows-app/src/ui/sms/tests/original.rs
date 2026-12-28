@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 use super::{Duration, Instant, STACK, SmsWindow, gallery, platform, popup_count, until};
 use crate::{application, ui::settings};
 
-#[path = "../../../../../receiver-core/tests/support/original.rs"]
+#[path = "../../../../../../.core/crates/receiver-core/tests/support/original.rs"]
 mod fixture;
 
 #[test]

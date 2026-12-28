@@ -19,7 +19,7 @@ use windows_app::service::{
 
 use super::{dpapi, fixture::*, support::wait_for};
 
-#[path = "../../../receiver-core/tests/support/storage.rs"]
+#[path = "../../../../.core/crates/receiver-core/tests/support/storage.rs"]
 pub(super) mod test_storage;
 
 fn previous_registration() -> String {
@@ -45,7 +45,7 @@ pub(super) fn block_reads(path: &std::path::Path) -> fs::File {
 fn automatic_resume_preserves_pending_enrollment_when_its_next_read_fails() {
     let directory = tempfile::tempdir().unwrap();
     let storage = test_storage::storage(&directory);
-    let protect = |bytes: &[u8]| (storage.protect)(bytes).unwrap();
+    let protect = |bytes: &[u8]| storage.protect(bytes).unwrap();
     let path = directory.path().join("registration.json");
     let prior = json!({
         "version": 4, "receiver_id": "previous",
@@ -203,14 +203,13 @@ fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
 
     let directory = tempfile::tempdir().unwrap();
     let storage = test_storage::storage(&directory);
-    let protect = storage.protect;
-    let core = Arc::new(Core::start(storage, true, || {}).unwrap());
+    let core = Arc::new(Core::start(storage.clone(), true, || {}).unwrap());
     let path = core.registration().path();
     let saved = json!({
         "version": 4, "receiver_id": "receiver-1", "active_pairings": {
-            "pairing-1": {"sender_id": "sender-1", "protected_key": protect(&[8; 32]).unwrap(), "name": "Phone"}
+            "pairing-1": {"sender_id": "sender-1", "protected_key": storage.protect(&[8; 32]).unwrap(), "name": "Phone"}
         },
-        "protected_receiver_token": protect(RECEIVER_TOKEN.as_bytes()).unwrap()
+        "protected_receiver_token": storage.protect(RECEIVER_TOKEN.as_bytes()).unwrap()
     }).to_string();
     fs::write(path, &saved).unwrap();
     let (listener, service) = listen();
@@ -220,7 +219,7 @@ fn registered_startup_retries_the_saved_receiver_after_a_read_is_denied() {
         ..Default::default()
     });
     assert_eq!(
-        core.start_reception(Some(service), &power, || Some(0), || None)
+        core.start_reception(Some(service), &power, Arc::new(|| Some(0)), || None)
             .unwrap(),
         ReceptionStartup::Registered
     );

@@ -22,6 +22,7 @@ mod delivery;
 pub(super) use delivery::close_invalid;
 #[cfg(feature = "test-support")]
 pub(crate) use delivery::receive;
+#[cfg(any(test, feature = "test-support"))]
 pub use delivery::show_sms;
 pub(crate) use delivery::{show_original, show_update};
 mod expiry;

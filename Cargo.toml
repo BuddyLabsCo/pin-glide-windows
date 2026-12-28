@@ -1,10 +1,8 @@
 [workspace]
 members = [
-    "crates/receiver-core",
     "crates/windows-app",
-    "generated/http-client",
-    "generated/wss-models",
 ]
+exclude = [".core"]
 resolver = "3"
 
 [workspace.package]
@@ -15,7 +13,7 @@ publish = false
 [workspace.dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hpke = { version = "0.15.1", default-features = false, features = ["aes", "alloc", "nistp"] }
-receiver-core = { path = "crates/receiver-core" }
+receiver-core = { path = ".core/crates/receiver-core" }
 slint = { version = "=1.19.0", default-features = false, features = [
     "accessibility",
     "backend-winit",

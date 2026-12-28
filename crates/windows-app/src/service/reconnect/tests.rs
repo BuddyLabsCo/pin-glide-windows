@@ -7,7 +7,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    fixture::{acceptor, listen, socket, tls::accept_loopback_with_timeout},
+    fixture::{TlsStream, acceptor, listen, socket, tls::accept_loopback_with_timeout},
     service::pairing_operation::tests::{progress_channel, with_enrollment_reception},
 };
 use receiver_core::{DeliveryStatus, registration::ReceiverCredential};
@@ -131,7 +131,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
                 "pairing": {
                     "sender_id": "sender",
                     "name": "Fixture",
-                    "protected_key": (store.storage().protect)(&[b'K'; 32]).unwrap(),
+                    "protected_key": store.storage().protect(&[b'K'; 32]).unwrap(),
                 }
             }
         })
@@ -197,9 +197,7 @@ async fn a_resume_close_reconnects_before_the_authentication_backlog_drains() {
 
 #[cfg(windows)]
 fn send_sms(
-    socket: &mut tokio_tungstenite::tungstenite::WebSocket<
-        native_tls::TlsStream<std::net::TcpStream>,
-    >,
+    socket: &mut tokio_tungstenite::tungstenite::WebSocket<TlsStream<std::net::TcpStream>>,
     sequence: u8,
     text: &str,
 ) {
